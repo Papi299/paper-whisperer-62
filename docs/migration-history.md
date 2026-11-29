@@ -4842,3 +4842,12 @@ This is release and acceptance history, not a migration. C2C-B introduced no mig
   - The first-capture action was hard to find on the first attempt: an observed discoverability concern, for later prioritization, not a demonstrated functional defect.
 
 This record holds no research data, no paper content beyond the canary title prefix, and no account identity.
+
+## 2026-11-28 — CodeQL Q2 Edge metadata text extraction (`PAPERLUME-CODEQL-EDGE-TEXT-EXTRACTION-001`) — **MERGED; frontend and `fetch-paper-metadata` v27 DEPLOYED; hosted acceptance PASSED**
+
+Release history, not a database change: **no migration** was involved. The defect, the fix, the reviews and the evidence are in [dependency-security.md](dependency-security.md#edge-metadata-text-extraction-codeql-q2); the operational deployment record is [deployment.md](deployment.md) §7g.
+
+- **Change.** `fetch-paper-metadata` now removes markup from PubMed titles and abstracts, Crossref abstracts, and PubMed authors' collective names, affiliations and identifiers with a bounded XML lexer, instead of single-pass tag removal; titles and abstracts still leave the Edge escaped, for the client to decode. Its shared decoder, used for keywords, those author fields and the DOI, now decodes each character reference once instead of in a chain. A narrow correction to the browser's entity decoder, `src/lib/decodeHTMLEntities.ts`, also decodes each reference once. This is the source-level remediation of CodeQL alerts 2–6 and 8, which closed on `main` the same day. Group Q4 (alerts 1, 16, 17 and 18) and the rest of Q3 remain open.
+- **Merge and frontend.** PR #377 merged as `d5074ee9e86bb2127e58c76d53e7ddc401715e9e`, and its automatic Vercel Production deployment released the corrected decoder. The merge deployed no Edge Function.
+- **Edge, separately authorized.** Only `fetch-paper-metadata` was deployed: v26 → **v27**, `ezbr_sha256` `628957d5a3e9bdb6fd713af0ce1c50652201a0b512c81311edd6a9900e3c2860`. No other Edge Function was deployed.
+- **Hosted acceptance — passed.** Bounded authentication, request-contract and public-record checks ran against v26 and then v27, signed in as the dedicated acceptance account where a request needed it. No paper was stored, and no rollback was needed.
