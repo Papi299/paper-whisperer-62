@@ -1921,7 +1921,7 @@ A frontend-only change that uses the **already-deployed** contract needs no Edge
 
 ### 7d. `fetch-paper-metadata` — Crossref operational identity (`CROSSREF-OPERATIONAL-IDENTITY-001A`); COMPLETE: deployed 2026-09-28
 
-> **Status — COMPLETE. `fetch-paper-metadata` v23 is live in Production since 2026-09-28 18:39:13Z (`CROSSREF-OPERATIONAL-IDENTITY-001B`).** Every Crossref request now identifies PaperLume. The only Production change was that one function's redeploy. No rollback has been performed.
+> **Status — COMPLETE. `fetch-paper-metadata` v23 went live in Production on 2026-09-28 at 18:39:13Z (`CROSSREF-OPERATIONAL-IDENTITY-001B`).** Every Crossref request now identifies PaperLume. The only Production change was that one function's redeploy. No rollback has been performed. *(v23 is no longer the deployed version. Later deploys replaced it, among them the PR #335 deploy of 2026-10-03 (v25, counter-bumped to v26, §7e) and the CodeQL Q2 release of 2026-11-28 (v27, §7g). v27's `crossrefRequest.ts` is byte-identical to this release's, so the identity below is unchanged.)*
 >
 > - **Merged.** PR #319 as the two-parent commit `589703838ae5cbc10e16098ddc757fe2f6750d05`: parents `3f0ccaae` and the approved head `ab3e06dc`; tree `85a56b94`, identical to the approved head's. The source branch `fix/crossref-operational-identity` is preserved.
 > - **Hosted CI.** Merged-`main` on `58970383`: Validate (run `36465888100`), DB Tests (`36465888137`) and Extension (`36465888026`) all passed on the first attempt. `E2E (local)` does not run on a push to `main`; its evidence is the pull-request run on the approved head, `36461241018`, which passed.
@@ -1997,7 +1997,7 @@ Nothing else changed: the DOI and title encoding, `rows=1`, the transport, and t
 >
 >   §9.3d remains the reusable checklist for future changes.
 >
-> **Version counters are not source revisions.** Installing `CONSENSUS_API_KEY` advanced the version counter of every other function by one, with no redeploy: `fetch-paper-metadata` v25 → v26, `analyze-paper` v34 → v35, `get-gemini-provider-quota` v9 → v10, `delete-account` v6 → v7, `search-pubmed` v6 → v7, `suggest-paper-organization` v17 → v18. Their `ezbr_sha256` and `updated_at` did not change. In particular, `fetch-paper-metadata` v26 still runs the PR #335 source deployed as v25 (`updated_at` 2026-10-03T06:39:17Z, before the secret was set). Its read-back on 2026-10-09 was 14 of 14 files byte-identical to `main`. Do not "correct" these numbers by redeploying.
+> **Version counters are not source revisions.** Installing `CONSENSUS_API_KEY` advanced the version counter of every other function by one, with no redeploy: `fetch-paper-metadata` v25 → v26, `analyze-paper` v34 → v35, `get-gemini-provider-quota` v9 → v10, `delete-account` v6 → v7, `search-pubmed` v6 → v7, `suggest-paper-organization` v17 → v18. Their `ezbr_sha256` and `updated_at` did not change. In particular, `fetch-paper-metadata` v26 still ran the PR #335 source deployed as v25 (`updated_at` 2026-10-03T06:39:17Z, before the secret was set). Its read-back on 2026-10-09 was 14 of 14 files byte-identical to `main`. Do not "correct" these numbers by redeploying. *(v26 stayed the deployed `fetch-paper-metadata` until the CodeQL Q2 release replaced it with v27 on 2026-11-28, §7g.)*
 
 **What it is.** The owner-only endpoint behind Add Papers → **Search** → **Consensus**. For each request, in this order:
 
@@ -2297,6 +2297,17 @@ State the canary results at exactly that strength.
 The table above shows every endpoint is safe beside the V1 frontend, which never sends a filter, while the advanced-filter frontend's filtered searches need v3 — hence UI first. No database state is involved.
 
 *Release history:* this extension's entry — the 2026-10-10 v2 and v3 Edge deployments, the canaries, the merge and its verification — is in [migration-history.md](migration-history.md) (2026-10-10). No database migration is involved.
+
+### 7g. `fetch-paper-metadata` — CodeQL Q2 text extraction (`PAPERLUME-CODEQL-EDGE-TEXT-EXTRACTION-001`); COMPLETE: deployed 2026-11-28
+
+> **Status — COMPLETE. `fetch-paper-metadata` v27 went live in Production on 2026-11-28 at 19:01:08Z and passed a bounded hosted acceptance (`PAPERLUME-CODEQL-EDGE-TEXT-EXTRACTION-001E`).** This is the operational record. The defect and the fix are in [dependency-security.md](dependency-security.md#edge-metadata-text-extraction-codeql-q2), and the full acceptance record under [Edge release and hosted acceptance (001E)](dependency-security.md#edge-release-and-hosted-acceptance-001e). Read the live version back rather than trusting this box: `supabase functions list --project-ref <project-ref>`.
+>
+> - **Merge and frontend.** PR #377 merged on 2026-11-28 as `d5074ee9e86bb2127e58c76d53e7ddc401715e9e`. Its automatic Vercel Production deployment, `dpl_29Pc8WuVquKqmCJqcPMo9NJFohoc`, released the corrected browser decoder at 15:06 UTC. The merge changed no hosted function.
+> - **Edge deploy, separately authorized, at 19:01 UTC the same day.** Only `fetch-paper-metadata` was deployed, once, with Supabase CLI 2.111.0 and Docker bundling: `supabase functions deploy fetch-paper-metadata --project-ref <project-ref> --no-verify-jwt --workdir <archive>`. The work directory was an isolated `git archive` of the approved `d5074ee9`, not a checkout. It exited 0. No other Edge Function was deployed.
+> - **Result.** Function `7e682b6d-b91b-4d36-9668-fc40a77b2f27` went from v26 to **v27**: ACTIVE, `verify_jwt = false` as before, `ezbr_sha256` `628957d5a3e9bdb6fd713af0ce1c50652201a0b512c81311edd6a9900e3c2860`, `updated_at` 2026-11-28T19:01:08.823Z.
+> - **Read-back.** `supabase functions download fetch-paper-metadata --use-api`, into an empty scratch directory, returned exactly the 16-file closure of `d5074ee9`, every file byte-identical.
+> - **Acceptance.** The same requests ran against v26 just before the deploy and against v27 just after it: seven authentication and request-contract cases, and five public PubMed and Crossref records fetched as the dedicated acceptance account. Both runs passed. The one difference was the intended space at a Crossref abstract's block boundary. No paper was imported or stored.
+> - **Rollback — not required, none performed.** The prepared rollback remains a source redeploy of `4c454769`'s 14-file closure (`git archive 4c454769`) with the same command. That creates a new version and bundle and resolves `esm.sh` again, so an exact restoration of the v26 bundle is not established.
 
 ---
 
