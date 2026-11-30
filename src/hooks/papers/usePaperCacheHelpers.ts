@@ -47,9 +47,22 @@ export function usePaperCacheHelpers(
     [userId, activeListKey, queryClient],
   );
 
-  const cancelQueries = useCallback(async () => {
-    if (!activeListKey) return;
+  /**
+   * Cancel the active list's in-flight fetch before an optimistic update.
+   *
+   * Resolves to whether the list owed a refresh at that moment: it was
+   * invalidated, or a fetch was running. Cancelling that fetch and then
+   * writing the cache (which marks it fresh) drops the refresh, so a caller
+   * that ends without invalidating the list itself should invalidate it again
+   * (PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001C). Callers that always
+   * invalidate on the way out can ignore it.
+   */
+  const cancelQueries = useCallback(async (): Promise<boolean> => {
+    if (!activeListKey) return false;
+    const state = queryClient.getQueryState(activeListKey);
+    const refreshOwed = state !== undefined && (state.isInvalidated || state.fetchStatus !== "idle");
     await queryClient.cancelQueries({ queryKey: activeListKey });
+    return refreshOwed;
   }, [activeListKey, queryClient]);
 
   /**

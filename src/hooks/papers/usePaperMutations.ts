@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
@@ -10,7 +10,7 @@ import {
   authorsArraysEqual,
   buildUnstructuredAuthorProvenance,
 } from "@/lib/authorProvenance";
-import { ServerFilterParams, ServerSortParams } from "./types";
+import { CacheSnapshot, ServerFilterParams, ServerSortParams } from "./types";
 import { useNormalizationWorker } from "@/hooks/useNormalizationWorker";
 import { usePaperCacheHelpers } from "./usePaperCacheHelpers";
 import { drainAttachmentCleanupQueue } from "@/lib/attachmentCleanup";
@@ -20,6 +20,25 @@ import {
 } from "@/lib/attachmentCleanupAvailability";
 import { legacyDeletePapersWithBestEffortCleanup } from "./deletePapersCompat";
 import { isPaperHeldByStudyError, STUDY_RECORD_DELETE_COPY } from "@/lib/studyRecord/paperGuards";
+import { classifyWriteFailure } from "./writeOutcome";
+
+/** How one of `updatePaper`'s writes ended. `"skipped"`: not needed, or not reached. */
+type WriteStep = "skipped" | "committed" | "rejected" | "uncertain";
+
+/** `snapshot`, with one paper's cached authors replaced by the ones the database holds. */
+function withCachedAuthors(snapshot: CacheSnapshot, paperId: string, authors: readonly string[]): CacheSnapshot {
+  if (!snapshot.papers) return snapshot;
+  return {
+    ...snapshot,
+    papers: {
+      ...snapshot.papers,
+      pages: snapshot.papers.pages.map((page) => ({
+        ...page,
+        papers: page.papers.map((row) => (row.id === paperId ? { ...row, authors: [...authors] } : row)),
+      })),
+    },
+  };
+}
 
 export function usePaperMutations(
   userId: string | undefined,
@@ -34,6 +53,12 @@ export function usePaperMutations(
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { normalize } = useNormalizationWorker();
+  /**
+   * Papers whose stored author list is not known to match the loaded list: an
+   * update that carried authors failed, and no later one has succeeded. See the
+   * provenance guard in `updatePaper`.
+   */
+  const authorsToReconcileRef = useRef(new Set<string>());
 
   const addPaperManually = useCallback(
     async (paperData: {
@@ -282,6 +307,17 @@ export function usePaperMutations(
    * branch on this boolean — close only when it is `true`. Callers that do
    * not care about success/failure (e.g. AI analysis flows) may ignore the
    * returned value; their error surface is unchanged.
+   *
+   * A failure can come after part of the update was stored. The three writes
+   * are separate requests, and rolling the cache back does not roll the
+   * database back (PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001C). So each
+   * write's outcome is recorded: committed, rejected (the database refused it,
+   * so nothing was stored) or uncertain (no reliable answer: it may have
+   * committed; see `classifyWriteFailure`). After a failure the cache shows
+   * what is known to be stored, and every cache a committed or possibly
+   * committed write affected is refreshed, the same ones a success refreshes:
+   * the paper lists and counts, the paper's abstract, the author-identity
+   * dataset when the authors changed, and the Tag/Project membership caches.
    */
   const updatePaper = useCallback(
     async (
@@ -290,6 +326,7 @@ export function usePaperMutations(
     ): Promise<boolean> => {
       if (!userId) return false;
       const { tagIds, projectIds, ...paperUpdates } = updates;
+      const carriesAuthors = "authors" in paperUpdates;
 
       // ── Stale-provenance prevention ──────────────────────────────────
       //
@@ -302,9 +339,11 @@ export function usePaperMutations(
       // with honest manual/unknown entries for the new array.
       //
       // It must be a *change* that triggers this, not merely the presence of
-      // the key: `EditPaperDialog` always submits an authors array, so keying
-      // off presence alone would erase PubMed provenance every time a user
-      // edited an unrelated field like notes or year. The comparison is exact
+      // the key. `EditPaperDialog` sends authors only when the user edited
+      // them, or to write back a list a failed save tried to change
+      // (Q3-EDIT-BOUNDARY-INTEGRITY-001B/001C), but a caller may still pass an
+      // unchanged array, and keying off presence alone would then erase PubMed
+      // provenance for nothing. The comparison is exact
       // and order-sensitive — provenance is bound to the literal string, so a
       // punctuation-only edit or a reorder still invalidates it.
       //
@@ -317,12 +356,96 @@ export function usePaperMutations(
       // Assigned onto `paperUpdates` so `authors` and `author_provenance` are
       // written by the SAME `papers` UPDATE below, never as two statements that
       // could interleave or half-fail.
-      if ("authors" in paperUpdates) {
+      //
+      // After a failed update that carried authors, the loaded list is not
+      // evidence of what is stored (PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001C):
+      // that update's authors may have committed before a later write failed,
+      // while the cache went back to the list it showed before. Comparing a
+      // restored author list against that cache would call it unchanged, and
+      // the old names would be written next to the provenance of the names the
+      // failed update stored. So the next update that carries authors reads the
+      // stored list first, through the user's own client and ownership filter:
+      //   - the stored list already IS the submitted one: `authors` is left out
+      //     of the UPDATE, so the names, their provenance (an ORCID included)
+      //     and the identity links stay exactly as they are;
+      //   - it differs: the submitted list is written with rebuilt provenance,
+      //     as for any author edit;
+      //   - it cannot be read: nothing is written at all. The caller is told the
+      //     save failed and may try again.
+      // Every failure marks the paper, whatever its outcome looked like: one
+      // narrow read on the next author save is cheaper than trusting an error
+      // classification the client cannot prove complete.
+      //
+      // The read runs after the optimistic update below, never before it. A
+      // session reopened on this paper while the read is out then opens on this
+      // Save's row, as one reopened while the writes are out does; otherwise it
+      // would take the list's older row as its baseline and could write it back.
+
+      // Whether the active list owed a refresh that cancelling its fetch drops;
+      // see `refreshOwedList`.
+      const listRefreshOwed = (await cancelQueries()) === true;
+      let snapshot = snapshotCache();
+
+      /** Put values on this paper's cached row: its columns, and the Tag and Project sets given. */
+      const applyToCachedPaper = (
+        fields: Partial<Paper>,
+        nextTagIds: string[] | undefined,
+        nextProjectIds: string[] | undefined,
+      ) =>
+        updatePapersCache((allPapers) =>
+          allPapers.map((p) => {
+            if (p.id !== paperId) return p;
+            const updatedTags = nextTagIds ? tags.filter((t) => nextTagIds.includes(t.id)) : p.tags;
+            const updatedProjects = nextProjectIds !== undefined ? projects.filter((pr) => nextProjectIds.includes(pr.id)) : p.projects;
+            return { ...p, ...fields, tags: updatedTags, projects: updatedProjects };
+          }),
+        );
+
+      /**
+       * On a failure that reached nothing: re-issue the list refresh this update
+       * cancelled. Without it, a refresh owed after an earlier uncertain write
+       * would be lost, and the list would keep values the database may no
+       * longer hold until something else refetched it.
+       */
+      const refreshOwedList = () => {
+        if (listRefreshOwed) queryClient.invalidateQueries({ queryKey: queryKeys.papers.all(userId) });
+      };
+
+      // Optimistic: apply field changes immediately (paper is already in the visible list)
+      applyToCachedPaper(paperUpdates, tagIds, projectIds);
+
+      if (carriesAuthors) {
         const nextAuthors = paperUpdates.authors ?? [];
-        const currentPaper = papers.find((paper) => paper.id === paperId);
+        const reconcile = authorsToReconcileRef.current.has(paperId);
+        let storedAuthors: readonly string[] | undefined;
+        if (reconcile) {
+          const { data, error } = await supabase
+            .from("papers")
+            .select("authors")
+            .eq("id", paperId)
+            .eq("user_id", userId)
+            .single();
+          if (error || !data) {
+            rollbackCache(snapshot);
+            refreshOwedList();
+            toast({
+              title: "Couldn't save the authors",
+              description:
+                "The authors saved for this paper couldn't be checked after the earlier failed save, so nothing was saved. Try again.",
+              variant: "destructive",
+            });
+            return false;
+          }
+          storedAuthors = (data.authors as string[] | null) ?? [];
+          // A rollback from here on returns the row to the stored names, not to
+          // the list as it was before this Save.
+          snapshot = withCachedAuthors(snapshot, paperId, storedAuthors);
+        } else {
+          storedAuthors = papers.find((paper) => paper.id === paperId)?.authors;
+        }
         const authorsUnchanged =
-          currentPaper !== undefined &&
-          authorsArraysEqual(currentPaper.authors, nextAuthors);
+          storedAuthors !== undefined &&
+          authorsArraysEqual(storedAuthors, nextAuthors);
 
         if (!authorsUnchanged) {
           paperUpdates.author_provenance = buildUnstructuredAuthorProvenance(
@@ -330,21 +453,66 @@ export function usePaperMutations(
             AUTHOR_PROVENANCE_SOURCES.manual,
             "authors",
           );
+        } else if (reconcile) {
+          delete paperUpdates.authors;
         }
       }
 
-      await cancelQueries();
-      const snapshot = snapshotCache();
+      const steps: { paper: WriteStep; tags: WriteStep; projects: WriteStep } = {
+        paper: "skipped",
+        tags: "skipped",
+        projects: "skipped",
+      };
 
-      // Optimistic: apply field changes immediately (paper is already in the visible list)
-      updatePapersCache((allPapers) =>
-        allPapers.map((p) => {
-          if (p.id !== paperId) return p;
-          const updatedTags = tagIds ? tags.filter((t) => tagIds.includes(t.id)) : p.tags;
-          const updatedProjects = projectIds !== undefined ? projects.filter((pr) => projectIds.includes(pr.id)) : p.projects;
-          return { ...p, ...paperUpdates, tags: updatedTags, projects: updatedProjects };
-        }),
-      );
+      /**
+       * The failure tail. The cache goes back to what it showed before this
+       * update, which is not the database going back: whatever committed stays
+       * committed. So the row then gets back what is known to be stored (the
+       * paper columns, and a Tag set that committed before Projects failed),
+       * and every cache a committed or possibly committed write affected is
+       * refreshed. A write that was rejected changed nothing, and a write never
+       * reached is nothing to refresh; only a list refresh this update cancelled
+       * is issued again.
+       */
+      const fail = (title: string, error: { message: string }): false => {
+        rollbackCache(snapshot);
+        if (steps.paper === "committed" || steps.tags === "committed") {
+          applyToCachedPaper(
+            steps.paper === "committed" ? paperUpdates : {},
+            steps.tags === "committed" ? tagIds : undefined,
+            undefined,
+          );
+        }
+        // An uncertain UPDATE may have replaced the abstract, so the row must not
+        // carry one: Edit Paper takes a carried abstract as known. Without it, the
+        // dialog falls back to the abstract read, invalidated below.
+        if (steps.paper === "uncertain" && "abstract" in paperUpdates) {
+          applyToCachedPaper({ abstract: undefined }, undefined, undefined);
+        }
+        if ("authors" in paperUpdates) authorsToReconcileRef.current.add(paperId);
+
+        const reached = (step: WriteStep) => step === "committed" || step === "uncertain";
+        if (reached(steps.paper)) {
+          if ("abstract" in paperUpdates) {
+            queryClient.invalidateQueries({ queryKey: queryKeys.papers.abstract(paperId) });
+          }
+          // The identity-link trigger runs in the UPDATE's own transaction.
+          if ("author_provenance" in paperUpdates) {
+            queryClient.invalidateQueries({ queryKey: queryKeys.authorIdentities.all(userId) });
+          }
+        }
+        if (reached(steps.tags) || reached(steps.projects)) {
+          queryClient.invalidateQueries({ queryKey: ["junction"] });
+        }
+        if (reached(steps.paper) || reached(steps.tags) || reached(steps.projects)) {
+          removeStaleListCaches();
+          queryClient.invalidateQueries({ queryKey: queryKeys.papers.all(userId) });
+        } else {
+          refreshOwedList();
+        }
+        toast({ title, description: error.message, variant: "destructive" });
+        return false;
+      };
 
       // Persist to DB. The explicit `.eq("user_id", userId)` is
       // defense-in-depth on top of the `papers` table's RLS — RLS already
@@ -358,29 +526,32 @@ export function usePaperMutations(
           .eq("id", paperId)
           .eq("user_id", userId);
         if (error) {
-          rollbackCache(snapshot);
-          toast({ title: "Error updating paper", description: error.message, variant: "destructive" });
-          return false;
+          steps.paper = classifyWriteFailure(error);
+          return fail("Error updating paper", error);
         }
+        steps.paper = "committed";
       }
 
       if (tagIds !== undefined) {
         const { error: tagError } = await supabase.rpc("set_paper_tags", { p_paper_id: paperId, p_tag_ids: tagIds });
         if (tagError) {
-          rollbackCache(snapshot);
-          toast({ title: "Error updating tags", description: tagError.message, variant: "destructive" });
-          return false;
+          steps.tags = classifyWriteFailure(tagError);
+          return fail("Error updating tags", tagError);
         }
+        steps.tags = "committed";
       }
 
       if (projectIds !== undefined) {
         const { error: projError } = await supabase.rpc("set_paper_projects", { p_paper_id: paperId, p_project_ids: projectIds });
         if (projError) {
-          rollbackCache(snapshot);
-          toast({ title: "Error updating projects", description: projError.message, variant: "destructive" });
-          return false;
+          steps.projects = classifyWriteFailure(projError);
+          return fail("Error updating projects", projError);
         }
+        steps.projects = "committed";
       }
+
+      // Every write succeeded, so the stored authors are the submitted ones.
+      if (carriesAuthors) authorsToReconcileRef.current.delete(paperId);
 
       // If abstract was updated, invalidate its on-demand cache entry
       if ('abstract' in paperUpdates) {

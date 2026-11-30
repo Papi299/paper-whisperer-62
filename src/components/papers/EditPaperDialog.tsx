@@ -38,6 +38,57 @@ import { parseAnalyzeError, formatQuotaExceededMessage } from "@/lib/analyzeErro
 import type { AiQuotaStatus } from "@/hooks/useAiQuota";
 import { StudyRecordEntry } from "@/components/papers/study-record/StudyRecordEntry";
 import { STUDY_RECORD_COPY } from "@/components/papers/study-record/studyRecordCopy";
+import {
+  abstractCarriedByPaper,
+  buildEditPaperChanges,
+  editBaselineFromPaper,
+  hasEditPaperChanges,
+  resolveEditAbstract,
+  type EditAbstractBaseline,
+  type EditAbstractLoad,
+  type EditPaperBaseline,
+  type EditPaperChanges,
+} from "@/lib/editPaperDraft";
+
+/**
+ * One editing session: the dialog open on one paper
+ * (PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001B).
+ *
+ * Invariants:
+ *   - A session begins when the dialog opens on a paper, or switches to a
+ *     different paper id. Only then is the draft seeded and the baseline taken.
+ *     A new object for the SAME paper (a refetch, an optimistic update) never
+ *     re-seeds: that would discard the user's edits.
+ *   - The baseline is what the form showed when the session began. Save writes
+ *     only the fields whose draft differs from it (`buildEditPaperChanges`), so
+ *     a value changed elsewhere since then survives a Save that did not edit it.
+ *   - The abstract baseline is set at most once per session: from the paper when
+ *     the row reliably carries it, otherwise from the first trustworthy read.
+ *     Until then the field cannot be edited and Save omits it. A later read never
+ *     touches the draft.
+ *   - Closing ends the session. A Save or AI analysis that settles afterwards
+ *     must not close, overwrite or reset a newer session, so each checks the
+ *     live session's token first.
+ *   - A failed Save keeps the session and its draft. What it tried to write
+ *     becomes unconfirmed: part of it may be stored, so the next Save writes it
+ *     again from the form instead of trusting the baseline. An unedited or
+ *     restored list goes back as its stored array; `updatePaper` checks an
+ *     author list against the stored row before writing it (001C).
+ *   - A session opened while a Save of the same paper is still in flight has
+ *     that Save's optimistic row as its baseline. If the Save fails, its writes
+ *     become this session's unconfirmed writes too.
+ */
+interface EditSession {
+  /** Distinguishes sessions, including two sessions of the same paper. */
+  token: number;
+  paperId: string;
+  baseline: EditPaperBaseline;
+  abstract: EditAbstractBaseline;
+  /** What failed Saves tried to write; see `buildEditPaperChanges`. */
+  unconfirmed: EditPaperChanges;
+  /** The in-flight Save this session's baseline came from, by its session token. */
+  awaitingSave: number | null;
+}
 
 interface EditPaperDialogProps {
   paper: PaperWithTags | null;
@@ -46,14 +97,20 @@ interface EditPaperDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
-   * Persist the edits. Must resolve to `true` only when every requested write
-   * has succeeded — the dialog closes on `true` and stays open with the
-   * user's edited form values preserved on `false`. The downstream
-   * `usePaperMutations.updatePaper` already owns rollback + destructive-toast
-   * surfacing for each failure path, so this dialog only needs to read the
-   * boolean and decide whether to close.
+   * Persist the edits. Receives only the fields changed in this editing
+   * session: an unchanged column, Tag set or Project set is absent, never sent
+   * back as it was. Not called at all when nothing changed; the dialog just
+   * closes. After a failed Save, it also receives what that Save tried to
+   * write; an unedited list then comes as its stored array, and a keyword list
+   * is marked `keywordsAsStored` so it is not canonicalized.
+   *
+   * Must resolve to `true` only when every requested write has succeeded — the
+   * dialog closes on `true` and stays open with the user's edited form values
+   * preserved on `false`. The downstream `usePaperMutations.updatePaper`
+   * already owns rollback + destructive-toast surfacing for each failure path,
+   * so this dialog only needs to read the boolean and decide whether to close.
    */
-  onSave: (paper: Partial<PaperWithTags> & { tagIds: string[]; projectIds: string[] }) => Promise<boolean>;
+  onSave: (changes: EditPaperChanges) => Promise<boolean>;
   userId?: string | null;
   onAttachmentsChange?: OnAttachmentsChange;
   /**
@@ -166,15 +223,40 @@ export function EditPaperDialog({
 
   const { toast } = useToast();
 
+  /** The current editing session; see {@link EditSession} for its invariants. */
+  const [session, setSession] = useState<EditSession | null>(null);
+  /**
+   * The live session's token and paper, or `null` while the dialog is closed.
+   * A ref, because the async completions that must check it outlive the render
+   * that started them.
+   */
+  const liveSessionRef = useRef<{ token: number; paperId: string } | null>(null);
+  const sessionSeqRef = useRef(0);
+  /** The Save in flight, by the session that sent it. `loading` allows one at a time. */
+  const inFlightSaveRef = useRef<{ token: number; paperId: string } | null>(null);
+
   // Fetch abstract on demand — only when dialog is open
-  const { data: fetchedAbstract, isLoading: abstractLoading } = useAbstract(open && paper ? paper.id : null, userId);
+  const abstractQuery = useAbstract(open && paper ? paper.id : null, userId);
+
+  // The session that belongs to what is on screen. On the render that opens a
+  // paper, before the effect below starts its session, it is `null` or the
+  // previous session of that paper; nothing can be clicked in that render, and
+  // the effects check the live token.
+  const currentSession = open && paper && session?.paperId === paper.id ? session : null;
+  const abstractKnown = currentSession?.abstract.known === true;
+  /** What the on-demand read means for this session while its abstract is not known yet. */
+  const abstractLoad: EditAbstractLoad | null = abstractKnown
+    ? null
+    : currentSession
+      ? resolveEditAbstract(abstractQuery, paper?.has_abstract)
+      : { kind: "pending", refetch: false };
 
   /**
    * True while a *saved* abstract this paper is known to have has not yet been
    * loaded into the draft.
    *
    * The AI organization request is built from the draft, and the effect below
-   * writes the fetched abstract into it — so a request dispatched during this
+   * writes the loaded abstract into it — so a request dispatched during this
    * window is sent without an abstract the paper actually has, and the arriving
    * text then changes the semantic fingerprint and invalidates the answer. The
    * user would have paid one AI request for a result the dialog itself knew it
@@ -182,20 +264,21 @@ export function EditPaperDialog({
    * keywords or a study type alone already satisfy it, so the action would look
    * perfectly available.
    *
-   * Deliberately three conditions, not one:
-   *   - `has_abstract` — a paper with no saved abstract has nothing to wait for,
-   *     so it is never gated by this (the query still runs and resolves to
+   * Held while the session's abstract is still `pending` — not yet known from
+   * the paper object or a trustworthy read — AND there is something to wait
+   * for:
+   *   - `has_abstract`: the paper has a saved abstract. A paper without one is
+   *     not gated by its first read (the query still runs and resolves to
    *     `null`, and blocking on that would be waiting for nothing);
-   *   - `!paper.abstract` — when the text is already on the paper object the
-   *     draft was seeded with it, and the value that lands is the same column,
-   *     so there is nothing to wait for either;
-   *   - `abstractLoading` — the initial load only. A background refetch cannot
-   *     hold the action, and a failed fetch clears it rather than waiting
-   *     forever.
+   *   - or a cached value is being re-read (invalidated, as after a duplicate
+   *     merge, or contradicting `has_abstract`), whatever the list row says:
+   *     the row's `has_abstract` can be the stale half.
+   * A failed read clears it rather than waiting forever.
    *
    * This is draft hydration specifically — not Save, not generation, not quota.
    */
-  const abstractHydrating = !!paper?.has_abstract && !paper?.abstract && abstractLoading;
+  const abstractHydrating =
+    abstractLoad?.kind === "pending" && (!!paper?.has_abstract || abstractQuery.data !== undefined);
 
   const { attachments, uploading, uploadAttachments, deleteAttachment } = useAttachments(
     paper?.id,
@@ -203,35 +286,71 @@ export function EditPaperDialog({
     onAttachmentsChange,
   );
 
+  // Start a session when the dialog opens on a paper or moves to another one.
+  // A new object for the same paper while open is ignored on purpose.
+  const sessionPaperId = open && paper ? paper.id : null;
   useEffect(() => {
-    if (paper) {
-      setTitle(paper.title);
-      setAuthors(paper.authors.join(", "));
-      setYear(paper.year?.toString() || "");
-      setJournal(paper.journal || "");
-      setPmid(paper.pmid || "");
-      setDoi(paper.doi || "");
-      // abstract is loaded on demand via useAbstract; use paper.abstract as fallback
-      // if it's already available (e.g. from a previous fetch cached on the paper object)
-      setAbstract(paper.abstract || "");
-      setStudyType(paper.study_type || "");
-      setStatisticalMethods(paper.statistical_methods || "");
-      setKeywords(paper.keywords.join(", "));
-      setDriveUrl(paper.drive_url || "");
-      setPubmedUrl(paper.pubmed_url || "");
-      setTldr(paper.tldr || "");
-      setNotes(paper.notes || "");
-      setSelectedProjectIds(paper.projects.map((p) => p.id));
-      setSelectedTagIds(paper.tags.map((t) => t.id));
+    if (sessionPaperId === null || !paper) {
+      liveSessionRef.current = null;
+      return;
     }
-  }, [paper]);
+    if (liveSessionRef.current?.paperId === sessionPaperId) return;
 
-  // When the on-demand abstract arrives, populate the form field
+    const token = ++sessionSeqRef.current;
+    const baseline = editBaselineFromPaper(paper);
+    const carried = abstractCarriedByPaper(paper);
+    const inFlight = inFlightSaveRef.current;
+    liveSessionRef.current = { token, paperId: sessionPaperId };
+    setSession({
+      token,
+      paperId: sessionPaperId,
+      baseline,
+      abstract: carried ? { known: true, value: carried.value } : { known: false },
+      unconfirmed: {},
+      awaitingSave: inFlight?.paperId === sessionPaperId ? inFlight.token : null,
+    });
+
+    const { fields } = baseline;
+    setTitle(fields.title);
+    setAuthors(fields.authors);
+    setYear(fields.year);
+    setJournal(fields.journal);
+    setPmid(fields.pmid);
+    setDoi(fields.doi);
+    setAbstract(carried?.value ?? "");
+    setStudyType(fields.studyType);
+    setStatisticalMethods(fields.statisticalMethods);
+    setKeywords(fields.keywords);
+    setDriveUrl(fields.driveUrl);
+    setPubmedUrl(fields.pubmedUrl);
+    setTldr(fields.tldr);
+    setNotes(fields.notes);
+    setSelectedProjectIds([...baseline.projectIds]);
+    setSelectedTagIds([...baseline.tagIds]);
+  }, [sessionPaperId, paper]);
+
+  // The first trustworthy read becomes the session's abstract baseline, and the
+  // draft. Hydrating is not an edit, so it is never written back on its own.
+  const loadedAbstract = abstractLoad?.kind === "loaded" ? abstractLoad.value : undefined;
   useEffect(() => {
-    if (fetchedAbstract !== undefined && fetchedAbstract !== null && paper) {
-      setAbstract(fetchedAbstract);
-    }
-  }, [fetchedAbstract, paper]);
+    if (!session || session.abstract.known || loadedAbstract === undefined) return;
+    if (liveSessionRef.current?.token !== session.token) return;
+    const { token } = session;
+    setSession((prev) =>
+      prev && prev.token === token && !prev.abstract.known
+        ? { ...prev, abstract: { known: true, value: loadedAbstract } }
+        : prev,
+    );
+    setAbstract(loadedAbstract ?? "");
+  }, [session, loadedAbstract]);
+
+  // A cached abstract that contradicts the paper (a `null` next to
+  // `has_abstract: true`) is re-read once rather than trusted.
+  const reReadAbstract = abstractLoad?.kind === "pending" && abstractLoad.refetch;
+  const refetchAbstract = abstractQuery.refetch;
+  useEffect(() => {
+    if (reReadAbstract) void refetchAbstract?.();
+  }, [reReadAbstract, refetchAbstract]);
 
   /**
    * Apply an interlock transition, but only from the creation entitled to make
@@ -257,11 +376,46 @@ export function EditPaperDialog({
   }, []);
 
   const handleSave = async () => {
-    if (!paper) return;
+    if (!paper || !currentSession) return;
     // The Save button is already disabled here; this keeps the invariant local
     // to the function that persists, so no future caller can bypass it.
     if (creatingTaxonomy) return;
 
+    // Only what this session changed, plus what a failed Save left unconfirmed.
+    // Untouched authors and keywords are never re-split from the comma-joined
+    // text, an abstract that has not loaded is never written, and an unchanged
+    // Tag or Project set is not replaced.
+    const changes = buildEditPaperChanges(
+      currentSession.baseline,
+      {
+        fields: {
+          title,
+          authors,
+          year,
+          journal,
+          pmid,
+          doi,
+          studyType,
+          statisticalMethods,
+          keywords,
+          driveUrl,
+          pubmedUrl,
+          tldr,
+          notes,
+        },
+        tagIds: selectedTagIds,
+        projectIds: selectedProjectIds,
+      },
+      { baseline: currentSession.abstract, draft: abstract },
+      currentSession.unconfirmed,
+    );
+    if (!hasEditPaperChanges(changes)) {
+      onOpenChange(false);
+      return;
+    }
+
+    const { token, paperId } = currentSession;
+    inFlightSaveRef.current = { token, paperId };
     setLoading(true);
     try {
       // Close the dialog only after the update actually succeeds. On any
@@ -270,29 +424,26 @@ export function EditPaperDialog({
       // open and every edited form field is preserved so the user can
       // correct the issue and retry. The destructive toast is already
       // surfaced by `usePaperMutations.updatePaper`.
-      const success = await onSave({
-        id: paper.id,
-        title,
-        authors: authors.split(",").map((a) => a.trim()).filter(Boolean),
-        year: year ? parseInt(year) : null,
-        journal: journal || null,
-        pmid: pmid || null,
-        doi: doi || null,
-        abstract: abstract || null,
-        study_type: studyType || null,
-        statistical_methods: statisticalMethods || null,
-        keywords: keywords.split(",").map((k) => k.trim()).filter(Boolean),
-        drive_url: driveUrl || null,
-        pubmed_url: pubmedUrl || null,
-        tldr: tldr || null,
-        notes: notes || null,
-        tagIds: selectedTagIds,
-        projectIds: selectedProjectIds,
-      });
-      if (success) {
+      const success = await onSave(changes);
+      // Only while this Save's session is still the open one: if the user has
+      // closed it meanwhile, and perhaps opened another paper, that newer
+      // session is not this Save's to close.
+      if (success && liveSessionRef.current?.token === token) {
         onOpenChange(false);
       }
+      // The session holding this paper now — this one, or a newer one opened
+      // on this Save's optimistic row — learns the outcome. On success that row
+      // is what is stored. On failure any part of `changes` may or may not be
+      // stored, so it is written again by the next Save.
+      setSession((prev) => {
+        if (!prev || prev.paperId !== paperId) return prev;
+        if (prev.token !== token && prev.awaitingSave !== token) return prev;
+        return success
+          ? { ...prev, awaitingSave: null }
+          : { ...prev, awaitingSave: null, unconfirmed: { ...prev.unconfirmed, ...changes } };
+      });
     } finally {
+      inFlightSaveRef.current = null;
       setLoading(false);
     }
   };
@@ -344,14 +495,20 @@ export function EditPaperDialog({
     setAnalyzing(true);
     // Only a real invocation may have consumed or refunded a unit.
     let attempted = false;
+    const sessionToken = liveSessionRef.current?.token;
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const { data: { session: authSession } } = await supabase.auth.getSession();
       attempted = true;
       const { data, error } = await supabase.functions.invoke("analyze-paper", {
         body: { title, abstract },
-        headers: { Authorization: `Bearer ${session?.access_token}` },
+        headers: { Authorization: `Bearer ${authSession?.access_token}` },
       });
       if (error) throw error;
+
+      // The draft this analysis was asked for may have been closed while the
+      // request ran. Its results must not land in another session's draft,
+      // where a Save would then write them to a different paper.
+      if (liveSessionRef.current?.token !== sessionToken) return;
 
       // Smart Merge: preserve high-quality PubMed study type over AI guess
       const existingStudyType = paper?.study_type ?? studyType;
@@ -605,14 +762,39 @@ export function EditPaperDialog({
                   )}
                 </Button>
               </div>
+              {/*
+                Editable only once this session knows the saved abstract. An
+                unknown one cannot be edited or cleared, and Save leaves it
+                as it is — the rest of the form stays usable either way.
+              */}
               <Textarea
                 id="abstract"
                 value={abstract}
                 onChange={(e) => setAbstract(e.target.value)}
                 rows={5}
-                disabled={loading || abstractLoading}
-                placeholder={abstractLoading ? "Loading abstract…" : ""}
+                disabled={loading || !abstractKnown}
+                placeholder={abstractLoad?.kind === "pending" ? "Loading abstract…" : ""}
+                aria-describedby={abstractLoad?.kind === "failed" ? "abstract-unavailable" : undefined}
               />
+              {abstractLoad?.kind === "failed" && (
+                <div
+                  id="abstract-unavailable"
+                  role="status"
+                  className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                >
+                  <span>Couldn't load the abstract. Saving leaves it unchanged.</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => void abstractQuery.refetch?.()}
+                    disabled={loading}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
