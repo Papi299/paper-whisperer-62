@@ -37,9 +37,17 @@ import type { Paper, PaperWithTags } from "@/types/database";
  * them again from what the form shows, even where that equals the baseline,
  * rather than trust a baseline the database may no longer hold. That also
  * covers a session opened on the optimistic row of a Save still in flight.
- * One exception: an author list restored to its opening text after a failure
- * is not written back, because the failed attempt may already have replaced
- * the provenance and the identity links, which the dialog cannot see.
+ * An unconfirmed list the user did not edit (or restored to its opening text)
+ * is written back as the array it was stored as, never re-split from the text
+ * (PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001C):
+ *   - authors: `updatePaper` first reads the authors the paper has stored. If
+ *     they already are that array, nothing is written, so their provenance and
+ *     identity links stay. Otherwise the array is written with rebuilt
+ *     provenance, as for any author edit; the provenance and links the failed
+ *     attempt replaced are not recovered. If the read fails, nothing is written
+ *     and the Save fails;
+ *   - keywords: written exactly as stored. Dashboard's synonym pass applies to
+ *     an edited list only, so it cannot turn a restoration into another list.
  *
  * The comma-separated editor itself is unchanged and stays ambiguous: a
  * GENUINE edit of the authors or keywords text is still split at every comma,
@@ -91,8 +99,8 @@ export type EditAbstractBaseline =
   | { readonly known: false }
   | { readonly known: true; readonly value: string | null };
 
-/** The columns Edit Paper may write, plus the two assignment sets. */
-export type EditPaperChanges = Partial<
+/** The columns Edit Paper may write, plus the two assignment sets: what `updatePaper` receives. */
+export type EditPaperWrite = Partial<
   Pick<
     Paper,
     | "title"
@@ -113,6 +121,17 @@ export type EditPaperChanges = Partial<
 > & {
   tagIds?: string[];
   projectIds?: string[];
+};
+
+/** One Save's changes, as the dialog hands them to `onSave`. */
+export type EditPaperChanges = EditPaperWrite & {
+  /**
+   * `keywords` is the list as it was stored, written back after a failed Save
+   * (the user did not edit it). It is written exactly as it is: no synonym
+   * mapping, no merging of spellings. Never sent to the database:
+   * `prepareEditPaperUpdate` removes it.
+   */
+  keywordsAsStored?: true;
 };
 
 /** The form's list parsing, unchanged: split at every comma, trim, drop empties. */
@@ -274,9 +293,8 @@ const LIST_COLUMNS = [
  * @param abstract the session's abstract baseline and the abstract field's
  *   text. An unknown baseline is never written, whatever the text says.
  * @param unconfirmed what earlier failed Saves tried to write. Each of those
- *   fields is written again from the form (a list the user did not edit, from
- *   its stored array), except an author list that is not the one the failed
- *   attempt sent: see the module comment.
+ *   fields is written again from the form; a list the user did not edit, from
+ *   its stored array. See the module comment for what happens to each list.
  */
 export function buildEditPaperChanges(
   baseline: EditPaperBaseline,
@@ -298,9 +316,8 @@ export function buildEditPaperChanges(
       continue;
     }
     if (!(column in unconfirmed)) continue;
-    const stored = baseline.stored[column];
-    if (column === "authors" && !listsEqual(stored, unconfirmed.authors ?? [])) continue;
-    changes[column] = [...stored];
+    changes[column] = [...baseline.stored[column]];
+    if (column === "keywords") changes.keywordsAsStored = true;
   }
 
   if (abstract.baseline.known) {
@@ -343,13 +360,19 @@ export function applyKeywordSynonyms(
 
 /**
  * What Dashboard hands `updatePaper` for an Edit Paper Save. Only a keyword
- * list the user actually edited is present, so only that one is canonicalized;
- * an untouched list is absent and is neither rebuilt nor rewritten.
+ * list the user actually edited is canonicalized. An untouched list is absent,
+ * so it is neither rebuilt nor rewritten, and a stored list written back after
+ * a failed Save (`keywordsAsStored`) is written exactly as it was stored.
  */
 export function prepareEditPaperUpdate(
   changes: EditPaperChanges,
   synonymLookup: Readonly<Record<string, string>>,
-): EditPaperChanges {
+): EditPaperWrite {
+  if (changes.keywordsAsStored) {
+    const write: EditPaperChanges = { ...changes };
+    delete write.keywordsAsStored;
+    return write;
+  }
   if (changes.keywords === undefined) return changes;
   return { ...changes, keywords: applyKeywordSynonyms(changes.keywords, synonymLookup) };
 }

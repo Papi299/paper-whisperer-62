@@ -660,9 +660,10 @@ function DashboardContent() {
     // nothing to persist; resolving `false` here keeps the dialog open
     // defensively (the menu UX should never reach this state).
     if (!editingPaper) return false;
-    // `changes` holds only what the user edited. A keyword list is present
-    // only when edited, and only then is it canonicalized through the synonym
-    // pool; an untouched list is absent, so it is never rewritten.
+    // `changes` holds only what the user edited (and, after a failed Save, what
+    // it tried to write). Only an edited keyword list is canonicalized through
+    // the synonym pool; an untouched list is absent, so it is never rewritten,
+    // and a stored list written back after a failure is kept exactly as stored.
     return await updatePaper(editingPaper.id, prepareEditPaperUpdate(changes, synonymLookup));
   };
 

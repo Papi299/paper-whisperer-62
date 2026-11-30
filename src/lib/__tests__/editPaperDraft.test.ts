@@ -251,19 +251,26 @@ describe("buildEditPaperChanges — what a failed Save left unconfirmed is writt
     expect(build(draftOf(baseline), { year: 1999, journal: null })).toEqual({ year: 2021, journal: "J Test" });
   });
 
-  it("writes an unconfirmed keyword list the user did not edit from its stored array — never re-split", () => {
+  it("writes an unconfirmed keyword list the user did not edit from its stored array — never re-split, marked as stored", () => {
     expect(build(draftOf(baseline), { keywords: ["Something else"] })).toEqual({
       keywords: ["Neoplasms, Experimental", "Clinical Trial, Phase II"],
+      keywordsAsStored: true,
     });
   });
 
-  it("writes an unconfirmed author list back only when it is the list the failed attempt sent", () => {
-    // Reopened on the optimistic row of a failed Save: the stored list IS the attempt, so it is retried.
+  it("writes an unconfirmed author list the user did not edit from its stored array, whatever the failed attempt sent (001C)", () => {
+    // Reopened on the optimistic row of a failed Save: the stored list IS the attempt.
     expect(build(draftOf(baseline), { authors: ["Müller, Jan", "O'Brien, Kate"] })).toEqual({
       authors: ["Müller, Jan", "O'Brien, Kate"],
     });
-    // Restored to its opening text after a failed attempt that sent another list: left alone.
-    expect(build(draftOf(baseline), { authors: ["Müller", "Jan"] })).toEqual({});
+    // Restored to its opening text after a failed attempt that sent another list: the opening
+    // array is written back exactly, never re-split. Whether that changes anything is decided
+    // against the stored row by `updatePaper`; the 001B rule left it out here.
+    expect(build(draftOf(baseline), { authors: ["Müller", "Jan"] })).toEqual({
+      authors: ["Müller, Jan", "O'Brien, Kate"],
+    });
+    // A genuine edit is not a restoration, so it carries no marker and is split as typed.
+    expect(build(draftOf(baseline, { authors: "Lee K" }), { authors: ["Müller", "Jan"] })).toEqual({ authors: ["Lee K"] });
   });
 
   it("lets a genuine edit of an unconfirmed field win over the resend", () => {
@@ -364,5 +371,19 @@ describe("Dashboard's keyword handling for a Save", () => {
       keywords: ["Neoplasms"],
       tagIds: [],
     });
+  });
+
+  it("writes a stored list written back after a failure exactly as stored, and drops the marker (001C)", () => {
+    const restored: EditPaperChanges = {
+      keywords: ["Cancer", "cancer", "Tumour", "Neoplasms, Experimental"],
+      keywordsAsStored: true,
+      notes: "N",
+    };
+    const write = prepareEditPaperUpdate(restored, SYNONYMS);
+    // No synonym mapping, no merging of spellings, no re-split: the array as it was stored.
+    expect(write).toEqual({ keywords: ["Cancer", "cancer", "Tumour", "Neoplasms, Experimental"], notes: "N" });
+    expect("keywordsAsStored" in write).toBe(false);
+    // The caller's object is not changed.
+    expect(restored.keywordsAsStored).toBe(true);
   });
 });

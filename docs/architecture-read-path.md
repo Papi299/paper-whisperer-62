@@ -150,7 +150,7 @@ As INVOKER they run as the calling `authenticated` role, exactly like the list q
 - `staleTime: Infinity` — abstract text never goes stale during a session
 - `gcTime: 30 * 60 * 1000` — cached for 30 minutes after last use
 - First expand of a paper row → 1 fetch. Second expand → 0 fetches (cache hit).
-- The key (`queryKeys.papers.abstract(paperId)`) sits outside `papers.all(userId)`, so list invalidations never reach it. Writes that can change an abstract invalidate that exact key: `updatePaper` when it writes `abstract`, and a successful duplicate merge for the kept paper, whose missing abstract the merge can fill. Edit Paper treats a cached value that contradicts the row's `has_abstract` as unknown and re-reads it; see [Edit Paper write integrity](dependency-security.md#edit-paper-write-integrity-codeql-q3-part-1).
+- The key (`queryKeys.papers.abstract(paperId)`) sits outside `papers.all(userId)`, so list invalidations never reach it. Writes that can change an abstract invalidate that exact key: `updatePaper` when it writes `abstract`, whether the whole update succeeds or a later write fails after the UPDATE committed or may have, and a successful duplicate merge for the kept paper, whose missing abstract the merge can fill. Edit Paper treats a cached value that contradicts the row's `has_abstract` as unknown and re-reads it; see [Edit Paper write integrity](dependency-security.md#edit-paper-write-integrity-codeql-q3-part-1).
 
 **Batch fetch:** `fetchAbstractsBatch(paperIds, queryClient)` checks individual cache entries, fetches only uncached IDs in one `.in("id", uncached)` query, then warms individual cache entries.
 

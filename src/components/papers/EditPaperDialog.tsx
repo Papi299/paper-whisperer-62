@@ -71,7 +71,9 @@ import {
  *     live session's token first.
  *   - A failed Save keeps the session and its draft. What it tried to write
  *     becomes unconfirmed: part of it may be stored, so the next Save writes it
- *     again from the form instead of trusting the baseline.
+ *     again from the form instead of trusting the baseline. An unedited or
+ *     restored list goes back as its stored array; `updatePaper` checks an
+ *     author list against the stored row before writing it (001C).
  *   - A session opened while a Save of the same paper is still in flight has
  *     that Save's optimistic row as its baseline. If the Save fails, its writes
  *     become this session's unconfirmed writes too.
@@ -98,7 +100,9 @@ interface EditPaperDialogProps {
    * Persist the edits. Receives only the fields changed in this editing
    * session: an unchanged column, Tag set or Project set is absent, never sent
    * back as it was. Not called at all when nothing changed; the dialog just
-   * closes.
+   * closes. After a failed Save, it also receives what that Save tried to
+   * write; an unedited list then comes as its stored array, and a keyword list
+   * is marked `keywordsAsStored` so it is not canonicalized.
    *
    * Must resolve to `true` only when every requested write has succeeded — the
    * dialog closes on `true` and stays open with the user's edited form values

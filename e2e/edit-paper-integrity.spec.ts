@@ -25,6 +25,15 @@ import { waitForDashboard } from "./helpers";
  * `editing a paper's authors clears its identity links atomically` in
  * `author-identity.spec.ts` still proves the opposite case: a genuine author
  * edit clears the links.
+ *
+ * PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001C adds the failed-Save
+ * boundary: a Save whose `papers` UPDATE really commits in the local database,
+ * after which the Tag (then the Project) setter fails. That one failure is a
+ * scoped browser interception (`page.route`) answering with PostgREST's
+ * statement-timeout error, so the setter request never reaches the database.
+ * Everything else, the UPDATE, the trigger, the reconciliation read and the
+ * retry, runs against the real local stack, and what is stored is read back
+ * from it.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -267,6 +276,153 @@ test("a Notes-only Save leaves comma names, ORCID provenance, the identity link,
   expect(after.links).toEqual(before.links);
   expect(after.tagIds).toEqual([seeded.tagId]);
   expect(after.projectIds).toEqual([seeded.projectId]);
+
+  await page.getByLabel("Search papers", { exact: true }).fill("");
+  const swept = await sweep(page);
+  expect(swept).toEqual({ papers: 1, people: 1, tags: 1, projects: 1 });
+});
+
+/**
+ * A notification, closed by hand with its own button, as a user would. Left alone it can sit
+ * over the dialog's Save button, and a pointer over it pauses its timer. The dialog ignores
+ * clicks inside the toaster, so closing one keeps the editing session.
+ */
+async function closeToast(page: Page, title: string) {
+  const item = page
+    .getByRole("region", { name: /^Notifications\b/ })
+    .getByRole("listitem")
+    .filter({ has: page.getByText(title, { exact: true }) });
+  await expect(item).toBeVisible({ timeout: 15_000 });
+  await item.hover();
+  await item.getByRole("button", { name: "Close toast" }).click();
+  await expect(item).toBeHidden({ timeout: 5_000 });
+}
+
+/** PostgREST's answer for a cancelled statement: the setter's transaction rolled back. */
+const STATEMENT_TIMEOUT = {
+  status: 500,
+  contentType: "application/json",
+  body: JSON.stringify({ code: "57014", details: null, hint: null, message: "canceling statement due to statement timeout" }),
+};
+
+test("a Save that fails after its UPDATE committed is recovered honestly: the restored authors go back as stored with matching provenance, and the reopened paper shows what is stored", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await sweep(page);
+  const seeded = await seed(page);
+  const userId = await page.evaluate(async (modPath) => {
+    const { supabase } = await import(modPath);
+    const { data } = await supabase.auth.getUser();
+    return data.user?.id as string;
+  }, CLIENT_MODULE_PATH);
+
+  await page.reload({ waitUntil: "networkidle" });
+  await waitForDashboard(page);
+  await page.getByLabel("Search papers", { exact: true }).fill(FIXTURE.title);
+  const row = page.locator("tbody tr").filter({ hasText: FIXTURE.title }).first();
+  await expect(row).toBeVisible({ timeout: 15_000 });
+  const openEditor = async () => {
+    await row.getByRole("button", { name: `Edit ${FIXTURE.title}`, exact: true }).click();
+    const dialog = page.getByRole("dialog").first();
+    await expect(dialog.getByLabel(/^Abstract$/i)).toBeEnabled({ timeout: 15_000 });
+    return dialog;
+  };
+
+  const traffic: Array<{ method: string; url: URL; body: string | null }> = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rest/v1/papers" || /^\/rest\/v1\/rpc\/set_paper_(tags|projects)$/.test(url.pathname)) {
+      traffic.push({ method: request.method(), url, body: request.postData() });
+    }
+  });
+
+  // ── 1. Authors changed, then set_paper_tags fails after the UPDATE committed ──
+  let dialog = await openEditor();
+  const authorsField = dialog.getByLabel(/Authors \(comma-separated\)/i);
+  const opening = FIXTURE.authors.join(", ");
+  await expect(authorsField).toHaveValue(opening);
+
+  let interceptedTags = 0;
+  await page.route("**/rest/v1/rpc/set_paper_tags", async (route) => {
+    interceptedTags += 1;
+    await route.fulfill(STATEMENT_TIMEOUT);
+  });
+  // A genuine edit is still split at every comma: the editor is unchanged.
+  const edited = `${opening}, Lee K`;
+  await authorsField.fill(edited);
+  await dialog.getByRole("button", { name: `Remove tag "${FIXTURE.tag}"` }).click();
+  await dialog.getByRole("button", { name: /^Save/ }).click();
+  await closeToast(page, "Error updating tags");
+  await expect(dialog).toBeVisible();
+  expect(interceptedTags).toBe(1);
+  await page.unroute("**/rest/v1/rpc/set_paper_tags");
+
+  // Real database: the UPDATE committed (split names, manual provenance, the link cleared by the trigger); the Tag set did not change.
+  const partial = await readBack(page, seeded.paperId);
+  expect(partial.paper.authors).toEqual(edited.split(",").map((name) => name.trim()));
+  expect(partial.links).toEqual([]);
+  expect(partial.tagIds).toEqual([seeded.tagId]);
+
+  // ── 2. The opening text restored and saved again ──
+  traffic.length = 0;
+  await authorsField.fill(opening);
+  await dialog.getByRole("button", { name: /^Save/ }).click();
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
+  await closeToast(page, "Paper updated");
+
+  // Real database: the exact opening array, honest provenance aligned with it, no ORCID or collective claim
+  // recovered, the cleared link not recovered either, and the rest as the form showed it.
+  const restored = await readBack(page, seeded.paperId);
+  expect(restored.paper.authors).toEqual(FIXTURE.authors);
+  const provenance = restored.paper.author_provenance as Array<{ source: string; kind: string; source_name: string; orcid: string | null }>;
+  expect(provenance.map((entry) => entry.source_name)).toEqual(FIXTURE.authors);
+  for (const entry of provenance) expect(entry).toMatchObject({ source: "manual", kind: "unknown", orcid: null });
+  expect(restored.links).toEqual([]);
+  expect(restored.tagIds).toEqual([]);
+  expect(restored.projectIds).toEqual([seeded.projectId]);
+  expect(restored.paper.abstract).toBe(FIXTURE.abstract);
+  expect(restored.paper.keywords).toEqual(FIXTURE.keywords);
+
+  // What was sent: one read of the stored authors under the owner filter, then the opening ARRAY with
+  // provenance rebuilt in the same UPDATE, then the Tag set the form shows.
+  const reads = traffic.filter((t) => t.method === "GET" && t.url.searchParams.get("select") === "authors");
+  expect(reads).toHaveLength(1);
+  expect(reads[0].url.searchParams.get("id")).toBe(`eq.${seeded.paperId}`);
+  expect(reads[0].url.searchParams.get("user_id")).toBe(`eq.${userId}`);
+  const updates = traffic.filter((t) => t.method === "PATCH");
+  expect(updates).toHaveLength(1);
+  const sent = JSON.parse(updates[0].body ?? "null") as { authors: string[]; author_provenance: Array<{ source_name: string }> };
+  expect(sent.authors).toEqual(FIXTURE.authors);
+  expect(sent.author_provenance.map((entry) => entry.source_name)).toEqual(FIXTURE.authors);
+  const tagCalls = traffic.filter((t) => t.url.pathname === "/rest/v1/rpc/set_paper_tags");
+  expect(tagCalls.map((t) => JSON.parse(t.body ?? "null"))).toEqual([{ p_paper_id: seeded.paperId, p_tag_ids: [] }]);
+
+  // ── 3. Abstract changed, then set_paper_projects fails; the reopened paper shows what is stored ──
+  dialog = await openEditor();
+  const abstractField = dialog.getByLabel(/^Abstract$/i);
+  await expect(abstractField).toHaveValue(FIXTURE.abstract);
+  await page.route("**/rest/v1/rpc/set_paper_projects", (route) => route.fulfill(STATEMENT_TIMEOUT));
+  const committedAbstract = "An abstract a failed Save's UPDATE committed (Q3-001C).";
+  await abstractField.fill(committedAbstract);
+  await dialog.getByRole("button", { name: `Remove project "${FIXTURE.project}"` }).click();
+  await dialog.getByRole("button", { name: /^Save/ }).click();
+  await closeToast(page, "Error updating projects");
+  await expect(dialog).toBeVisible();
+  await page.unroute("**/rest/v1/rpc/set_paper_projects");
+
+  const partialAbstract = await readBack(page, seeded.paperId);
+  expect(partialAbstract.paper.abstract).toBe(committedAbstract);
+  expect(partialAbstract.projectIds).toEqual([seeded.projectId]);
+
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
+  dialog = await openEditor();
+  // Not the abstract cached before the failure: the stored one. And the Project the failed setter never removed.
+  await expect(dialog.getByLabel(/^Abstract$/i)).toHaveValue(committedAbstract);
+  await expect(dialog.getByRole("button", { name: /1 project selected/ })).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
 
   await page.getByLabel("Search papers", { exact: true }).fill("");
   const swept = await sweep(page);
