@@ -302,9 +302,10 @@ export function usePaperMutations(
       // with honest manual/unknown entries for the new array.
       //
       // It must be a *change* that triggers this, not merely the presence of
-      // the key: `EditPaperDialog` always submits an authors array, so keying
-      // off presence alone would erase PubMed provenance every time a user
-      // edited an unrelated field like notes or year. The comparison is exact
+      // the key. `EditPaperDialog` now sends authors only when the user edited
+      // them (Q3-EDIT-BOUNDARY-INTEGRITY-001B), but a caller may still pass an
+      // unchanged array, and keying off presence alone would then erase PubMed
+      // provenance for nothing. The comparison is exact
       // and order-sensitive — provenance is bound to the literal string, so a
       // punctuation-only edit or a reorder still invalidates it.
       //

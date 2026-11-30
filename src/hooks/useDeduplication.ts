@@ -256,6 +256,17 @@ export function useDeduplication(userId: string | undefined) {
       // value actually changed. Both happen in the database, so the cached
       // identity dataset is stale either way.
       queryClient.invalidateQueries({ queryKey: queryKeys.authorIdentities.all(userId) });
+      // Q3-EDIT-BOUNDARY-INTEGRITY-001B: the merge fills a missing abstract on
+      // the kept paper from a discarded one (`COALESCE` in
+      // `merge_exact_duplicates`). The on-demand abstract is cached under its
+      // own key, outside `papers.all(userId)`, with `staleTime: Infinity` — so
+      // without this the kept paper's cached `null` would outlive the merge
+      // and Edit Paper would read "no abstract" for a paper that now has one.
+      // The discarded papers' entries are left to `gcTime`, as a deleted
+      // paper's are: those ids no longer exist, so nothing edits them again,
+      // and invalidating them would make any mounted reader re-read a deleted
+      // row.
+      queryClient.invalidateQueries({ queryKey: queryKeys.papers.abstract(keepId), exact: true });
 
       return true;
     },

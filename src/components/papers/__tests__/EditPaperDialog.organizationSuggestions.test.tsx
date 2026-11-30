@@ -308,6 +308,8 @@ describe("EditPaperDialog — suggestions are never automatic", () => {
     const onSave = vi.fn(async () => true);
     renderDialog({ onSave });
 
+    // Save calls `onSave` only when something changed (Q3-EDIT-BOUNDARY-INTEGRITY-001B).
+    appendField("Notes", "edited");
     click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(mockSuggest).not.toHaveBeenCalled();
@@ -761,7 +763,7 @@ describe("EditPaperDialog — Create & select", () => {
   it("selects nothing when creation fails", async () => {
     mockSuggest.mockResolvedValue(FULL);
     const onSave = vi.fn(async () => true);
-    renderDialog({ onCreateProject: vi.fn(async () => null), onSave });
+    const { onOpenChange } = renderDialog({ onCreateProject: vi.fn(async () => null), onSave });
     await generate();
 
     click(await screen.findByRole("button", {
@@ -770,9 +772,10 @@ describe("EditPaperDialog — Create & select", () => {
 
     await waitFor(() => expect(screen.queryByText("1 project selected")).not.toBeInTheDocument());
     click(screen.getByRole("button", { name: "Save Changes" }));
-    await waitFor(() =>
-      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ projectIds: [] })),
-    );
+    // Nothing was selected, so Save has nothing to write: no assignment is
+    // sent and the dialog just closes (Q3-EDIT-BOUNDARY-INTEGRITY-001B).
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("uses the existing Tag mutation for a proposed new Tag", async () => {
@@ -820,7 +823,7 @@ describe("EditPaperDialog — Create & select", () => {
     const b: Project = { ...PROJECT_A, id: "collide-2", name: " resistance training " };
     const onCreateProject = vi.fn(async () => null);
     const onSave = vi.fn(async () => true);
-    renderDialog({ projects: [a, b], onCreateProject, onSave });
+    const { onOpenChange } = renderDialog({ projects: [a, b], onCreateProject, onSave });
     await generate();
 
     click(await screen.findByRole("button", {
@@ -835,9 +838,9 @@ describe("EditPaperDialog — Create & select", () => {
     expect(notices.length).toBeGreaterThan(0);
 
     click(screen.getByRole("button", { name: "Save Changes" }));
-    await waitFor(() =>
-      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ projectIds: [] })),
-    );
+    // Nothing was selected, so nothing is written (Q3-EDIT-BOUNDARY-INTEGRITY-001B).
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("states that creation is immediate while assignment waits for Save", async () => {
@@ -955,7 +958,7 @@ describe("EditPaperDialog — Save is serialized behind Create & select", () => 
     const creation = deferred<Project | null>();
     const onCreateProject = vi.fn(() => creation.promise);
     const onSave = vi.fn(async () => true);
-    renderDialog({ onCreateProject, onSave });
+    const { onOpenChange } = renderDialog({ onCreateProject, onSave });
     await generate();
 
     click(
@@ -974,9 +977,11 @@ describe("EditPaperDialog — Save is serialized behind Create & select", () => 
     await waitFor(() => expect(saveButton()).toBeEnabled());
     expect(screen.queryByText("1 project selected")).not.toBeInTheDocument();
 
+    // No id was invented, so the selection is unchanged and Save writes
+    // nothing (Q3-EDIT-BOUNDARY-INTEGRITY-001B).
     click(saveButton());
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ projectIds: [] }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("lets the user Cancel during a creation, and persists nothing when it lands", async () => {
@@ -1228,6 +1233,8 @@ describe("EditPaperDialog — Save is serialized behind Create & select", () => 
     await screen.findByText("Matches the cohort.");
     expect(saveButton()).toBeEnabled();
 
+    // An edit, so Save has something to write (Q3-EDIT-BOUNDARY-INTEGRITY-001B).
+    appendField("Notes", "edited");
     click(saveButton());
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   });

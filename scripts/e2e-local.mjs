@@ -196,6 +196,13 @@ const DEFAULT_SPECS = [
   // exists for that purpose alone and is restored before the test finishes.
   // No import, no live ORCID lookup, no Edge Function.
   "e2e/author-identity.spec.ts",
+  // PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001B unrelated-edit integrity.
+  // Mutating, but only within fixtures it owns, all named "E2E Edit Integrity":
+  // one paper, one person, one Tag and one Project, written through the app's
+  // own client under the test user's RLS and swept before and after (paper
+  // first, so its link and assignments cascade). Seeded papers are never
+  // touched, so it is order-independent. No import, no Edge Function.
+  "e2e/edit-paper-integrity.spec.ts",
   // PUBMED-IN-APP-SEARCH-001 in-app PubMed discovery. Mutating, but only within
   // fixtures it owns: it imports papers whose titles all start with "PMS-E2E"
   // through the real Add Papers UI and the real bulk-insert RPC, and it removes
