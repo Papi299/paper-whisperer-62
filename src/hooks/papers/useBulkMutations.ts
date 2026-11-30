@@ -5,7 +5,14 @@ import type { Json } from "@/integrations/supabase/types";
 import { useToast } from "@/hooks/use-toast";
 import { Paper, PaperWithTags, Project, Tag, BulkInsertResult } from "@/types/database";
 import { queryKeys } from "@/lib/queryKeys";
-import { NormalizationConfig, RawPaperData, computeEnrichedKeywords } from "@/lib/normalizePaperData";
+import {
+  NormalizationConfig,
+  NormalizedPaperData,
+  RawPaperData,
+  computeEnrichedKeywords,
+  withoutEnrichment,
+} from "@/lib/normalizePaperData";
+import { PARSED_FILE_ACQUISITION, edgeMetadataAcquisition } from "@/lib/acquisitionRepresentation";
 import { normalizeAuthorProvenanceForStorage } from "@/lib/authorProvenance";
 import { fetchAllPages } from "@/lib/fetchAllPages";
 import { evaluateStudyType, StudyTypePoolEntry } from "@/lib/evaluateStudyType";
@@ -192,16 +199,21 @@ export function useBulkMutations(
         // normalization evaluate them as whole values — the same path native
         // NBIB already takes.
         publication_types: meta.publication_types,
+        // Declares this record a `fetch-paper-metadata` result, with the Edge's
+        // own `source` label. That is what lets normalization keep the keywords
+        // and PubMed collective names the Edge already decoded instead of
+        // decoding them again (`acquisitionRepresentation.ts`). Never persisted.
+        acquisition: edgeMetadataAcquisition(meta.source),
         pubmed_url: meta.pubmed_url ?? null,
         journal_url: meta.journal_url ?? null,
         drive_url: null,
       }));
 
-      let normalizedPapers: typeof rawPapers;
+      let normalizedPapers: NormalizedPaperData[];
       try {
         normalizedPapers = normalizationConfig
           ? await normalize(rawPapers, normalizationConfig)
-          : rawPapers;
+          : rawPapers.map(withoutEnrichment);
       } catch (normError: unknown) {
         // Mark only the successfully-fetched identifiers as failed (fetch-phase failures are already in failedIds)
         for (const { identifier } of successfulResults) {
@@ -242,7 +254,10 @@ export function useBulkMutations(
         raw_publication_types: normalizePublicationTypes(
           successfulResults[i].meta.publication_types,
         ),
-        raw_keywords: successfulResults[i].meta.keywords || [],
+        // The exact array enrichment received, as semantic text — not the Edge
+        // values as received, and not the enriched `keywords` — so a later
+        // re-evaluation starts from the import's own input.
+        raw_keywords: normalized.raw_keywords,
         statistical_methods: null,
         keywords: normalized.keywords || [],
         mesh_terms: normalized.mesh_terms || [],
@@ -457,16 +472,20 @@ export function useBulkMutations(
 
       onProgress?.(0, total, 0, 0, 0);
 
+      // Every record here is format-parser output, whatever it carries: the
+      // stamp replaces any other declaration, so no file record can be treated
+      // as text a provider already decoded. Never persisted.
+      const fileRecords: RawPaperData[] = parsedPapers.map((paper) => ({
+        ...paper,
+        acquisition: PARSED_FILE_ACQUISITION,
+      }));
+
       // Phase 1: Normalize via Web Worker
-      let normalizedPapers: typeof parsedPapers;
+      let normalizedPapers: NormalizedPaperData[];
       try {
         normalizedPapers = normalizationConfig
-          ? await normalize(parsedPapers, normalizationConfig)
-          : parsedPapers.map((p) => ({
-              ...p,
-              mesh_terms: p.mesh_terms || [],
-              substances: p.substances || [],
-            }));
+          ? await normalize(fileRecords, normalizationConfig)
+          : fileRecords.map(withoutEnrichment);
       } catch (normError: unknown) {
         onProgress?.(total, total, 0, 0, total);
         toast({
@@ -503,7 +522,9 @@ export function useBulkMutations(
         // for the import-time evaluation. Formats that state no boundaries
         // (RIS, BibTeX, CSV, EndNote) keep `raw_study_type` alone.
         raw_publication_types: normalizePublicationTypes(parsedPapers[i].publication_types),
-        raw_keywords: parsedPapers[i].keywords || [],
+        // The exact array enrichment received, decoded once as before; not the
+        // parser's values as read.
+        raw_keywords: normalized.raw_keywords,
         statistical_methods: null,
         keywords: normalized.keywords || [],
         mesh_terms: normalized.mesh_terms || [],

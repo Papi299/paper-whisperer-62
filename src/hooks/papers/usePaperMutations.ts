@@ -4,7 +4,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { Paper, PaperWithTags, Project, Tag } from "@/types/database";
 import { queryKeys } from "@/lib/queryKeys";
-import { NormalizationConfig, RawPaperData } from "@/lib/normalizePaperData";
+import { NormalizationConfig, RawPaperData, withoutEnrichment } from "@/lib/normalizePaperData";
+import { MANUAL_ACQUISITION } from "@/lib/acquisitionRepresentation";
 import {
   AUTHOR_PROVENANCE_SOURCES,
   authorsArraysEqual,
@@ -198,20 +199,25 @@ export function usePaperMutations(
         mesh_terms: [],
         substances: [],
         study_type: null,
+        // Typed text: decoded once on create, as before. Never persisted.
+        acquisition: MANUAL_ACQUISITION,
         pubmed_url: paperData.pubmedUrl?.trim() || (manualPmid ? `https://pubmed.ncbi.nlm.nih.gov/${manualPmid}/` : null),
         journal_url: null,
         drive_url: paperData.driveUrl.trim() || null,
       };
 
+      // Both branches return a new object holding only `NormalizedPaperData`'s
+      // fields, so the spread below cannot carry `acquisition` into the insert.
       const [normalized] = normalizationConfig
         ? await normalize([rawPaper], normalizationConfig)
-        : [rawPaper];
+        : [withoutEnrichment(rawPaper)];
 
       const insertData = {
         user_id: userId,
         ...normalized,
         raw_study_type: null,
-        raw_keywords: rawPaper.keywords || [],
+        // The exact array enrichment received, not the typed text as split.
+        raw_keywords: normalized.raw_keywords,
         // Spelled out rather than left to the spread: normalization returns the
         // field as optional, and an explicit `null` is what the column's
         // "no provenance" state is, where an absent key would be ambiguous.
