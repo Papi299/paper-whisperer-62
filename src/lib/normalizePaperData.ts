@@ -6,6 +6,11 @@
  */
 
 import type { AuthorProvenance } from "./authorProvenance";
+import {
+  interpretAcquiredAuthors,
+  interpretAcquiredKeywords,
+  type AcquisitionContext,
+} from "./acquisitionRepresentation";
 import { decodeHTMLEntities } from "./decodeHTMLEntities";
 import { evaluateStudyType, StudyTypePoolEntry } from "./evaluateStudyType";
 import { escapeRegExp, NEGATION_TRIGGERS, normalizeText, extractContextualKeywords } from "./textUtils";
@@ -160,6 +165,15 @@ export interface RawPaperData {
    * the direct path from disagreeing.
    */
   author_provenance?: AuthorProvenance[] | null;
+  /**
+   * Which importer produced this record, stamped by that importer: the only
+   * evidence `./acquisitionRepresentation.ts` accepts that a value is already
+   * provider-decoded. Absent means none, so every value is decoded once.
+   *
+   * Plain data, so it crosses the normalization Worker's structured clone.
+   * Never persisted, and never part of `NormalizedPaperData`.
+   */
+  acquisition?: AcquisitionContext;
   pubmed_url: string | null;
   journal_url: string | null;
   drive_url: string | null;
@@ -181,6 +195,15 @@ export interface NormalizedPaperData {
   doi: string | null;
   abstract: string | null;
   keywords: string[];
+  /**
+   * The canonical pre-enrichment keywords: exactly the array enrichment
+   * received, each element as semantic text, in source order, with its
+   * boundaries, spelling and repeats (`interpretAcquiredKeywords`). Every
+   * importer persists it as `papers.raw_keywords`, so a later
+   * `reevaluateKeywords` starts from the input the import used. Not the
+   * acquired values, and not the enriched `keywords`.
+   */
+  raw_keywords: string[];
   mesh_terms: string[];
   substances: string[];
   study_type: string | null;
@@ -228,12 +251,14 @@ export function normalizePaperData(
   raw: RawPaperData,
   config: NormalizationConfig
 ): NormalizedPaperData {
-  // Decode HTML entities in all human-readable text fields
+  // Decode HTML entities in all human-readable text fields, once. Keywords and
+  // collective names the Edge Function already decoded are kept as received
+  // (`./acquisitionRepresentation.ts`); everything else is decoded here.
   const decodedTitleRaw = decodeHTMLEntities(raw.title) || raw.title;
   const decodedTitle = decodedTitleRaw.replace(/\.\s*$/, '').trim();
   const decodedAbstract = decodeHTMLEntities(raw.abstract) || null;
-  const decodedKeywords = raw.keywords.map(kw => decodeHTMLEntities(kw) || kw);
-  const decodedAuthors = raw.authors.map(a => decodeHTMLEntities(a) || a);
+  const decodedKeywords = interpretAcquiredKeywords(raw);
+  const decodedAuthors = interpretAcquiredAuthors(raw);
   const decodedJournal = raw.journal ? (decodeHTMLEntities(raw.journal) || raw.journal) : null;
   const decodedMeshTerms = (raw.mesh_terms || []).map(m => decodeHTMLEntities(m) || m);
   const decodedSubstances = (raw.substances || []).map(s => decodeHTMLEntities(s) || s);
@@ -270,9 +295,43 @@ export function normalizePaperData(
       : null,
     abstract: decodedAbstract,
     keywords: enrichedKeywords,
+    raw_keywords: decodedKeywords,
     mesh_terms: decodedMeshTerms,
     substances: decodedSubstances,
     study_type: winnerStudyType || null,
+    pubmed_url: raw.pubmed_url,
+    journal_url: raw.journal_url,
+    drive_url: raw.drive_url,
+  };
+}
+
+/**
+ * What an importer stores when it has no `NormalizationConfig`: the record as
+ * acquired, as before, except its keywords.
+ *
+ * The keywords get the same representation step as `normalizePaperData` and
+ * nothing more, so `raw_keywords` holds the same semantic array whether or not
+ * a configuration existed, and `keywords` holds that array unenriched. Nothing
+ * else changes from the importers' earlier fallback: no other field is decoded,
+ * no title period or DOI prefix is removed, no study type is evaluated, and the
+ * keywords are not de-duplicated.
+ */
+export function withoutEnrichment(raw: RawPaperData): NormalizedPaperData {
+  const keywords = interpretAcquiredKeywords(raw);
+  return {
+    title: raw.title,
+    authors: raw.authors,
+    author_provenance: raw.author_provenance,
+    year: raw.year,
+    journal: raw.journal,
+    pmid: raw.pmid,
+    doi: raw.doi,
+    abstract: raw.abstract,
+    keywords,
+    raw_keywords: [...keywords],
+    mesh_terms: raw.mesh_terms || [],
+    substances: raw.substances || [],
+    study_type: raw.study_type,
     pubmed_url: raw.pubmed_url,
     journal_url: raw.journal_url,
     drive_url: raw.drive_url,

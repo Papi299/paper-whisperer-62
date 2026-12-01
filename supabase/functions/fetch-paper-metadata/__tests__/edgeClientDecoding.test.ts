@@ -7,6 +7,7 @@ import { decodeHTMLEntities as edgeDecode } from "../../_shared/htmlEntities";
 import { articleId, efetchDocument, pubmedArticle } from "../../_shared/__tests__/fixtures/pubmedEfetchXml";
 import { normalizePaperData, type RawPaperData } from "../../../../src/lib/normalizePaperData";
 import { normalizeAuthorProvenanceForStorage } from "../../../../src/lib/authorProvenance";
+import { edgeMetadataAcquisition } from "../../../../src/lib/acquisitionRepresentation";
 
 /**
  * The Edge-to-client boundary for metadata text
@@ -202,14 +203,15 @@ describe("PubMed authors across the boundary", () => {
   );
   const { authors, author_provenance } = extractPubMedAuthors(xml);
   const provenanceSnapshot = JSON.stringify(author_provenance);
-  const paper = normalize({ authors, author_provenance });
+  // Declared as `bulkImportPapers` declares every Edge result (Q3-PR2).
+  const paper = normalize({ authors, author_provenance, acquisition: edgeMetadataAcquisition("pubmed") });
 
   it("a personal name leaves the Edge as written and the client decodes it once", () => {
     expect(authors.slice(0, 2)).toEqual(["J&#xF6;rg M&#252;ller &amp; Co&#x110000;", "Li Ng &amp;lt;3&amp;gt;"]);
     expect(paper.authors.slice(0, 2)).toEqual([`J${C(0xf6)}rg M${C(0xfc)}ller & Co&#x110000;`, "Li Ng &lt;3&gt;"]);
   });
 
-  it("a collective name is decoded at the Edge, then again by the client (pre-existing, group Q3)", () => {
+  it("a collective name is decoded once, at the Edge, and the client keeps it (Q3-PR2)", () => {
     expect(authors[2]).toBe("The <Alpha> Consortium");
     expect(paper.authors[2]).toBe("The <Alpha> Consortium");
   });
@@ -276,10 +278,13 @@ describe("release order: a deployed Edge Function older than this change, with t
   });
 });
 
-describe("the second decode of fields the Edge already decoded (pre-existing, group Q3)", () => {
-  // Not removed by this revision: the Edge decodes keywords and collective
-  // names once, and normalizePaperData decodes `keywords` and `authors` again.
-  // `raw_keywords` and `author_provenance` keep the one Edge decoding.
+describe("fields the Edge already decoded are not decoded again (Q3-PR2)", () => {
+  // Until Q3-PR2 this block pinned a known limitation: the Edge decodes
+  // keywords and collective names once, and normalizePaperData decoded them
+  // again, storing `&#x110000; <b>` and `Beta &#x110000; & Gamma Group`. An Edge
+  // result is now declared as one (`acquisitionRepresentation.ts`), so the
+  // client keeps both as the Edge returned them, which is the XML text: what
+  // `raw_keywords` and `author_provenance` already held.
   it("a keyword and a collective name holding an invalid reference", () => {
     const keyword = edgeDecode("&#x110000; &amp;lt;b&amp;gt;");
     expect(keyword).toBe("&#x110000; &lt;b&gt;");
@@ -287,8 +292,10 @@ describe("the second decode of fields the Edge already decoded (pre-existing, gr
       "<AuthorList><Author><CollectiveName>Beta &#x110000; &amp;amp; Gamma Group</CollectiveName></Author></AuthorList>",
     );
     expect(author_provenance![0].collective_name).toBe("Beta &#x110000; &amp; Gamma Group");
-    const paper = normalize({ keywords: [keyword], authors });
-    expect(paper.keywords).toEqual(["&#x110000; <b>"]);
-    expect(paper.authors).toEqual(["Beta &#x110000; & Gamma Group"]);
+    const paper = normalize({ keywords: [keyword], authors, author_provenance, acquisition: edgeMetadataAcquisition("pubmed") });
+    expect(paper.keywords).toEqual(["&#x110000; &lt;b&gt;"]);
+    expect(paper.raw_keywords).toEqual(["&#x110000; &lt;b&gt;"]);
+    expect(paper.authors).toEqual(["Beta &#x110000; &amp; Gamma Group"]);
+    expect(paper.authors[0]).toBe(author_provenance![0].collective_name);
   });
 });
