@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 
 /**
  * Worker lifecycle of `useNormalizationWorker` (NORMALIZATION-WORKER-LIFECYCLE-001A).
@@ -8,7 +8,11 @@ import { act, renderHook } from "@testing-library/react";
  * posted and whether it was terminated, and the test decides what it delivers
  * (a reply, an `error` event, a `messageerror`, or nothing). Fake timers drive
  * the deadline. `normalizePaperData` is replaced by a marker so the
- * main-thread path is visible.
+ * main-thread path is visible. Each failed request a test checks must reject
+ * with the hook's own error, carrying only its kind and that kind's fixed
+ * message (`failureOf`). After every test, each console.error call, those made
+ * while the test's hook unmounts included, must be one of the hook's own lines
+ * (`HOOK_LINES`).
  */
 
 vi.mock("@/lib/normalizePaperData", () => ({
@@ -31,6 +35,8 @@ class FakeWorker {
   static instances: FakeWorker[] = [];
   /** How many of the next constructor calls throw. */
   static constructorFailures = 0;
+  /** The text of the error they throw. */
+  static constructorErrorText = "The Worker could not be created.";
 
   readonly url: string;
   readonly options: WorkerOptions | undefined;
@@ -45,7 +51,7 @@ class FakeWorker {
   constructor(url: URL | string, options?: WorkerOptions) {
     if (FakeWorker.constructorFailures > 0) {
       FakeWorker.constructorFailures -= 1;
-      throw new DOMException("The Worker could not be created.", "SecurityError");
+      throw new DOMException(FakeWorker.constructorErrorText, "SecurityError");
     }
     this.url = String(url);
     this.options = options;
@@ -82,9 +88,12 @@ class FakeWorker {
     this.onerror?.(new Event("error"));
   }
 
-  /** What an uncaught exception inside the Worker fires. */
+  /**
+   * What an uncaught exception inside the Worker fires: an `ErrorEvent` that,
+   * as in a browser, also gives the script and the place in it.
+   */
   uncaught(message: string): void {
-    this.onerror?.(new ErrorEvent("error", { message }));
+    this.onerror?.(new ErrorEvent("error", { message, filename: this.url, lineno: 1, colno: 2345 }));
   }
 
   unreadable(): void {
@@ -135,10 +144,31 @@ function track(promise: Promise<NormalizedPaperData[]>): Tracked {
   return tracked;
 }
 
-function failureOf(tracked: Tracked): NormalizationFailure {
+const RETRY = "You can try the import again; if it keeps failing, refresh the page.";
+
+/** What the importers show for each kind of failure, written out here so that any change to it is seen. */
+const FIXED_MESSAGES: Record<NormalizationFailure, string> = {
+  "worker-failed": `Paper normalization could not complete. ${RETRY}`,
+  "invalid-reply": `Paper normalization could not complete. ${RETRY}`,
+  "post-failed": `Paper normalization could not start. ${RETRY}`,
+  "worker-timeout": `Paper normalization did not finish in time. ${RETRY}`,
+  closed: "Paper normalization stopped because the page that started it was closed. You can start the import again.",
+};
+
+/**
+ * How a request failed. It must reject with the hook's own error (`ErrorClass`,
+ * that of the module imported again in the privacy cases), carrying its kind
+ * and that kind's fixed message, and nothing else: no `cause` and no other
+ * property, which a console or an error monitor would show with it.
+ */
+function failureOf(tracked: Tracked, ErrorClass: typeof NormalizationWorkerError = NormalizationWorkerError): NormalizationFailure {
   expect(tracked.status).toBe("rejected");
-  expect(tracked.error).toBeInstanceOf(NormalizationWorkerError);
-  return (tracked.error as NormalizationWorkerError).failure;
+  expect(tracked.error).toBeInstanceOf(ErrorClass);
+  const error = tracked.error as NormalizationWorkerError;
+  expect(error.name).toBe("NormalizationWorkerError");
+  expect(error.message).toBe(FIXED_MESSAGES[error.failure]);
+  expect(Object.getOwnPropertyNames(error).filter((name) => name !== "stack").sort()).toEqual(["failure", "message", "name"]);
+  return error.failure;
 }
 
 function titles(tracked: Tracked): string[] {
@@ -156,20 +186,47 @@ function mount() {
   return renderHook(() => useNormalizationWorker());
 }
 
+/**
+ * Every line the hook may log. A failure that stops the Worker gives one of
+ * seven fixed reasons (a deadline in whole seconds) and how many requests were
+ * rejected; the other two lines are fixed.
+ */
+const HOOK_LINES = [
+  /^\[NormalizationWorker\] (the Worker script did not load or could not start|the Worker raised an uncaught error|a reply from the Worker could not be read \(messageerror\)|the Worker sent a reply without a request id|the Worker answered a request that is not pending|the Worker sent results that do not match the request|the Worker did not reply within \d+ s); the Worker was stopped and \d+ pending request\(s\) were rejected\.$/,
+  /^\[NormalizationWorker\] the Worker could not be created; the request was rejected\.$/,
+  /^\[NormalizationWorker\] a request could not be posted to the Worker; it was rejected and the Worker was kept\.$/,
+];
+
 let consoleError: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   FakeWorker.instances = [];
   FakeWorker.constructorFailures = 0;
+  FakeWorker.constructorErrorText = "The Worker could not be created.";
   vi.stubGlobal("Worker", FakeWorker);
   vi.useFakeTimers();
   consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 
 afterEach(() => {
+  // Unmount what the test left mounted while the spy still watches: Testing
+  // Library's own cleanup runs only after this hook.
+  cleanup();
+  const calls = [...consoleError.mock.calls];
   vi.useRealTimers();
   vi.unstubAllGlobals();
   consoleError.mockRestore();
+  // In every test of this file, whatever it provoked (a malformed reply, a
+  // repeated failure, an unmount), each console.error call is one of the
+  // hook's lines, alone, as text.
+  for (const args of calls) {
+    expect(args, `a console.error call with ${args.length} arguments`).toHaveLength(1);
+    expect(typeof args[0], `not text: ${String(args[0])}`).toBe("string");
+    expect(
+      HOOK_LINES.some((line) => line.test(args[0] as string)),
+      `not one of the hook's lines: ${String(args[0])}`,
+    ).toBe(true);
+  }
 });
 
 describe("healthy execution", () => {
@@ -354,71 +411,187 @@ describe("a Worker that fails is retired", () => {
 });
 
 describe("what the message and the console carry", () => {
-  // Every record of the failing batch has SECRET in its title, and so does any
-  // text that the Worker, a reply or a thrown error brings along. The message
-  // shown and the console line are the hook's own fixed text.
+  // The marker SECRET is in each record's title, authors and their provenance
+  // (names, affiliations, identifiers), journal, PMID, DOI, abstract,
+  // keywords, MeSH terms, substances, study and publication types and links,
+  // and in every pool entry: all the text a record or a pool holds, except
+  // labels such as the provenance's source and kind. So is any text that the
+  // Worker, a reply or a thrown error brings along, the error of the Worker's
+  // constructor included.
+  // The message shown is the hook's fixed text, and the console gets exactly
+  // the hook's own line through console.error: one per failure, and nothing
+  // when a batch succeeds or the page closes. Every other method of the console
+  // these tests run with is spied, and so is reportError, which jsdom lacks.
+  // The hook module is imported again once the spies are in place, so a
+  // console method it keeps a reference to when it loads is a spied one too.
   const SECRET = "Secret title";
-  type Normalize = ReturnType<typeof useNormalizationWorker>["normalize"];
-  const secretBatch = () => papers(11, SECRET);
+  type Hook = typeof import("../useNormalizationWorker");
+  type Normalize = ReturnType<Hook["useNormalizationWorker"]>["normalize"];
 
-  /** Request `secretBatch()`, which starts the first Worker, then make that Worker misbehave. */
-  function onFirstWorker(fault: (worker: FakeWorker) => void) {
+  /** `count` records with the marker in all of their text, not only the title. */
+  const secretBatch = (count = 11): RawPaperData[] =>
+    papers(count, SECRET).map(
+      (paper, i): RawPaperData => ({
+        ...paper,
+        authors: [`${SECRET} author ${i}`],
+        author_provenance: [
+          {
+            source: "pubmed",
+            source_field: null,
+            kind: "personal",
+            source_name: `${SECRET} author ${i}`,
+            given_name: `${SECRET} given name ${i}`,
+            family_name: `${SECRET} family name ${i}`,
+            initials: null,
+            suffix: null,
+            collective_name: null,
+            affiliations: [`${SECRET} affiliation ${i}`],
+            identifiers: [{ scheme: "ORCID", value: `${SECRET} identifier ${i}` }],
+            orcid: null,
+            orcid_authenticated: null,
+          },
+        ],
+        journal: `${SECRET} journal ${i}`,
+        pmid: `${SECRET} pmid ${i}`,
+        doi: `10.5555/${SECRET} ${i}`,
+        abstract: `${SECRET} abstract ${i}`,
+        keywords: [`${SECRET} keyword ${i}`],
+        mesh_terms: [`${SECRET} mesh term ${i}`],
+        substances: [`${SECRET} substance ${i}`],
+        study_type: `${SECRET} study type ${i}`,
+        publication_types: [`${SECRET} publication type ${i}`],
+        pubmed_url: `https://example.org/${SECRET} ${i}`,
+        journal_url: `https://example.org/${SECRET} journal ${i}`,
+        drive_url: `https://example.org/${SECRET} drive ${i}`,
+      }),
+    );
+
+  /** Pools with the marker in every entry. */
+  const SECRET_CONFIG: NormalizationConfig = {
+    synonymLookup: { [`${SECRET} keyword 0`]: `${SECRET} canonical term` },
+    poolStudyTypes: [{ study_type: `${SECRET} pool study type`, specificity_weight: 1, hierarchy_rank: 1 }],
+    poolKeywords: [`${SECRET} pool keyword`],
+    synonymGroups: [{ canonical_term: `${SECRET} canonical term`, synonyms: [`${SECRET} synonym`] }],
+  };
+
+  /** Spy on, and silence, every method of this console but `error`, which the whole file watches; and stub reportError. */
+  function watchTheRestOfTheConsole() {
+    const names = (Object.keys(console) as (keyof Console)[]).filter(
+      (name) => name !== "error" && typeof console[name] === "function",
+    );
+    // dir and dirxml write without going through log, so a check of log alone misses them.
+    expect(names).toEqual(expect.arrayContaining(["warn", "log", "info", "debug", "dir", "dirxml", "table", "trace"]));
+    const watched = names.map((name) => ({
+      name: `console.${name}`,
+      spy: vi.spyOn(console, name as "warn").mockImplementation(() => undefined),
+    }));
+    // jsdom has no reportError, so a call guarded by `typeof reportError` would
+    // be skipped here. Stubbed, it runs and is seen, as a browser prints what is
+    // reported to it.
+    const reportError = vi.fn();
+    vi.stubGlobal("reportError", reportError);
+    return [...watched, { name: "reportError", spy: reportError }];
+  }
+
+  function expectNoneCalled(watched: ReturnType<typeof watchTheRestOfTheConsole>) {
+    for (const { name, spy } of watched) expect(spy, name).not.toHaveBeenCalled();
+  }
+
+  /**
+   * The hook module, imported again once the console is watched, so that a
+   * console method it keeps a reference to when it loads is a watched one, and
+   * a line it logs as it loads is seen.
+   */
+  async function freshHook(): Promise<Hook> {
+    vi.resetModules();
+    return import("../useNormalizationWorker");
+  }
+
+  /** How a call failed, with its fixed message; a module imported again has an error class of its own. */
+  function failureIn(hook: Hook, tracked: Tracked): NormalizationFailure {
+    return failureOf(tracked, hook.NormalizationWorkerError);
+  }
+
+  /** Request `secretBatch()`, which starts a Worker, then make that Worker misbehave. */
+  function onNewWorker(fault: (worker: FakeWorker) => void) {
     return async (normalize: Normalize): Promise<Tracked> => {
-      const call = track(normalize(secretBatch(), CONFIG));
-      fault(FakeWorker.instances[0]);
+      const call = track(normalize(secretBatch(), SECRET_CONFIG));
+      fault(FakeWorker.instances[FakeWorker.instances.length - 1]);
       return call;
     };
   }
 
-  const failures: [string, NormalizationFailure, (normalize: Normalize) => Promise<Tracked>][] = [
+  /** The hook's line for a failure that stops the Worker. */
+  const stopped = (reason: string, pending = 1) =>
+    `[NormalizationWorker] ${reason}; the Worker was stopped and ${pending} pending request(s) were rejected.`;
+
+  const failures: [string, NormalizationFailure, string, (normalize: Normalize) => Promise<Tracked>][] = [
     [
-      "the Worker cannot be created",
+      "the Worker cannot be created, with an error carrying the marker",
       "worker-failed",
+      "[NormalizationWorker] the Worker could not be created; the request was rejected.",
       async (normalize) => {
         FakeWorker.constructorFailures = 1;
-        return track(normalize(secretBatch(), CONFIG));
+        FakeWorker.constructorErrorText = `${SECRET}: the Worker could not be created.`;
+        return track(normalize(secretBatch(), SECRET_CONFIG));
       },
     ],
     [
       "the request cannot be posted, with an error quoting a record",
       "post-failed",
+      "[NormalizationWorker] a request could not be posted to the Worker; it was rejected and the Worker was kept.",
       async (normalize) => {
-        // A first batch starts the Worker, so that the failed post is to a live one.
+        // A first batch starts the Worker, or reuses the kept one, so that the failed post is to a live Worker.
         const first = track(normalize(papers(11), CONFIG));
         FakeWorker.instances[0].answer();
         await advance();
         expect(first.status).toBe("resolved");
         FakeWorker.instances[0].postFailures = 1;
-        return track(normalize(secretBatch(), CONFIG));
+        return track(normalize(secretBatch(), SECRET_CONFIG));
       },
     ],
-    ["its script did not load", "worker-failed", onFirstWorker((worker) => worker.scriptMissing())],
+    [
+      "its script did not load",
+      "worker-failed",
+      stopped("the Worker script did not load or could not start"),
+      onNewWorker((worker) => worker.scriptMissing()),
+    ],
     [
       "it threw, with a message quoting a record",
       "worker-failed",
-      onFirstWorker((worker) => worker.uncaught(`Cannot read '${SECRET} 3'`)),
+      stopped("the Worker raised an uncaught error"),
+      onNewWorker((worker) => worker.uncaught(`Cannot read '${SECRET} 3'`)),
     ],
-    ["a reply could not be read (messageerror)", "invalid-reply", onFirstWorker((worker) => worker.unreadable())],
+    [
+      "a reply could not be read (messageerror)",
+      "invalid-reply",
+      stopped("a reply from the Worker could not be read (messageerror)"),
+      onNewWorker((worker) => worker.unreadable()),
+    ],
     [
       "a reply without a request id",
       "invalid-reply",
-      onFirstWorker((worker) => worker.deliver({ results: answerFor(worker.posted[0]) })),
+      stopped("the Worker sent a reply without a request id"),
+      onNewWorker((worker) => worker.deliver({ results: answerFor(worker.posted[0]) })),
     ],
     [
       "a reply to a request that is not pending",
       "invalid-reply",
-      onFirstWorker((worker) => worker.deliver({ id: worker.posted[0].id + 1000, results: answerFor(worker.posted[0]) })),
+      stopped("the Worker answered a request that is not pending"),
+      onNewWorker((worker) => worker.deliver({ id: worker.posted[0].id + 1000, results: answerFor(worker.posted[0]) })),
     ],
     [
       "a reply whose results do not match the request",
       "invalid-reply",
-      onFirstWorker((worker) => worker.deliver({ id: worker.posted[0].id, results: answerFor(worker.posted[0]).slice(1) })),
+      stopped("the Worker sent results that do not match the request"),
+      onNewWorker((worker) => worker.deliver({ id: worker.posted[0].id, results: answerFor(worker.posted[0]).slice(1) })),
     ],
     [
       "no reply before the deadline",
       "worker-timeout",
+      stopped("the Worker did not reply within 61 s"),
       async (normalize) => {
-        const call = track(normalize(secretBatch(), CONFIG));
+        const call = track(normalize(secretBatch(), SECRET_CONFIG));
         await advance(normalizationDeadlineMs(11));
         return call;
       },
@@ -426,38 +599,129 @@ describe("what the message and the console carry", () => {
   ];
 
   it.each(failures)(
-    "%s: the fixed message, and one fixed console line that names no record",
-    async (_label, failure, provoke) => {
-      // The hook logs only through console.error. Any other console method would
-      // be a second way out, so each is watched too.
-      const otherConsole = [
-        vi.spyOn(console, "warn").mockImplementation(() => undefined),
-        vi.spyOn(console, "info").mockImplementation(() => undefined),
-        vi.spyOn(console, "log").mockImplementation(() => undefined),
-        vi.spyOn(console, "debug").mockImplementation(() => undefined),
-      ];
+    "%s, twice on one mount: the fixed message and exactly the hook's line, each time",
+    async (_label, failure, line, provoke) => {
+      const otherConsole = watchTheRestOfTheConsole();
       try {
-        const { result } = mount();
-        const call = await provoke(result.current.normalize);
+        const hook = await freshHook();
+        const { result, unmount } = renderHook(() => hook.useNormalizationWorker());
+        // The second failure is the user trying the import again: it must not
+        // bring out anything the first one did not.
+        for (let round = 1; round <= 2; round++) {
+          const call = await provoke(result.current.normalize);
+          await advance();
+          // The hook's own error, with the fixed message written out in this file.
+          expect(failureIn(hook, call)).toBe(failure);
+          expect((call.error as Error).message).not.toContain(SECRET);
+          // One console call per failure, with one argument: the hook's own line,
+          // whole. An event or error object passed along would show its own
+          // message in a browser's console, which is where the Worker's or the
+          // browser's text is.
+          expect(consoleError.mock.calls).toEqual(Array.from({ length: round }, () => [line]));
+          expectNoneCalled(otherConsole);
+        }
+        // Closing the page afterwards adds nothing: no error text is kept to report later.
+        unmount();
         await advance();
-        expect(failureOf(call)).toBe(failure);
-        const message = (call.error as Error).message;
-        expect(message).toBe(new NormalizationWorkerError(failure).message);
-        expect(message).toMatch(/^Paper normalization /);
-        expect(message).not.toContain(SECRET);
-        // One console call, with one string argument. An event or error object
-        // passed along would show its own message in the browser console, which
-        // is where the Worker's or the browser's text is.
-        expect(consoleError).toHaveBeenCalledTimes(1);
-        const [args] = consoleError.mock.calls;
-        expect(args).toEqual([expect.stringMatching(/^\[NormalizationWorker\] /)]);
-        expect(args[0]).not.toContain(SECRET);
-        for (const spy of otherConsole) expect(spy).not.toHaveBeenCalled();
+        expect(consoleError).toHaveBeenCalledTimes(2);
+        expectNoneCalled(otherConsole);
       } finally {
-        for (const spy of otherConsole) spy.mockRestore();
+        for (const { spy } of otherConsole) spy.mockRestore();
       }
     },
   );
+
+  it("a failure with two requests pending: one line for the failure, not one per request", async () => {
+    const otherConsole = watchTheRestOfTheConsole();
+    try {
+      const hook = await freshHook();
+      const { result, unmount } = renderHook(() => hook.useNormalizationWorker());
+      const first = track(result.current.normalize(secretBatch(), SECRET_CONFIG));
+      const second = track(result.current.normalize(secretBatch(12), SECRET_CONFIG));
+      FakeWorker.instances[0].uncaught(`Cannot read '${SECRET} 3'`);
+      await advance();
+      expect([failureIn(hook, first), failureIn(hook, second)]).toEqual(["worker-failed", "worker-failed"]);
+      expect(consoleError.mock.calls).toEqual([[stopped("the Worker raised an uncaught error", 2)]]);
+      expectNoneCalled(otherConsole);
+      unmount();
+      await advance();
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expectNoneCalled(otherConsole);
+    } finally {
+      for (const { spy } of otherConsole) spy.mockRestore();
+    }
+  });
+
+  it("batches that succeed add nothing: on the main thread, on a Worker, a large one, and on a Worker that replaced a failed one", async () => {
+    const otherConsole = watchTheRestOfTheConsole();
+    try {
+      const hook = await freshHook();
+      const { result, unmount } = renderHook(() => hook.useNormalizationWorker());
+      await expect(result.current.normalize(secretBatch(10), SECRET_CONFIG)).resolves.toHaveLength(10);
+      // Larger than any import can be from PubMed (9,999 PMIDs), so a line logged
+      // only above a batch size up to 10,000 shows. For larger batches, the
+      // syntax-tree checks bound what a line can say, not whether one is logged.
+      for (const count of [11, 10_000]) {
+        const call = track(result.current.normalize(secretBatch(count), SECRET_CONFIG));
+        FakeWorker.instances[0].answer();
+        await advance();
+        expect(call.status).toBe("resolved");
+      }
+      const failed = track(result.current.normalize(secretBatch(), SECRET_CONFIG));
+      FakeWorker.instances[0].uncaught(`Cannot read '${SECRET} 3'`);
+      await advance();
+      expect(failureIn(hook, failed)).toBe("worker-failed");
+      const next = track(result.current.normalize(secretBatch(), SECRET_CONFIG));
+      expect(FakeWorker.instances).toHaveLength(2);
+      FakeWorker.instances[1].answer();
+      await advance();
+      expect(next.status).toBe("resolved");
+      unmount();
+      await advance();
+      // The failure's line, and nothing else.
+      expect(consoleError.mock.calls).toEqual([[stopped("the Worker raised an uncaught error")]]);
+      expectNoneCalled(otherConsole);
+    } finally {
+      for (const { spy } of otherConsole) spy.mockRestore();
+    }
+  });
+
+  const closings: [string, (normalize: Normalize, unmount: () => void) => Tracked][] = [
+    [
+      "the page closes while a request is pending",
+      (normalize, unmount) => {
+        const call = track(normalize(secretBatch(), SECRET_CONFIG));
+        expect(FakeWorker.instances[0].posted).toHaveLength(1);
+        unmount();
+        return call;
+      },
+    ],
+    [
+      "a callback kept after the page closed is called",
+      (normalize, unmount) => {
+        unmount();
+        const call = track(normalize(secretBatch(), SECRET_CONFIG));
+        expect(FakeWorker.instances).toHaveLength(0);
+        return call;
+      },
+    ],
+  ];
+
+  it.each(closings)("%s: the fixed message, and nothing in the console", async (_label, provoke) => {
+    const otherConsole = watchTheRestOfTheConsole();
+    try {
+      const hook = await freshHook();
+      const { result, unmount } = renderHook(() => hook.useNormalizationWorker());
+      const call = provoke(result.current.normalize, unmount);
+      await advance();
+      expect(failureIn(hook, call)).toBe("closed");
+      expect((call.error as Error).message).not.toContain(SECRET);
+      expect(consoleError).not.toHaveBeenCalled();
+      expectNoneCalled(otherConsole);
+    } finally {
+      for (const { spy } of otherConsole) spy.mockRestore();
+    }
+  });
 });
 
 describe("the deadline", () => {
