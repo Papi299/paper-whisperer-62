@@ -114,7 +114,9 @@ describe("useNormalizationWorker", () => {
       capturedOnError!({ message: "Worker crashed" } as ErrorEvent);
     });
 
-    await expect(normalizePromise!).rejects.toThrow("Normalization worker error: Worker crashed");
+    await expect(normalizePromise!).rejects.toThrow("Paper normalization could not complete.");
+    // The Worker's own error text can quote record or pool contents: never shown.
+    await expect(normalizePromise!).rejects.not.toThrow("Worker crashed");
   });
 
   it("rejects all pending promises when worker errors with multiple in flight", async () => {
@@ -136,8 +138,8 @@ describe("useNormalizationWorker", () => {
       capturedOnError!({ message: "Worker crashed" } as ErrorEvent);
     });
 
-    await expect(promise1!).rejects.toThrow("Normalization worker error");
-    await expect(promise2!).rejects.toThrow("Normalization worker error");
+    await expect(promise1!).rejects.toThrow("Paper normalization could not complete.");
+    await expect(promise2!).rejects.toThrow("Paper normalization could not complete.");
   });
 
   it("handles worker error with no message gracefully", async () => {
@@ -154,7 +156,9 @@ describe("useNormalizationWorker", () => {
       capturedOnError!({} as ErrorEvent);
     });
 
-    await expect(normalizePromise!).rejects.toThrow("Normalization worker error: unknown error");
+    await expect(normalizePromise!).rejects.toThrow(
+      "Paper normalization could not complete. You can try the import again; if it keeps failing, refresh the page.",
+    );
   });
 
   // ── Structured publication-type provenance across both paths ─────────
