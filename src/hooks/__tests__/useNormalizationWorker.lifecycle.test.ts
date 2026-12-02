@@ -55,7 +55,9 @@ class FakeWorker {
   postMessage(message: Posted): void {
     if (this.postFailures > 0) {
       this.postFailures -= 1;
-      throw new DOMException("could not be cloned", "DataCloneError");
+      // A browser's DataCloneError can describe the value it could not clone,
+      // so this one quotes the request's first record.
+      throw new DOMException(`${message.papers[0]?.title} could not be cloned`, "DataCloneError");
     }
     this.posted.push(structuredClone(message));
   }
@@ -337,39 +339,6 @@ describe("a Worker that fails is retired", () => {
     },
   );
 
-  it("the message shown and the console never carry the Worker's own error text", async () => {
-    // The hook logs only through console.error. Any other console method would
-    // be a second way out for the Worker's text, so each is watched too.
-    const otherConsole = [
-      vi.spyOn(console, "warn").mockImplementation(() => undefined),
-      vi.spyOn(console, "info").mockImplementation(() => undefined),
-      vi.spyOn(console, "log").mockImplementation(() => undefined),
-      vi.spyOn(console, "debug").mockImplementation(() => undefined),
-    ];
-    try {
-      const { result } = mount();
-      const call = track(result.current.normalize(papers(11), CONFIG));
-      FakeWorker.instances[0].uncaught("Cannot read 'Secret title of a paper'");
-      await advance();
-      failureOf(call);
-      const message = (call.error as Error).message;
-      expect(message).toBe(
-        "Paper normalization could not complete. You can try the import again; if it keeps failing, refresh the page.",
-      );
-      const logged = consoleError.mock.calls.flat().map(String).join("\n");
-      expect(logged).toContain("[NormalizationWorker]");
-      expect(logged).not.toContain("Secret title");
-      // Every console call is one string. An event or error object passed along
-      // would print as "[object ErrorEvent]" above, yet show its message, which
-      // is where the Worker's text is, in the browser console.
-      const argumentTypes = consoleError.mock.calls.map((args) => args.map((arg) => typeof arg));
-      expect(argumentTypes).toEqual(argumentTypes.map(() => ["string"]));
-      for (const spy of otherConsole) expect(spy).not.toHaveBeenCalled();
-    } finally {
-      for (const spy of otherConsole) spy.mockRestore();
-    }
-  });
-
   it("a Worker that fails every time still settles every request, each on a fresh Worker", async () => {
     const { result } = mount();
     for (let run = 0; run < 3; run++) {
@@ -382,6 +351,113 @@ describe("a Worker that fails is retired", () => {
     expect(FakeWorker.instances.every((worker) => worker.terminated)).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+describe("what the message and the console carry", () => {
+  // Every record of the failing batch has SECRET in its title, and so does any
+  // text that the Worker, a reply or a thrown error brings along. The message
+  // shown and the console line are the hook's own fixed text.
+  const SECRET = "Secret title";
+  type Normalize = ReturnType<typeof useNormalizationWorker>["normalize"];
+  const secretBatch = () => papers(11, SECRET);
+
+  /** Request `secretBatch()`, which starts the first Worker, then make that Worker misbehave. */
+  function onFirstWorker(fault: (worker: FakeWorker) => void) {
+    return async (normalize: Normalize): Promise<Tracked> => {
+      const call = track(normalize(secretBatch(), CONFIG));
+      fault(FakeWorker.instances[0]);
+      return call;
+    };
+  }
+
+  const failures: [string, NormalizationFailure, (normalize: Normalize) => Promise<Tracked>][] = [
+    [
+      "the Worker cannot be created",
+      "worker-failed",
+      async (normalize) => {
+        FakeWorker.constructorFailures = 1;
+        return track(normalize(secretBatch(), CONFIG));
+      },
+    ],
+    [
+      "the request cannot be posted, with an error quoting a record",
+      "post-failed",
+      async (normalize) => {
+        // A first batch starts the Worker, so that the failed post is to a live one.
+        const first = track(normalize(papers(11), CONFIG));
+        FakeWorker.instances[0].answer();
+        await advance();
+        expect(first.status).toBe("resolved");
+        FakeWorker.instances[0].postFailures = 1;
+        return track(normalize(secretBatch(), CONFIG));
+      },
+    ],
+    ["its script did not load", "worker-failed", onFirstWorker((worker) => worker.scriptMissing())],
+    [
+      "it threw, with a message quoting a record",
+      "worker-failed",
+      onFirstWorker((worker) => worker.uncaught(`Cannot read '${SECRET} 3'`)),
+    ],
+    ["a reply could not be read (messageerror)", "invalid-reply", onFirstWorker((worker) => worker.unreadable())],
+    [
+      "a reply without a request id",
+      "invalid-reply",
+      onFirstWorker((worker) => worker.deliver({ results: answerFor(worker.posted[0]) })),
+    ],
+    [
+      "a reply to a request that is not pending",
+      "invalid-reply",
+      onFirstWorker((worker) => worker.deliver({ id: worker.posted[0].id + 1000, results: answerFor(worker.posted[0]) })),
+    ],
+    [
+      "a reply whose results do not match the request",
+      "invalid-reply",
+      onFirstWorker((worker) => worker.deliver({ id: worker.posted[0].id, results: answerFor(worker.posted[0]).slice(1) })),
+    ],
+    [
+      "no reply before the deadline",
+      "worker-timeout",
+      async (normalize) => {
+        const call = track(normalize(secretBatch(), CONFIG));
+        await advance(normalizationDeadlineMs(11));
+        return call;
+      },
+    ],
+  ];
+
+  it.each(failures)(
+    "%s: the fixed message, and one fixed console line that names no record",
+    async (_label, failure, provoke) => {
+      // The hook logs only through console.error. Any other console method would
+      // be a second way out, so each is watched too.
+      const otherConsole = [
+        vi.spyOn(console, "warn").mockImplementation(() => undefined),
+        vi.spyOn(console, "info").mockImplementation(() => undefined),
+        vi.spyOn(console, "log").mockImplementation(() => undefined),
+        vi.spyOn(console, "debug").mockImplementation(() => undefined),
+      ];
+      try {
+        const { result } = mount();
+        const call = await provoke(result.current.normalize);
+        await advance();
+        expect(failureOf(call)).toBe(failure);
+        const message = (call.error as Error).message;
+        expect(message).toBe(new NormalizationWorkerError(failure).message);
+        expect(message).toMatch(/^Paper normalization /);
+        expect(message).not.toContain(SECRET);
+        // One console call, with one string argument. An event or error object
+        // passed along would show its own message in the browser console, which
+        // is where the Worker's or the browser's text is.
+        expect(consoleError).toHaveBeenCalledTimes(1);
+        const [args] = consoleError.mock.calls;
+        expect(args).toEqual([expect.stringMatching(/^\[NormalizationWorker\] /)]);
+        expect(args[0]).not.toContain(SECRET);
+        for (const spy of otherConsole) expect(spy).not.toHaveBeenCalled();
+      } finally {
+        for (const spy of otherConsole) spy.mockRestore();
+      }
+    },
+  );
 });
 
 describe("the deadline", () => {
