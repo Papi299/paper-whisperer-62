@@ -16,9 +16,9 @@ const WORKER_THRESHOLD = 10;
  * Measured on the production Worker bundle (NORMALIZATION-WORKER-LIFECYCLE-001A,
  * Chromium 145 and Node 26 on one desktop): about 0.16 ms per record with empty
  * keyword and synonym pools, 1.6 ms with typical pools, 7 ms with 1,000 pool
- * keywords and 19 ms with 3,000. The per-record allowance is five times the
- * largest of those, for slower devices; the fixed one also covers loading the
- * Worker script. Imports have no record cap (a PubMed run can carry 9,999
+ * keywords and 19 ms with 3,000. The per-record allowance is about five times
+ * the largest of those, for slower devices; the fixed one also covers loading
+ * the Worker script. Imports have no record cap (a PubMed run can carry 9,999
  * PMIDs, a file any number of records), so the deadline grows with the batch
  * rather than capping it: a fixed deadline would cut off a large import that is
  * still progressing. The cost is that a Worker that goes silent on a very large
