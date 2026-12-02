@@ -184,6 +184,19 @@ const DEFAULT_SPECS = [
   // `fetch-paper-metadata` HTTP boundary — no live PubMed/Crossref egress, and
   // no served local Edge Function is required.
   "e2e/import-order.spec.ts",
+  // PAPERLUME-NORMALIZATION-WORKER-LIFECYCLE-001A normalization Worker failure
+  // and recovery. Mutating, but only within fixtures it owns: one project
+  // named "NWF-E2E Project", created and deleted through the client, and
+  // eleven papers whose titles start with "NWF-E2E", imported from a generated
+  // RIS file through the real Add Papers dialog, the real bulk-insert RPC and
+  // the real project-assignment RPC, and removed through
+  // `delete_papers_with_attachment_cleanup` before the test ends. The sweep
+  // runs before and after and tolerates finding nothing, so it is
+  // order-independent and leaves the seeded library as it found it within its
+  // own run. The one interception is the Worker script request, answered 404
+  // for the first two attempts; no Edge Function, provider or AI request is
+  // made.
+  "e2e/normalization-worker-failure.spec.ts",
   "e2e/pools.spec.ts",
   // Opens Settings and reads the storage gauge; mutates nothing.
   "e2e/settings-storage.spec.ts",
