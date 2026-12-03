@@ -197,7 +197,13 @@ function startGeneration(owner: WorkerOwner): WorkerGeneration {
   }
   const generation: WorkerGeneration = { worker, pending: new Map(), retired: false };
   worker.onmessage = (event: MessageEvent<unknown>) => handleReply(owner, generation, event?.data);
-  worker.onerror = (event: ErrorEvent | Event) => fail(owner, generation, "worker-failed", describeError(event));
+  // Cancelled so that the browser does not also report the Worker's uncaught
+  // error as one of the page's own (at `window` and in its console): its message
+  // can quote record or pool contents. Other listeners on the Worker still get it.
+  worker.onerror = (event: ErrorEvent | Event) => {
+    event.preventDefault();
+    fail(owner, generation, "worker-failed", describeError(event));
+  };
   worker.onmessageerror = () =>
     fail(owner, generation, "invalid-reply", "a reply from the Worker could not be read (messageerror)");
   owner.current = generation;

@@ -111,7 +111,7 @@ describe("useNormalizationWorker", () => {
 
     // Simulate worker error
     act(() => {
-      capturedOnError!({ message: "Worker crashed" } as ErrorEvent);
+      capturedOnError!(new ErrorEvent("error", { message: "Worker crashed" }));
     });
 
     await expect(normalizePromise!).rejects.toThrow("Paper normalization could not complete.");
@@ -135,7 +135,7 @@ describe("useNormalizationWorker", () => {
 
     // Simulate worker error — should reject both
     act(() => {
-      capturedOnError!({ message: "Worker crashed" } as ErrorEvent);
+      capturedOnError!(new ErrorEvent("error", { message: "Worker crashed" }));
     });
 
     await expect(promise1!).rejects.toThrow("Paper normalization could not complete.");
@@ -153,7 +153,7 @@ describe("useNormalizationWorker", () => {
 
     // Simulate worker error with no message
     act(() => {
-      capturedOnError!({} as ErrorEvent);
+      capturedOnError!(new ErrorEvent("error"));
     });
 
     await expect(normalizePromise!).rejects.toThrow(

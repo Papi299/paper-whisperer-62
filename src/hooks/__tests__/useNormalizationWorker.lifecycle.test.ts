@@ -90,10 +90,13 @@ class FakeWorker {
 
   /**
    * What an uncaught exception inside the Worker fires: an `ErrorEvent` that,
-   * as in a browser, also gives the script and the place in it.
+   * as in a browser, also gives the script and the place in it, and can be
+   * cancelled. Returned, to show whether the hook cancelled it.
    */
-  uncaught(message: string): void {
-    this.onerror?.(new ErrorEvent("error", { message, filename: this.url, lineno: 1, colno: 2345 }));
+  uncaught(message: string): ErrorEvent {
+    const event = new ErrorEvent("error", { message, filename: this.url, lineno: 1, colno: 2345, cancelable: true });
+    this.onerror?.(event);
+    return event;
   }
 
   unreadable(): void {
@@ -395,6 +398,30 @@ describe("a Worker that fails is retired", () => {
       expect(c.status).toBe("resolved");
     },
   );
+
+  it("an uncaught error is cancelled, so the browser does not report it as the page's own, and is handled as before", async () => {
+    const { result } = mount();
+    const a = track(result.current.normalize(papers(11), CONFIG));
+    const b = track(result.current.normalize(papers(12), CONFIG));
+    const [first] = FakeWorker.instances;
+
+    const event = first.uncaught("Uncaught Error: Paper 3 could not be normalized");
+    expect(event.defaultPrevented).toBe(true);
+    await advance();
+    expect([failureOf(a), failureOf(b)]).toEqual(["worker-failed", "worker-failed"]);
+    expect(consoleError.mock.calls).toEqual([
+      ["[NormalizationWorker] the Worker raised an uncaught error; the Worker was stopped and 2 pending request(s) were rejected."],
+    ]);
+    expect(first.terminated).toBe(true);
+    expect([first.onmessage, first.onerror, first.onmessageerror]).toEqual([null, null, null]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const next = track(result.current.normalize(papers(11), CONFIG));
+    expect(FakeWorker.instances).toHaveLength(2);
+    FakeWorker.instances[1].answer();
+    await advance();
+    expect(next.status).toBe("resolved");
+  });
 
   it("a Worker that fails every time still settles every request, each on a fresh Worker", async () => {
     const { result } = mount();
