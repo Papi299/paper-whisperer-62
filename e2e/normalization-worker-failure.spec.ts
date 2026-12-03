@@ -11,14 +11,14 @@ import { waitForDashboard } from "./helpers";
  * Imports of more than ten records are normalized in a Web Worker, started on
  * first use. After a release that changes the Worker file, a tab opened before
  * it that has not started its Worker yet asks for the previous release's
- * Worker script, which is no longer served. This spec stands in for that with
- * one scoped browser interception (`page.route`) that answers the Worker script
- * request with 404, the way a missing asset is answered. Nothing else is
- * intercepted: the parser, the hook, the importer, the insert and assignment
- * RPCs and the database are the real ones.
+ * Worker script, which is no longer served. The first test stands in for that
+ * with one scoped browser interception (`page.route`) that answers the Worker
+ * script request with 404, the way a missing asset is answered. Nothing else is
+ * intercepted, in either test: the parser, the hook, the importer, the insert
+ * and assignment RPCs and the database are the real ones.
  *
- * What it checks, against the real local stack, with every attempt assigned to
- * a disposable project in the dialog's assign-on-import section:
+ * What the first test checks, against the real local stack, with every attempt
+ * assigned to a disposable project in the dialog's assign-on-import section:
  *  - each failed attempt asks for the Worker script on a fresh Worker (never
  *    the failed one), ends with all eleven records failed and shows one
  *    "Normalization failed" notification; no insert or assignment request is
@@ -28,6 +28,20 @@ import { waitForDashboard } from "./helpers";
  *    stored `raw_keywords` keep a parsed file's decode-once representation
  *    (Q3-PR2);
  *  - the hook's console lines name no record content.
+ *
+ * PAPERLUME-NORMALIZATION-WORKER-LIFECYCLE-001B — the second test serves a
+ * synthetic stand-in in the Worker script's place, which throws an error
+ * quoting a record's title. Unless the Worker's `error` event is cancelled, a
+ * browser goes on to report such an error as one of the page's own: it
+ * dispatches it at `window`, then reports it as an uncaught error, which
+ * Playwright shows as a page error in Firefox and WebKit, while Chromium logs
+ * it as a console message that Playwright does not report. The test checks
+ * that the stand-in's error did quote a record and that no record text reached
+ * `window`, a page error or Playwright's console; in Chromium, the browser
+ * this config runs, the `window` check is the one that fails when the event is
+ * not cancelled. It also checks that the import failed with the fixed message,
+ * sent nothing and ended the Worker, and that the next attempt, on the real
+ * Worker, imports every record.
  *
  * Mutating, but only within fixtures it owns: one project and eleven papers
  * named with the prefix below, all under the test user's own row-level
@@ -54,6 +68,48 @@ const COULD_NOT_COMPLETE =
   "Paper normalization could not complete. You can try the import again; if it keeps failing, refresh the page.";
 const SCRIPT_DID_NOT_LOAD =
   "[NormalizationWorker] the Worker script did not load or could not start; the Worker was stopped and 1 pending request(s) were rejected.";
+const RAISED_AN_ERROR =
+  "[NormalizationWorker] the Worker raised an uncaught error; the Worker was stopped and 1 pending request(s) were rejected.";
+/** Where the stand-in Worker below tells this spec, and nothing else, what it throws. */
+const WITNESS_CHANNEL = "nwf-e2e-thrown";
+/**
+ * A synthetic stand-in for a normalizer that fails on a record: for every
+ * request it throws an error quoting the first record's title. It sends the
+ * same text on WITNESS_CHANNEL first, so the test can tell that the error it
+ * threw carried record text without relying on the browser's own reports.
+ */
+const THROWING_WORKER_SCRIPT = `
+const witness = new BroadcastChannel(${JSON.stringify(WITNESS_CHANNEL)});
+self.onmessage = (event) => {
+  const text = "could not normalize " + JSON.stringify(event.data.papers[0].title);
+  witness.postMessage(text);
+  throw new Error(text);
+};
+`;
+
+type Recorded = { windowErrors: string[]; thrown: string[] };
+
+/**
+ * From the next navigation on, record the text of every `error` event that
+ * reaches `window` (in the capture phase, so before any other listener) and
+ * whatever the stand-in Worker says it threw.
+ */
+async function recordErrors(page: Page) {
+  await page.addInitScript((channel) => {
+    const recorded: Recorded = { windowErrors: [], thrown: [] };
+    Object.defineProperty(window, "__nwfRecorded", { value: recorded });
+    window.addEventListener(
+      "error",
+      (event) => recorded.windowErrors.push(`${event.message ?? ""} ${event.filename ?? ""}`),
+      true,
+    );
+    new BroadcastChannel(channel).onmessage = (event) => recorded.thrown.push(String(event.data));
+  }, WITNESS_CHANNEL);
+}
+
+async function readRecorded(page: Page): Promise<Recorded> {
+  return page.evaluate(() => (window as unknown as { __nwfRecorded: Recorded }).__nwfRecorded);
+}
 
 /** Eleven RIS records; the first carries an entity-encoded keyword. */
 function risFile() {
@@ -303,6 +359,99 @@ test("a file import whose normalization Worker cannot load fails promptly, twice
     SCRIPT_DID_NOT_LOAD,
   ]);
   expect(consoleLines.filter((line) => RECORD_TITLE.test(line))).toEqual([]);
+
+  await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
+  await expect(dialog).toBeHidden({ timeout: 10_000 });
+  expect(await sweep(page)).toEqual({ papers: RECORDS, projects: 1 });
+  expect((await readLibrary(page)).total).toBe(before.total);
+});
+
+test("a Worker that throws an error quoting a record fails the import, the browser reports none of that text, and the next attempt succeeds", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await sweep(page);
+  const projectId = await createProject(page);
+  await recordErrors(page);
+  // Reload so the Add Papers dialog lists the new project, with the recorder in place.
+  await page.reload({ waitUntil: "networkidle" });
+  await waitForDashboard(page);
+  const before = await readLibrary(page);
+  expect(before.papers).toEqual([]);
+
+  const workerScriptRequests: string[] = [];
+  const insertRequests: string[] = [];
+  const assignmentRequests: string[] = [];
+  const consoleLines: string[] = [];
+  const pageErrors: string[] = [];
+  const workers: { path: string; closed: boolean }[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === WORKER_SCRIPT_PATH) workerScriptRequests.push(url.pathname);
+    if (request.method() !== "POST") return;
+    if (url.pathname.endsWith("/rpc/safe_bulk_insert_papers")) insertRequests.push(url.pathname);
+    if (ASSIGNMENT_RPC.test(url.pathname)) assignmentRequests.push(url.pathname.slice(url.pathname.lastIndexOf("/") + 1));
+  });
+  page.on("console", (message) => consoleLines.push(message.text()));
+  page.on("pageerror", (error) => pageErrors.push(`${error.message}\n${error.stack ?? ""}`));
+  page.on("worker", (worker) => {
+    const entry = { path: new URL(worker.url()).pathname, closed: false };
+    workers.push(entry);
+    worker.on("close", () => {
+      entry.closed = true;
+    });
+  });
+
+  let served = 0;
+  const isWorkerScript = (url: URL) => url.pathname === WORKER_SCRIPT_PATH;
+  const throwingScript = (route: Route) => {
+    served += 1;
+    return route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: THROWING_WORKER_SCRIPT });
+  };
+  await page.route(isWorkerScript, throwingScript);
+
+  await page.getByRole("button", { name: /add papers/i }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("tab", { name: /file/i }).click();
+
+  // Attempt 1: the stand-in throws on the batch.
+  await chooseFile(page);
+  await assignProject(page);
+  await runImport(page);
+  await expect(dialog.getByText(`${RECORDS} failed`, { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/^\d+ added$/)).toHaveCount(0);
+  await closeFailureNotification(page);
+  expect(served).toBe(1);
+  expect(insertRequests).toEqual([]);
+  expect(assignmentRequests).toEqual([]);
+  expect((await readLibrary(page)).total).toBe(before.total);
+  // The Worker that threw was ended, not kept for the next attempt.
+  await expect.poll(() => workers).toEqual([{ path: WORKER_SCRIPT_PATH, closed: true }]);
+
+  // The error the stand-in threw quoted a record...
+  await expect.poll(async () => (await readRecorded(page)).thrown).toEqual([expect.stringMatching(RECORD_TITLE)]);
+  // ...yet none of it reached `window` as an error event: in Chromium, the
+  // browser this config runs, this is the check that fails when the event is
+  // not cancelled. The page-error check would also fail in Firefox and WebKit.
+  // The console carries only the hook's own fixed line about the Worker.
+  expect((await readRecorded(page)).windowErrors.filter((text) => RECORD_TITLE.test(text))).toEqual([]);
+  expect(pageErrors.filter((text) => RECORD_TITLE.test(text))).toEqual([]);
+  expect(consoleLines.filter((line) => RECORD_TITLE.test(line))).toEqual([]);
+  expect(consoleLines.filter((line) => line.startsWith("[NormalizationWorker]"))).toEqual([RAISED_AN_ERROR]);
+
+  // Attempt 2: the real Worker script; a fresh Worker imports every record.
+  await page.unroute(isWorkerScript, throwingScript);
+  await dialog.getByRole("button", { name: "Import Another File", exact: true }).click();
+  await chooseFile(page);
+  await runImport(page);
+  await expect(dialog.getByText(`${RECORDS} added`, { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/^\d+ failed$/)).toHaveCount(0);
+  expect(workerScriptRequests).toHaveLength(2);
+  expect(assignmentRequests).toEqual(["bulk_set_paper_projects"]);
+  const after = await readLibrary(page);
+  expect(after.total).toBe(before.total + RECORDS);
+  expect(await readAssigned(page, projectId)).toEqual(after.papers.map((paper) => paper.title).sort());
 
   await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
   await expect(dialog).toBeHidden({ timeout: 10_000 });
