@@ -21,8 +21,8 @@ import { waitForDashboard } from "./helpers";
  * assigned to a disposable project in the dialog's assign-on-import section:
  *  - each failed attempt asks for the Worker script on a fresh Worker (never
  *    the failed one), ends with all eleven records failed and shows one
- *    "Normalization failed" notification; no insert or assignment request is
- *    sent and nothing is stored;
+ *    "Normalization failed" notification; no monitored paper-insertion or
+ *    assignment RPC request is sent and the library count is unchanged;
  *  - after the script is served again, the next attempt in the same dialog
  *    adds all eleven records and assigns each one to the project, and the
  *    stored `raw_keywords` keep a parsed file's decode-once representation
@@ -34,14 +34,20 @@ import { waitForDashboard } from "./helpers";
  * quoting a record's title. Unless the Worker's `error` event is cancelled, a
  * browser goes on to report such an error as one of the page's own: it
  * dispatches it at `window`, then reports it as an uncaught error, which
- * Playwright shows as a page error in Firefox and WebKit, while Chromium logs
- * it as a console message that Playwright does not report. The test checks
- * that the stand-in's error did quote a record and that no record text reached
- * `window`, a page error or Playwright's console; in Chromium, the browser
- * this config runs, the `window` check is the one that fails when the event is
- * not cancelled. It also checks that the import failed with the fixed message,
- * sent nothing and ended the Worker, and that the next attempt, on the real
- * Worker, imports every record.
+ * Playwright showed as a page error in Firefox and WebKit in the browser runs,
+ * while in Chromium, with a hook that ends the Worker inside its handler, as
+ * this one does, but does not cancel the event, the error went to Chromium's
+ * own console (seen in its process log) and Playwright reported it neither as a
+ * console message nor as a page error. The test
+ * checks that the stand-in's error did quote a record, that no error event
+ * carrying record text reached `window`, and that no page error or Playwright
+ * console message carried it; in Chromium, the browser this config runs, the
+ * `window` check is the one that fails when the event is not cancelled. It
+ * also checks that the import failed with the fixed message, sent no monitored
+ * paper-insertion or assignment RPC request, left the library count unchanged
+ * and ended the Worker, and that the next attempt, on the real Worker, imports
+ * every record. An error that reaches a Worker after it is retired is covered
+ * by the hook's lifecycle unit tests, not here.
  *
  * Mutating, but only within fixtures it owns: one project and eleven papers
  * named with the prefix below, all under the test user's own row-level
@@ -366,7 +372,7 @@ test("a file import whose normalization Worker cannot load fails promptly, twice
   expect((await readLibrary(page)).total).toBe(before.total);
 });
 
-test("a Worker that throws an error quoting a record fails the import, the browser reports none of that text, and the next attempt succeeds", async ({
+test("a Worker error quoting a record fails the import without exposing the title in monitored page diagnostics, and the next attempt succeeds", async ({
   page,
 }) => {
   test.setTimeout(60_000);
@@ -434,7 +440,7 @@ test("a Worker that throws an error quoting a record fails the import, the brows
   // ...yet none of it reached `window` as an error event: in Chromium, the
   // browser this config runs, this is the check that fails when the event is
   // not cancelled. The page-error check would also fail in Firefox and WebKit.
-  // The console carries only the hook's own fixed line about the Worker.
+  // The only `[NormalizationWorker]` console line is the hook's own fixed one.
   expect((await readRecorded(page)).windowErrors.filter((text) => RECORD_TITLE.test(text))).toEqual([]);
   expect(pageErrors.filter((text) => RECORD_TITLE.test(text))).toEqual([]);
   expect(consoleLines.filter((line) => RECORD_TITLE.test(line))).toEqual([]);
