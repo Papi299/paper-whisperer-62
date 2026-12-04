@@ -100,7 +100,23 @@ interface WorkerOwner {
 }
 
 /**
- * Stop a generation for good: detach its handlers, reject and unschedule every
+ * The error handler a retired Worker keeps. An error the Worker had already
+ * thrown can still be dispatched at the Worker object after `terminate()`
+ * (Chromium does, as the HTML Standard asks). With no handler, the browser
+ * would report its message, which can quote record or pool contents, at
+ * `window` and in its console. This handler only cancels the event: it logs
+ * nothing, settles nothing and starts nothing. It is defined once, here, so it
+ * holds no hook, request or Worker state.
+ */
+function cancelRetiredWorkerError(event: Event): void {
+  event.preventDefault();
+}
+
+/**
+ * Stop a generation for good: detach its message handlers and leave an error
+ * handler that only cancels the event, so the browser does not report an error
+ * that reaches the Worker afterwards (one from a request queued behind the
+ * failure, or one queued as the page closes). Then reject and unschedule every
  * request still pending on it, and terminate the Worker. Idempotent. A later
  * request starts a fresh Worker; nothing is retried automatically.
  */
@@ -110,7 +126,7 @@ function retire(owner: WorkerOwner, generation: WorkerGeneration, error: Normali
   if (owner.current === generation) owner.current = null;
   const { worker } = generation;
   worker.onmessage = null;
-  worker.onerror = null;
+  worker.onerror = cancelRetiredWorkerError;
   worker.onmessageerror = null;
   const requests = [...generation.pending.values()];
   generation.pending.clear();
@@ -121,7 +137,7 @@ function retire(owner: WorkerOwner, generation: WorkerGeneration, error: Normali
   try {
     worker.terminate();
   } catch {
-    // Nothing else to release: the handlers are detached and every request is settled.
+    // Nothing else to release: the message handlers are detached, the error handler only cancels, and every request is settled.
   }
 }
 
@@ -200,6 +216,8 @@ function startGeneration(owner: WorkerOwner): WorkerGeneration {
   // Cancelled so that the browser does not also report the Worker's uncaught
   // error as one of the page's own (at `window` and in its console): its message
   // can quote record or pool contents. Other listeners on the Worker still get it.
+  // Once the Worker is retired, `retire()` leaves `cancelRetiredWorkerError` in
+  // this handler's place, so an error event that arrives later is cancelled too.
   worker.onerror = (event: ErrorEvent | Event) => {
     event.preventDefault();
     fail(owner, generation, "worker-failed", describeError(event));

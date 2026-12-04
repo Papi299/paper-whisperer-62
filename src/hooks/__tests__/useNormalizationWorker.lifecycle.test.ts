@@ -387,7 +387,11 @@ describe("a Worker that fails is retired", () => {
       expect(failureOf(a)).toBe(failure);
       expect(failureOf(b)).toBe(failure);
       expect(first.terminated).toBe(true);
-      expect([first.onmessage, first.onerror, first.onmessageerror]).toEqual([null, null, null]);
+      // Its message handlers are detached; its error handler only cancels a later
+      // error and adds no line (see "a late error on a retired Worker").
+      expect([first.onmessage, first.onmessageerror]).toEqual([null, null]);
+      expect(first.uncaught("Uncaught Error: a later batch").defaultPrevented).toBe(true);
+      expect(consoleError).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
 
       const c = track(result.current.normalize(papers(11), CONFIG));
@@ -413,7 +417,10 @@ describe("a Worker that fails is retired", () => {
       ["[NormalizationWorker] the Worker raised an uncaught error; the Worker was stopped and 2 pending request(s) were rejected."],
     ]);
     expect(first.terminated).toBe(true);
-    expect([first.onmessage, first.onerror, first.onmessageerror]).toEqual([null, null, null]);
+    expect([first.onmessage, first.onmessageerror]).toEqual([null, null]);
+    // A later error from the same Worker, such as the second batch's, is cancelled too and adds no line.
+    expect(first.uncaught("Uncaught Error: Paper 11 could not be normalized").defaultPrevented).toBe(true);
+    expect(consoleError).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
 
     const next = track(result.current.normalize(papers(11), CONFIG));
@@ -965,6 +972,89 @@ describe("a retired Worker cannot touch its replacement", () => {
   });
 });
 
+describe("a late error on a retired Worker", () => {
+  // An error the Worker had already thrown can still be dispatched at the Worker
+  // object after `terminate()`. Chromium 145 did so in NORMALIZATION-WORKER-LIFECYCLE-001C,
+  // for a second batch queued behind a failure (A) and for a batch whose error was
+  // already thrown as the page closed (B). The retired Worker keeps a handler that
+  // only cancels the event, so the browser does not report it as the page's own.
+  const LATE = 'Uncaught Error: normalizePaperData failed on "Paper 3"';
+
+  it("A: after a fatal failure it is cancelled and adds no line; the first rejections stand and the replacement is untouched", async () => {
+    const { result } = mount();
+    const a = track(result.current.normalize(papers(11), CONFIG));
+    const b = track(result.current.normalize(papers(12), CONFIG));
+    const [first] = FakeWorker.instances;
+    expect(first.uncaught("Uncaught Error: Paper 3 could not be normalized").defaultPrevented).toBe(true);
+    await advance();
+    expect([failureOf(a), failureOf(b)]).toEqual(["worker-failed", "worker-failed"]);
+    const next = track(result.current.normalize(papers(11, "next"), CONFIG));
+    const second = FakeWorker.instances[1];
+
+    // The second batch's error, thrown before the Worker was terminated, arrives now,
+    // then a plain error Event, which cannot be cancelled and must not throw either.
+    expect(first.uncaught(LATE).defaultPrevented).toBe(true);
+    expect(() => first.scriptMissing()).not.toThrow();
+    await advance();
+    expect(consoleError.mock.calls).toEqual([
+      ["[NormalizationWorker] the Worker raised an uncaught error; the Worker was stopped and 2 pending request(s) were rejected."],
+    ]);
+    expect([failureOf(a), failureOf(b)]).toEqual(["worker-failed", "worker-failed"]);
+    expect([first.onmessage, first.onmessageerror]).toEqual([null, null]);
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(next.status).toBe("pending");
+    expect(second.terminated).toBe(false);
+    expect(second.onerror).not.toBe(first.onerror);
+    expect(vi.getTimerCount()).toBe(1);
+
+    second.answer();
+    await advance();
+    expect(titles(next)).toEqual(papers(11, "next").map((paper) => paper.title));
+  });
+
+  it("B: after unmount it is cancelled and adds no line; the closed request stands and a later mount's Worker is untouched", async () => {
+    const closing = mount();
+    const call = track(closing.result.current.normalize(papers(11), CONFIG));
+    const [worker] = FakeWorker.instances;
+    closing.unmount();
+    await advance();
+    expect(failureOf(call)).toBe("closed");
+
+    const later = mount();
+    const laterCall = track(later.result.current.normalize(papers(11, "later"), CONFIG));
+    const laterWorker = FakeWorker.instances[1];
+
+    expect(worker.uncaught(LATE).defaultPrevented).toBe(true);
+    await advance();
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(failureOf(call)).toBe("closed");
+    expect([worker.onmessage, worker.onmessageerror]).toEqual([null, null]);
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(laterCall.status).toBe("pending");
+    expect(laterWorker.terminated).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+
+    laterWorker.answer();
+    await advance();
+    expect(titles(laterCall)).toEqual(papers(11, "later").map((paper) => paper.title));
+  });
+
+  it("the handler left behind is the same function on every retired Worker, so it holds no hook or request state", async () => {
+    const failed = mount();
+    track(failed.result.current.normalize(papers(11), CONFIG));
+    FakeWorker.instances[0].scriptMissing();
+    await advance();
+    const closed = mount();
+    track(closed.result.current.normalize(papers(11), CONFIG));
+    closed.unmount();
+    await advance();
+    const [first, second] = FakeWorker.instances;
+    expect([first.terminated, second.terminated]).toEqual([true, true]);
+    expect(typeof first.onerror).toBe("function");
+    expect(second.onerror).toBe(first.onerror);
+  });
+});
+
 describe("unmount", () => {
   it("a re-render is not an unmount: the request in flight and its Worker carry on, and the Worker is reused", async () => {
     const { result, rerender } = mount();
@@ -1001,7 +1091,9 @@ describe("unmount", () => {
       "Paper normalization stopped because the page that started it was closed. You can start the import again.",
     );
     expect(worker.terminated).toBe(true);
-    expect([worker.onmessage, worker.onerror, worker.onmessageerror]).toEqual([null, null, null]);
+    expect([worker.onmessage, worker.onmessageerror]).toEqual([null, null]);
+    expect(worker.uncaught("Uncaught Error: queued as the page closed").defaultPrevented).toBe(true);
+    expect(consoleError).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
