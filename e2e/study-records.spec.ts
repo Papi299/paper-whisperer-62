@@ -119,6 +119,19 @@ async function paperId(page: Page, title: string): Promise<string> {
   return ids[0];
 }
 
+/** How many of the user's papers have this exact id. A read that fails throws: it never counts as absent. */
+async function papersWithId(page: Page, id: string): Promise<number> {
+  return page.evaluate(
+    async ({ modPath, id }) => {
+      const { supabase: client } = (await import(modPath)) as { supabase: Client };
+      const { data, error } = await client.from("papers").select("id").eq("id", id);
+      if (error) throw new Error(error.message);
+      return (data as unknown[]).length;
+    },
+    { modPath: CLIENT_MODULE_PATH, id },
+  );
+}
+
 /** The studies a paper reports, with their versions. */
 async function studiesOf(page: Page, title: string): Promise<{ id: string; version: number }[]> {
   const id = await paperId(page, title);
@@ -366,10 +379,16 @@ test.describe("Study records — the pilot owner", () => {
   test("1 · the entry point is in the paper's expanded details, not the row's icons", async () => {
     // Test 2's create is this group's first write, and CI retries a failed
     // group from the top against what the failed attempt left: say so here.
+    // Test 10 deletes the main paper's record and then the paper, so a failure
+    // between the two leaves the main paper bare (after it, the paper is gone
+    // and cannot be read); the record test 8's race adds to the delete-race
+    // paper stays.
+    const read = (title: string) =>
+      studiesOf(page, title).catch((error: unknown) => `unreadable: ${error instanceof Error ? error.message : String(error)}`);
     expect(
-      await studiesOf(page, TITLES.main).catch(() => null),
-      "the paper is as provisioned, with no study record; if not, an earlier attempt of this group changed it, and that attempt's error is the one to read",
-    ).toEqual([]);
+      { main: await read(TITLES.main), deleteRace: await read(TITLES.deleteRace) },
+      "the papers are as provisioned, with no study record; if not, an earlier attempt of this group changed them, and that attempt's error is the one to read",
+    ).toEqual({ main: [], deleteRace: [] });
 
     const rowButtons = await page.getByRole("row").filter({ hasText: TITLES.main }).getByRole("button").evaluateAll((buttons) =>
       buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent ?? ""),
@@ -572,11 +591,29 @@ test.describe("Study records — the pilot owner", () => {
     await expect(dialog).toBeHidden();
     expect(await studiesOf(page, TITLES.main)).toEqual([]);
 
+    const mainId = await paperId(page, TITLES.main);
     await page.getByRole("button", { name: `Delete ${TITLES.main}` }).click();
     const confirmation = page.getByRole("alertdialog");
     await expect(confirmation.getByRole("heading", { name: "Delete Paper" })).toBeVisible();
+    // The row's Delete button going away does not show that the paper was
+    // deleted. The closing confirmation hides the list from role queries, and
+    // the app removes the row before it sends the delete. So wait for the
+    // server's answer and the app's "Paper deleted", then read the database:
+    // C1-R1 starts with a reload, which would cut off a delete still pending.
+    const deleteSent = page.waitForRequest(
+      (request) => request.method() === "POST" && new URL(request.url()).pathname === "/rest/v1/rpc/delete_papers_with_attachment_cleanup",
+    );
     await confirmation.getByRole("button", { name: "Delete" }).click();
+    const request = await deleteSent;
+    expect(request.postDataJSON()).toEqual({ p_paper_ids: [mainId] });
+    const response = await request.response();
+    expect(response, "the delete was answered (a request that failed has no answer)").not.toBeNull();
+    const answer = { status: response!.status(), body: await response!.json().catch(() => "unreadable or not JSON") };
+    expect(answer, "the server deleted this one paper").toEqual({ status: 200, body: [{ deleted_count: 1, queued_count: 0 }] });
+    await expect(page.getByText("Paper deleted", { exact: true })).toBeVisible();
+    await expect(confirmation).toBeHidden();
     await expect(page.getByRole("button", { name: `Delete ${TITLES.main}` })).toHaveCount(0);
+    expect(await papersWithId(page, mainId), "the paper is gone from the database").toBe(0);
   });
 
   test("C1-R1 · a create whose answer is lost is found on reopening, and retrying sends the same request — one study", async () => {
