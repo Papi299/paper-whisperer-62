@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useQueryClient, type InfiniteData, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { useQueryClient, type InfiniteData, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { queryKeys } from "@/lib/queryKeys";
 import { drainAttachmentCleanupQueue, type AttachmentCleanupResult } from "@/lib/attachmentCleanup";
@@ -88,22 +88,31 @@ function markQuery(queryClient: QueryClient, queryKey: QueryKey): QueryMark {
 }
 
 /**
- * Lower a cached count by a confirmed number of deleted papers, but only if the
- * cached value is the one read before the request: no write, fetch or
- * invalidation since. Otherwise the cached value may already include the
- * deletion, so it is re-read instead of guessed at. An unknown count stays
- * unknown; its own query fills it in.
+ * Lower a cached count by a confirmed number of deleted papers. A read of the
+ * count still running may have read the database before the deletion committed,
+ * and a refetch joins a first read rather than restarting it, so that read is
+ * cancelled and the count is read again if it is on screen, or marked stale if
+ * not. Otherwise a count with no value yet (its own query fills it in), or one
+ * the caller knows the deletion took nothing from (a delta of 0), is left as it
+ * is. The count is lowered only if the number is known, the count is not marked
+ * stale, and nothing has written or re-read it since the request (a newer value
+ * may already include the deletion); if not, it is read again if it is on
+ * screen, or marked stale if not.
  */
 function applyConfirmedDelta(queryClient: QueryClient, queryKey: QueryKey, mark: QueryMark, delta: number | null): void {
   const state = queryClient.getQueryState<number>(queryKey);
-  if (!state || state.data === undefined) return;
-  if (delta === 0) return;
+  if (!state) return;
+  if (state.fetchStatus !== "idle") {
+    void queryClient.cancelQueries({ queryKey, exact: true });
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+    return;
+  }
+  if (state.data === undefined || delta === 0) return;
   const unchanged =
     delta !== null &&
     mark !== undefined &&
     state.dataUpdateCount === mark.dataUpdateCount &&
     !state.isInvalidated &&
-    state.fetchStatus === "idle" &&
     typeof state.data === "number";
   if (unchanged) {
     queryClient.setQueryData<number>(queryKey, Math.max(0, (state.data as number) - (delta as number)));
@@ -122,13 +131,17 @@ function applyConfirmedDelta(queryClient: QueryClient, queryKey: QueryKey, mark:
  *  - **Confirmed**: the total falls by the confirmed number and the filtered
  *    count by how many of the papers the shown filter held, each only if that
  *    number is known, the count is idle and not marked stale, and nothing has
- *    written or re-read it since the request; otherwise it is invalidated. A
- *    count with no value yet is left as it is, and so is one the deletion took
- *    nothing from, if the database returned a number (the pre-migration path
- *    returns none, so there such a count is invalidated). The deleted ids leave
- *    idle select-all sets; one still being read is invalidated if it holds ids,
- *    and one on its first read is skipped. The attachment cleanup queue drains,
- *    as before. A cleanup failure is a warning, never a restore.
+ *    written or re-read it since the request; otherwise it is read again if on
+ *    screen, or marked stale if not. A count with no value yet is left as it is
+ *    unless a read of it is running, and so is one the deletion took nothing
+ *    from, if the database returned a number (the pre-migration path returns
+ *    none, so there such a count is read again if on screen, or marked stale if
+ *    not). Other filters' counts are marked stale, and read again if on screen.
+ *    Every cached list and select-all set loses the deleted papers. A read of
+ *    any of these still running may predate the deletion: it is cancelled, and
+ *    the query is read again if it is on screen, or marked stale if not. The
+ *    attachment cleanup queue drains, as before. A cleanup failure is a
+ *    warning, never a restore.
  *  - **Refused**: the rows come back (only if nothing has changed the list or
  *    successfully re-read it since the removal), a re-read of the library is
  *    requested, and the user is told it was not deleted. Counts were never
@@ -284,33 +297,43 @@ export function usePaperDeletion(
         const settleConfirmed = (deletedCount: number | null) => {
           applyConfirmedDelta(queryClient, countKey, countMark, deletedCount);
           applyConfirmedDelta(queryClient, filteredCountKey, filteredCountMark, deletedCount === null ? null : requestedInFilter);
-          // Other filters' counts may include the deleted papers too.
+          // Other filters' counts may include the deleted papers too: mark them
+          // stale, and read one that is on screen (after a filter change made
+          // while the request ran) again. A read of one still running may
+          // predate the deletion, and its answer would clear that mark: cancel
+          // it first.
           const activeFilteredCountHash = queryClient.getQueryCache().find({ queryKey: filteredCountKey, exact: true })?.queryHash;
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.papers.all(uid),
-            predicate: (query) => query.queryKey[2] === "filteredCount" && query.queryHash !== activeFilteredCountHash,
-            refetchType: "none",
-          });
-          // Select-all must never offer a deleted paper: the next bulk request
-          // would be refused whole.
           for (const query of queryClient.getQueryCache().findAll({ queryKey: queryKeys.papers.all(uid) })) {
-            if (query.queryKey[2] !== "filteredIds" || !Array.isArray(query.state.data)) continue;
-            if (query.state.fetchStatus !== "idle") {
-              void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
-              continue;
-            }
-            const before = query.state.data as string[];
-            const after = before.filter((id) => !isRequested(id));
-            if (after.length === before.length) continue;
-            const wasInvalidated = query.state.isInvalidated;
-            queryClient.setQueryData(query.queryKey, after, { updatedAt: query.state.dataUpdatedAt });
-            if (wasInvalidated) {
-              void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true, refetchType: "none" });
+            if (query.queryKey[2] !== "filteredCount" || query.queryHash === activeFilteredCountHash) continue;
+            if (query.state.fetchStatus !== "idle") void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+            void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+          }
+          // No cached list or select-all set may keep a deleted paper: a list
+          // read while the request ran (a new filter's, or this one re-read by
+          // another write) may hold it, and select-all would offer it to a bulk
+          // request, which is refused whole.
+          let listReadRequested = false;
+          for (const query of queryClient.getQueryCache().findAll({ queryKey: queryKeys.papers.all(uid) })) {
+            if (query.queryKey[2] === "list") {
+              const reread = pruneCachedQuery<InfiniteData<PapersPage>>(queryClient, query, (data) =>
+                data.pages.some((page) => page.papers.some((row) => isRequested(row.id)))
+                  ? { ...data, pages: data.pages.map((page) => ({ ...page, papers: page.papers.filter((row) => !isRequested(row.id)) })) }
+                  : undefined,
+              );
+              if (reread && query.queryHash === listHash) listReadRequested = true;
+            } else if (query.queryKey[2] === "filteredIds") {
+              pruneCachedQuery<string[]>(queryClient, query, (ids) => {
+                if (!Array.isArray(ids)) return undefined;
+                const kept = ids.filter((id) => !isRequested(id));
+                return kept.length === ids.length ? undefined : kept;
+              });
             }
           }
           // The list refresh this deletion put off (a fetch it cancelled, or an
-          // invalidation its removal cleared) is still owed.
-          if (refreshOwed) void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
+          // invalidation its removal cleared) is still owed, unless the pruning
+          // above has just requested one (a second would cancel that read and
+          // start the list's pages again).
+          if (refreshOwed && !listReadRequested) void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
           removeOtherListCaches(queryClient, uid, listKey);
           // Identity links cascade away with their papers.
           void queryClient.invalidateQueries({ queryKey: queryKeys.authorIdentities.all(uid) });
@@ -429,6 +452,37 @@ export function usePaperDeletion(
   );
 
   return { deletePapers };
+}
+
+/**
+ * After a confirmed deletion, take the deleted papers out of a cached query
+ * (`prune` returns the data without them, or `undefined` when it holds none).
+ * A read of the query still running may have read the database before the
+ * deletion committed; when it lands, its answer replaces the data (or fills
+ * it, on a first read) and clears any invalidation. So that read is
+ * cancelled. The query goes back at once to the state it had before the read
+ * began; if a cache write landed during that read, it keeps that write's data
+ * instead, in an error state that holds the cancellation until it is written
+ * or a new read of it answers. It then loses the deleted papers, and is read
+ * again if it is on screen, or marked stale if not. The pruned data keeps its
+ * timestamp and any stale mark. Returns whether a read was cancelled; the
+ * query was then invalidated (read again if on screen).
+ */
+function pruneCachedQuery<T>(queryClient: QueryClient, query: Query, prune: (data: T) => T | undefined): boolean {
+  const readCancelled = query.state.fetchStatus !== "idle";
+  if (readCancelled) void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+  if (query.state.data !== undefined) {
+    const pruned = prune(query.state.data as T);
+    if (pruned !== undefined) {
+      const wasInvalidated = query.state.isInvalidated;
+      queryClient.setQueryData<T>(query.queryKey, pruned, { updatedAt: query.state.dataUpdatedAt });
+      if (wasInvalidated && !readCancelled) {
+        void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true, refetchType: "none" });
+      }
+    }
+  }
+  if (readCancelled) void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+  return readCancelled;
 }
 
 /**

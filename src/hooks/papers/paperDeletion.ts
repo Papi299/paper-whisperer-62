@@ -120,6 +120,15 @@ export type LibraryRefresh = "refreshed" | "failed" | "incomplete";
 export async function refreshLibraryQueries(queryClient: QueryClient, userId: string): Promise<LibraryRefresh> {
   const prefix = queryKeys.papers.all(userId);
   const active = queryClient.getQueryCache().findAll({ queryKey: prefix, type: "active" });
+  // The refetch below restarts a read already running only if its query
+  // holds data; a first read is joined, and it may have begun before the
+  // deletion committed. Cancel those first, so every read counted below
+  // begins after this point.
+  for (const query of active) {
+    if (query.state.data === undefined && query.state.fetchStatus !== "idle") {
+      void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+    }
+  }
   const before = new Map(active.map((query) => [query, { data: query.state.dataUpdateCount, error: query.state.errorUpdateCount }]));
 
   try {

@@ -305,6 +305,37 @@ describe("refreshLibraryQueries — a refetch that ran and succeeded, and nothin
     expect(client.getQueryState(queryKeys.papers.count(USER))?.fetchStatus).toBe("paused");
   });
 
+  it("restarts a query still on its first read, so a read that began earlier cannot count as the re-read", async () => {
+    const key = queryKeys.papers.count(USER);
+    let total = 5;
+    let reads = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    // Each read answers, once released, with the total stored when it began.
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      queryFn: () => {
+        reads += 1;
+        const atStart = total;
+        return held.then(() => atStart);
+      },
+    });
+    unsubscribes.push(observer.subscribe(() => {}));
+    expect({ data: client.getQueryData(key), fetchStatus: client.getQueryState(key)?.fetchStatus, reads }).toEqual({
+      data: undefined,
+      fetchStatus: "fetching",
+      reads: 1,
+    });
+    // The database changes after that first read began.
+    total = 4;
+
+    const refreshing = refreshLibraryQueries(client, USER);
+    release();
+    await expect(refreshing).resolves.toBe("refreshed");
+    expect(client.getQueryData(key)).toBe(4);
+    expect(reads).toBe(2);
+  });
+
   it("ignores other users' queries", async () => {
     await observe(queryKeys.papers.count("someone-else"), async () => 1);
 

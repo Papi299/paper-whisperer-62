@@ -4,6 +4,8 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
+  InfiniteQueryObserver,
+  QueryObserver,
   onlineManager,
   useInfiniteQuery,
   useQuery,
@@ -62,8 +64,16 @@ const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(
     exactReadGate: null as null | Promise<void>,
     /** The library's list reads fail. */
     listReadFails: false,
+    /** When set, each list read answers, with the rows stored when it began, only once this settles. */
+    listReadGate: null as null | Promise<void>,
+    /** How many list reads began (a read failed by `listReadFails` is not counted). */
+    listReads: 0,
     /** Only the total-count read fails. */
     countReadFails: false,
+    /** When set, each total-count read answers, with the total stored when it began, only once this settles. */
+    countReadGate: null as null | Promise<void>,
+    /** How many total-count reads began (a read failed by `listReadFails` or `countReadFails` is not counted). */
+    countReads: 0,
     /** The pre-migration path: `paper_attachments` rows, and the DELETE's answer. */
     attachments: [] as { paper_id: string; file_path: string }[],
     attachmentsReadFails: false,
@@ -259,7 +269,9 @@ function useLibrary(filter: ServerFilterParams, userId: string) {
     queryKey: queryKeys.papers.list(userId, resolved, SORT),
     queryFn: async () => {
       if (db.listReadFails) throw new Error("list read failed");
+      db.listReads += 1;
       const rows = sorted().filter(inFilter(resolved));
+      if (db.listReadGate) await db.listReadGate;
       return {
         papers: rows.slice(0, pageSize).map((r) => ({ ...r, tagIds: [], projectIds: [] }) as unknown as RawPaperWithJunctions),
         hasMore: rows.length > pageSize,
@@ -272,7 +284,10 @@ function useLibrary(filter: ServerFilterParams, userId: string) {
     queryKey: queryKeys.papers.count(userId),
     queryFn: async () => {
       if (db.listReadFails || db.countReadFails) throw new Error("count read failed");
-      return db.rows.size;
+      db.countReads += 1;
+      const total = db.rows.size;
+      if (db.countReadGate) await db.countReadGate;
+      return total;
     },
   });
   useQuery({
@@ -329,6 +344,32 @@ function stored(): string[] {
   return [...db.rows.keys()].sort();
 }
 
+/**
+ * Reads of a select-all set, held until `releaseAll()`. Each answers with the
+ * ids stored when it started; with `later`, every read after the first answers
+ * with that instead.
+ */
+function heldIdReads(later?: () => Promise<string[]>) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let reads = 0;
+  return {
+    read: (): Promise<string[]> => {
+      reads += 1;
+      if (reads > 1 && later) return later();
+      const atStart = stored();
+      return gate.then(() => atStart);
+    },
+    /** Release every held read and let all their answers land. */
+    async releaseAll() {
+      release();
+      await gate;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    reads: () => reads,
+  };
+}
+
 function deleteRequests(): unknown[] {
   return mockRpc.mock.calls.filter(([name]) => name === DELETE_RPC).map(([, args]) => args);
 }
@@ -356,7 +397,11 @@ beforeEach(() => {
   db.exactReadFails = false;
   db.exactReadGate = null;
   db.listReadFails = false;
+  db.listReadGate = null;
+  db.listReads = 0;
   db.countReadFails = false;
+  db.countReadGate = null;
+  db.countReads = 0;
   db.attachments = [];
   db.attachmentsReadFails = false;
   db.legacyDeleteResult = { error: null };
@@ -875,6 +920,350 @@ describe("D. counts and membership", () => {
     expect(client.getQueryState(queryKeys.papers.filteredCount(USER, otherFilter))?.isInvalidated).toBe(true);
   });
 
+  it("a select-all set being read off screen loses the deleted id at once, and that read's answer never lands", async () => {
+    const otherIdsKey = queryKeys.papers.filteredIds(USER, { ...FILTER, studyTypes: null });
+    client.setQueryData(otherIdsKey, [P1, P2, P3, P4]);
+    const { result } = await renderLoadedLibrary();
+    // A read of another filter's select-all set, with nothing showing it.
+    const held = heldIdReads();
+    void client.fetchQuery({ queryKey: otherIdsKey, queryFn: held.read, staleTime: 0 }).catch(() => {});
+    const otherQuery = client.getQueryCache().find({ queryKey: otherIdsKey, exact: true })!;
+    expect({ observers: otherQuery.getObserversCount(), fetchStatus: otherQuery.state.fetchStatus, reads: held.reads() }).toEqual({
+      observers: 0,
+      fetchStatus: "fetching",
+      reads: 1,
+    });
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+    expect(client.getQueryData(otherIdsKey)).toEqual([P2, P3, P4]);
+
+    // The held read's answer was taken before the deletion and holds P1.
+    await act(async () => {
+      await held.releaseAll();
+    });
+    expect(client.getQueryData(otherIdsKey)).toEqual([P2, P3, P4]);
+    // That read was cancelled, and the set, which nothing shows, is marked
+    // stale rather than read again.
+    expect({ fetchStatus: otherQuery.state.fetchStatus, stale: otherQuery.state.isInvalidated, reads: held.reads() }).toEqual({
+      fetchStatus: "idle",
+      stale: true,
+      reads: 1,
+    });
+  });
+
+  it("a select-all set on its first read on screen is read again, so a read that predates the deletion cannot bring the deleted id in", async () => {
+    const otherIdsKey = queryKeys.papers.filteredIds(USER, { ...FILTER, studyTypes: null });
+    const { result } = await renderLoadedLibrary();
+    // Another filter's select-all set, on screen and on its first read.
+    const held = heldIdReads();
+    const observer = new QueryObserver<string[]>(client, { queryKey: otherIdsKey, queryFn: held.read });
+    const shown: (string[] | undefined)[] = [];
+    const unsubscribe = observer.subscribe((update) => shown.push(update.data));
+    try {
+      const otherQuery = client.getQueryCache().find({ queryKey: otherIdsKey, exact: true })!;
+      expect({ observers: otherQuery.getObserversCount(), ids: otherQuery.state.data, fetchStatus: otherQuery.state.fetchStatus, reads: held.reads() }).toEqual({
+        observers: 1,
+        ids: undefined,
+        fetchStatus: "fetching",
+        reads: 1,
+      });
+
+      await act(async () => {
+        await result.current.single.deletePaper(P1);
+      });
+      await act(async () => {
+        await held.releaseAll();
+      });
+      await waitFor(() => expect(otherQuery.state.fetchStatus).toBe("idle"));
+
+      expect(client.getQueryData(otherIdsKey)).toEqual([P2, P3, P4]);
+      expect(shown.some((ids) => ids?.includes(P1))).toBe(false);
+      // The first read was replaced by one that started after the deletion.
+      expect(held.reads()).toBe(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("a select-all set being read on screen keeps the deleted id out even when its new read fails", async () => {
+    const otherIdsKey = queryKeys.papers.filteredIds(USER, { ...FILTER, studyTypes: null });
+    client.setQueryData(otherIdsKey, [P1, P2, P3, P4]);
+    const { result } = await renderLoadedLibrary();
+    const held = heldIdReads(() => Promise.reject(new Error("select-all read failed")));
+    const observer = new QueryObserver<string[]>(client, { queryKey: otherIdsKey, queryFn: held.read, staleTime: 0 });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      const otherQuery = client.getQueryCache().find({ queryKey: otherIdsKey, exact: true })!;
+      expect({ observers: otherQuery.getObserversCount(), fetchStatus: otherQuery.state.fetchStatus, reads: held.reads() }).toEqual({
+        observers: 1,
+        fetchStatus: "fetching",
+        reads: 1,
+      });
+
+      await act(async () => {
+        await result.current.single.deletePaper(P1);
+      });
+      await act(async () => {
+        await held.releaseAll();
+      });
+      await waitFor(() => expect(otherQuery.state.fetchStatus).toBe("idle"));
+
+      expect({ ids: client.getQueryData(otherIdsKey), status: otherQuery.state.status }).toEqual({ ids: [P2, P3, P4], status: "error" });
+      expect(held.reads()).toBe(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("a total count still on its first read is read again after a confirmed deletion, so a read that predates the deletion cannot show the old total", async () => {
+    let release!: () => void;
+    db.countReadGate = new Promise<void>((resolve) => (release = resolve));
+    const { result } = renderLibrary();
+    await waitFor(() => expect(client.getQueryState(LIST_KEY)?.status).toBe("success"));
+    const countQuery = client.getQueryCache().find({ queryKey: COUNT_KEY, exact: true })!;
+    expect({ total: countQuery.state.data, fetchStatus: countQuery.state.fetchStatus, reads: db.countReads }).toEqual({
+      total: undefined,
+      fetchStatus: "fetching",
+      reads: 1,
+    });
+    const totalsWritten: (number | undefined)[] = [];
+    const stopWatching = client.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.query === countQuery) totalsWritten.push(countQuery.state.data as number | undefined);
+    });
+    try {
+      await act(async () => {
+        await result.current.single.deletePaper(P1);
+      });
+      // The first read began with 4 papers stored; release it and the new one.
+      await act(async () => {
+        release();
+        await db.countReadGate;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await waitFor(() => expect(countQuery.state.fetchStatus).toBe("idle"));
+
+      expect(counts().total).toBe(3);
+      expect(totalsWritten.includes(4)).toBe(false);
+      // The first read was replaced by one that began after the deletion.
+      expect(db.countReads).toBe(2);
+    } finally {
+      stopWatching();
+    }
+  });
+
+  it("another filter's count being read off screen stays marked stale after a confirmed deletion, and that read's answer never lands", async () => {
+    const otherCountKey = queryKeys.papers.filteredCount(USER, { ...FILTER, studyTypes: null });
+    client.setQueryData(otherCountKey, 4);
+    const { result } = await renderLoadedLibrary();
+    // A read of another filter's count, with nothing showing it.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let reads = 0;
+    const read = () => {
+      reads += 1;
+      const atStart = db.rows.size;
+      return gate.then(() => atStart);
+    };
+    void client.fetchQuery({ queryKey: otherCountKey, queryFn: read, staleTime: 0 }).catch(() => {});
+    const otherQuery = client.getQueryCache().find({ queryKey: otherCountKey, exact: true })!;
+    expect({ observers: otherQuery.getObserversCount(), fetchStatus: otherQuery.state.fetchStatus, reads }).toEqual({
+      observers: 0,
+      fetchStatus: "fetching",
+      reads: 1,
+    });
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+    // The held read's answer, 4, was taken before the deletion.
+    await act(async () => {
+      release();
+      await gate;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // That read was cancelled, so its answer did not clear the stale mark: the
+    // next screen to show this count reads it again.
+    expect({ fetchStatus: otherQuery.state.fetchStatus, stale: otherQuery.state.isInvalidated, reads }).toEqual({
+      fetchStatus: "idle",
+      stale: true,
+      reads: 1,
+    });
+  });
+
+  it("a filter shown while the request ran keeps no deleted paper: its running list read is replaced, its count read again, its select-all set pruned", async () => {
+    const otherFilter: ServerFilterParams = { ...FILTER, studyTypes: null };
+    const otherListKey = queryKeys.papers.list(USER, otherFilter, SORT);
+    const otherCountKey = queryKeys.papers.filteredCount(USER, otherFilter);
+    const otherIdsKey = queryKeys.papers.filteredIds(USER, otherFilter);
+    const { result } = await renderLoadedLibrary();
+    let releaseList!: () => void;
+    const listGate = new Promise<void>((resolve) => (releaseList = resolve));
+    let listReads = 0;
+    const listsShown: string[][] = [];
+    const unsubscribes: (() => void)[] = [];
+    let beforeCommit: unknown;
+    // While the request is in flight, before the database commits, the user
+    // switches to a filter that includes P1. Its count and select-all set are
+    // read at once; its list read is still running when the answer arrives.
+    db.beforeRpcAnswer = async () => {
+      const list = new InfiniteQueryObserver<PapersPage>(client, {
+        queryKey: otherListKey,
+        queryFn: () => {
+          listReads += 1;
+          const rows = sorted().filter(inFilter(otherFilter));
+          return listGate.then(() => ({
+            papers: rows.map((r) => ({ ...r, tagIds: [], projectIds: [] }) as unknown as RawPaperWithJunctions),
+            hasMore: false,
+          }));
+        },
+        initialPageParam: 0,
+        getNextPageParam: () => undefined,
+      });
+      unsubscribes.push(list.subscribe((update) => listsShown.push((update.data?.pages ?? []).flatMap((page) => page.papers.map((row) => row.id)))));
+      const count = new QueryObserver<number>(client, { queryKey: otherCountKey, queryFn: async () => sorted().filter(inFilter(otherFilter)).length });
+      unsubscribes.push(count.subscribe(() => {}));
+      const ids = new QueryObserver<string[]>(client, {
+        queryKey: otherIdsKey,
+        queryFn: async () => sorted().filter(inFilter(otherFilter)).map((r) => r.id),
+      });
+      unsubscribes.push(ids.subscribe(() => {}));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      beforeCommit = {
+        count: client.getQueryData(otherCountKey),
+        ids: client.getQueryData(otherIdsKey),
+        list: client.getQueryState(otherListKey)?.fetchStatus,
+      };
+    };
+    try {
+      await act(async () => {
+        await result.current.single.deletePaper(P1);
+      });
+      expect(beforeCommit).toEqual({ count: 4, ids: [P4, P1, P3, P2], list: "fetching" });
+      // The held list read began with P1 stored.
+      await act(async () => {
+        releaseList();
+        await listGate;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await waitFor(() => {
+        expect(client.getQueryState(otherListKey)?.fetchStatus).toBe("idle");
+        expect(client.getQueryState(otherCountKey)?.fetchStatus).toBe("idle");
+      });
+
+      expect(listsShown.some((ids) => ids.includes(P1))).toBe(false);
+      expect((client.getQueryData<InfiniteData<PapersPage>>(otherListKey)?.pages ?? []).flatMap((page) => page.papers.map((row) => row.id))).toEqual([P4, P3, P2]);
+      // The first list read was replaced by one that began after the deletion.
+      expect(listReads).toBe(2);
+      expect(client.getQueryData(otherCountKey)).toBe(3);
+      expect(client.getQueryData(otherIdsKey)).toEqual([P4, P3, P2]);
+    } finally {
+      unsubscribes.forEach((unsubscribe) => unsubscribe());
+    }
+  });
+
+  it("the list on screen, read again while the request ran, loses the deleted row once the deletion is confirmed", async () => {
+    const { result } = await renderLoadedLibrary();
+    let listedBeforeCommit: string[] = [];
+    // Another write's refresh reads the list again before the database
+    // commits, which puts P1 back on screen.
+    db.beforeRpcAnswer = async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+      listedBeforeCommit = listedIds();
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(listedBeforeCommit).toEqual([P4, P1, P2]);
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(toasts()).toEqual([{ title: "Paper deleted" }]);
+  });
+
+  it("the list refresh a deletion put off is requested once, not again over the re-read that replaced a read started while the request ran", async () => {
+    const { result } = await renderLoadedLibrary();
+    const listQuery = client.getQueryCache().find({ queryKey: LIST_KEY, exact: true })!;
+    db.listReads = 0;
+    let release!: () => void;
+    db.listReadGate = new Promise<void>((resolve) => (release = resolve));
+    // A refresh of the list is running when the deletion starts: the deletion
+    // cancels it, and so owes the list a refresh.
+    void client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    // Another write reads the list again while the request runs.
+    db.beforeRpcAnswer = () => {
+      void client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    };
+    const shown: string[][] = [];
+    const stopWatching = client.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.query === listQuery) shown.push(listedIds());
+    });
+    try {
+      await act(async () => {
+        await result.current.single.deletePaper(P1);
+      });
+      await act(async () => {
+        release();
+        await db.listReadGate;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await waitFor(() => expect(listQuery.state.fetchStatus).toBe("idle"));
+
+      // The refresh before the deletion, the read during the request, and one
+      // re-read after the confirmed answer: the owed refresh is that re-read.
+      expect(db.listReads).toBe(3);
+      expect(listedIds()).toEqual([P4, P2]);
+      const removedAt = shown.findIndex((ids) => !ids.includes(P1));
+      expect(removedAt).toBeGreaterThanOrEqual(0);
+      expect(shown.slice(removedAt).some((ids) => ids.includes(P1))).toBe(false);
+      expect(toasts()).toEqual([{ title: "Paper deleted" }]);
+    } finally {
+      stopWatching();
+    }
+  });
+
+  it("the list refresh a deletion put off is still requested when the read the pruning replaced was another list's", async () => {
+    const { result } = await renderLoadedLibrary();
+    const listQuery = client.getQueryCache().find({ queryKey: LIST_KEY, exact: true })!;
+    // Another write marked the list on screen stale without reading it; the
+    // deletion's removal clears that mark, and so owes the list a refresh.
+    await client.invalidateQueries({ queryKey: LIST_KEY, exact: true, refetchType: "none" });
+    db.listReads = 0;
+    // While the request runs, another filter's list is read, with nothing
+    // showing it; that read is still running when the answer arrives.
+    const otherListKey = queryKeys.papers.list(USER, { ...FILTER, studyTypes: null }, SORT);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    db.beforeRpcAnswer = () => {
+      void client
+        .fetchInfiniteQuery<PapersPage>({
+          queryKey: otherListKey,
+          queryFn: () => gate.then(() => ({ papers: [], hasMore: false })),
+          initialPageParam: 0,
+        })
+        .catch(() => {});
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+    await act(async () => {
+      release();
+      await gate;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(listQuery.state.fetchStatus).toBe("idle"));
+
+    // The pruning cancelled the other list's read; the list on screen is
+    // still read once, for the refresh the deletion owed it.
+    expect(db.listReads).toBe(1);
+    expect(listQuery.state).toMatchObject({ status: "success", isInvalidated: false });
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(toasts()).toEqual([{ title: "Paper deleted" }]);
+  });
+
   it("an unknown total count stays unknown after a confirmed deletion", async () => {
     db.countReadFails = true;
     const { result } = renderLibrary();
@@ -913,11 +1302,19 @@ describe("D. counts and membership", () => {
     // The new filter's ids are still loading: usePapers keeps the previous key.
     const resolving: ServerFilterParams = { ...FILTER, filterPaperIds: undefined, yearFrom: 2020 };
     view.rerender({ filter: resolving, userId: USER });
+    // The row leaves the list on screen before the database answers; at the
+    // end, every cached list loses it anyway, so only this moment shows which
+    // list the deletion aimed at.
+    let listedBeforeAnswer: string[] = [];
+    db.beforeRpcAnswer = () => {
+      listedBeforeAnswer = listedIds();
+    };
 
     await act(async () => {
       await view.result.current.single.deletePaper(P1);
     });
 
+    expect(listedBeforeAnswer).toEqual([P4, P2]);
     expect(listedIds()).toEqual([P4, P2]);
     expect(counts()).toEqual({ total: 3, filtered: 2 });
     expect(client.getQueryData(FILTERED_IDS_KEY)).toEqual([P4, P2]);
