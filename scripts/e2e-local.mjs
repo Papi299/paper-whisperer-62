@@ -197,6 +197,15 @@ const DEFAULT_SPECS = [
   // for the first two attempts; no Edge Function, provider or AI request is
   // made.
   "e2e/normalization-worker-failure.spec.ts",
+  // PAPERLUME-PAPER-DELETION-RELIABILITY-001C deletions whose answer is lost.
+  // Mutating, but only within fixtures it owns: papers whose titles start with
+  // "PDO-E2E", without attachments, inserted from Node under the test user's
+  // RLS and swept through `delete_papers_with_attachment_cleanup` before every
+  // test and after the suite — order-independent, and the seeded library is
+  // left as it was found. The deletion request is forwarded to the local API
+  // and its answer then failed in the browser (or failed before it is sent);
+  // no Study Record, Edge Function, Storage object or provider is involved.
+  "e2e/paper-deletion-outcomes.spec.ts",
   "e2e/pools.spec.ts",
   // Opens Settings and reads the storage gauge; mutates nothing.
   "e2e/settings-storage.spec.ts",
