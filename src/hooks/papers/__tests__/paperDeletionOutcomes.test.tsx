@@ -1,0 +1,966 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { renderHook, act, waitFor } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  onlineManager,
+  useInfiniteQuery,
+  useQuery,
+  type InfiniteData,
+} from "@tanstack/react-query";
+
+/**
+ * PAPERLUME-PAPER-DELETION-RELIABILITY-001C — single and bulk deletion outcomes,
+ * end to end through the real hooks.
+ *
+ * `usePaperMutations().deletePaper` and `useBulkMutations().bulkDeletePapers`
+ * run unmodified over a real QueryClient. The library on screen is modelled by
+ * real observers of the exact keys `usePapers` reads — the list, the total
+ * count, the filtered count and the select-all ids — whose fetches read a small
+ * in-memory database. The deletion RPC acts on that database the way the real
+ * one does (all or nothing), and each test decides whether it commits and
+ * whether its answer reaches the client.
+ *
+ * So "the library was refreshed" is checked against reads that really ran, and
+ * "the paper is gone" against the stored rows — never against a spy on
+ * `invalidateQueries`.
+ *
+ * Groups follow the brief: A confirmed, B rejected, C uncertain, D counts and
+ * membership, E legacy compatibility, F the session guard. The reconciliation
+ * helpers' own evidence tests are in `paperDeletion.test.ts`.
+ */
+
+type Row = { id: string; user_id: string; title: string; study_type: string };
+type RpcMode =
+  /** Commit and answer, as the database does. */
+  | "commit"
+  /** Commit, then lose the answer (postgrest-js reports status 0, empty code). */
+  | "commit-lost"
+  /** Commit, then the request throws. */
+  | "commit-thrown"
+  /** Lose the request before anything commits. */
+  | "lost"
+  /** Commit only the first requested paper, then lose the answer. */
+  | "commit-first-lost"
+  /** Commit and answer with no rows. */
+  | "commit-malformed"
+  /** Refuse with `rpcError`. */
+  | "reject";
+
+const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(() => {
+  const db = {
+    rows: new Map<string, Row>(),
+    rpcMode: "commit" as RpcMode,
+    rpcError: null as unknown,
+    /** Lets a test act while the deletion request is in flight. */
+    beforeRpcAnswer: null as null | (() => void | Promise<void>),
+    /** The exact-ID read (`select("id")…in("id", …)`) fails. */
+    exactReadFails: false,
+    /** The library's list reads fail. */
+    listReadFails: false,
+    /** Only the total-count read fails. */
+    countReadFails: false,
+    /** The pre-migration path: `paper_attachments` rows, and the DELETE's answer. */
+    attachments: [] as { paper_id: string; file_path: string }[],
+    attachmentsReadFails: false,
+    legacyDeleteResult: { error: null as unknown },
+    legacyDeleteCommits: true,
+    legacyDeletes: 0,
+    cleanupQueueFails: false,
+    sessionUser: "user-1" as string | null,
+  };
+
+  const deleteIds = (ids: readonly string[]) => {
+    for (const id of ids) db.rows.delete(id.toLowerCase());
+  };
+
+  const mockRpc = vi.fn(async (name: string, args: { p_paper_ids: string[] }) => {
+    if (name !== "delete_papers_with_attachment_cleanup") return { data: [], error: null };
+    await db.beforeRpcAnswer?.();
+    const ids = [...new Set(args.p_paper_ids.map((id) => id.toLowerCase()))];
+    switch (db.rpcMode) {
+      case "commit":
+        deleteIds(ids);
+        return { data: [{ deleted_count: ids.length, queued_count: 0 }], error: null, status: 200 };
+      case "commit-lost":
+        deleteIds(ids);
+        return { data: null, error: { code: "", message: "TypeError: Failed to fetch" }, status: 0 };
+      case "commit-thrown":
+        deleteIds(ids);
+        throw new TypeError("Failed to fetch");
+      case "lost":
+        return { data: null, error: { code: "", message: "TypeError: Failed to fetch" }, status: 0 };
+      case "commit-first-lost":
+        deleteIds(ids.slice(0, 1));
+        return { data: null, error: { code: "", message: "TypeError: Failed to fetch" }, status: 0 };
+      case "commit-malformed":
+        deleteIds(ids);
+        return { data: [], error: null, status: 200 };
+      case "reject":
+        return { data: null, error: db.rpcError, status: 400 };
+    }
+  });
+
+  /** `from("papers").select(cols).eq(…).in(…)` and the legacy `.delete().in().eq()`. */
+  const papersTable = () => {
+    const filters: { in?: string[] } = {};
+    const read = {
+      select: () => read,
+      eq: () => read,
+      in: (_column: string, values: string[]) => {
+        filters.in = values;
+        return read;
+      },
+      then: (onOk: (v: unknown) => unknown, onErr?: (e: unknown) => unknown) => {
+        const result = db.exactReadFails
+          ? { data: null, error: { code: "", message: "TypeError: Failed to fetch" } }
+          : {
+              data: [...db.rows.values()].filter((r) => filters.in?.includes(r.id)).map((r) => ({ id: r.id })),
+              error: null,
+            };
+        return Promise.resolve(result).then(onOk, onErr);
+      },
+    };
+    const legacyIds: string[] = [];
+    const legacyDelete = {
+      in: (_column: string, values: string[]) => {
+        legacyIds.push(...values);
+        return legacyDelete;
+      },
+      eq: () => legacyDelete,
+      then: (onOk: (v: unknown) => unknown, onErr?: (e: unknown) => unknown) => {
+        db.legacyDeletes += 1;
+        if (db.legacyDeleteCommits) deleteIds(legacyIds);
+        return Promise.resolve(db.legacyDeleteResult).then(onOk, onErr);
+      },
+    };
+    return { ...read, delete: () => legacyDelete };
+  };
+
+  const mockFrom = vi.fn((table: string) => {
+    if (table === "papers") return papersTable();
+    if (table === "paper_attachments") {
+      const chain = {
+        select: () => chain,
+        in: async (_column: string, ids: string[]) =>
+          db.attachmentsReadFails
+            ? { data: null, error: { message: "permission denied" } }
+            : {
+                data: db.attachments.filter((a) => ids.includes(a.paper_id)).map((a) => ({ file_path: a.file_path })),
+                error: null,
+              },
+      };
+      return chain;
+    }
+    if (table === "attachment_cleanup_queue") {
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        order: () => chain,
+        limit: async () => (db.cleanupQueueFails ? { data: null, error: { message: "queue unavailable" } } : { data: [], error: null }),
+        delete: () => chain,
+        in: async () => ({ error: null }),
+      };
+      return chain;
+    }
+    throw new Error(`unexpected table: ${table}`);
+  });
+
+  return {
+    db,
+    mockRpc,
+    mockFrom,
+    mockGetSession: vi.fn(async () => ({
+      data: { session: db.sessionUser ? { user: { id: db.sessionUser } } : null },
+      error: null,
+    })),
+    mockStorageRemove: vi.fn(async () => ({ data: null, error: null })),
+  };
+});
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    rpc: mockRpc,
+    from: mockFrom,
+    auth: { getSession: mockGetSession },
+    storage: { from: () => ({ remove: mockStorageRemove }) },
+  },
+}));
+
+const mockToast = vi.fn();
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mockToast }) }));
+
+vi.mock("@/hooks/useNormalizationWorker", () => ({
+  useNormalizationWorker: () => ({ normalize: vi.fn(async (p: unknown[]) => p) }),
+}));
+
+import { usePaperMutations } from "../usePaperMutations";
+import { useBulkMutations } from "../useBulkMutations";
+import { resetAttachmentCleanupAvailabilityForTests } from "@/lib/attachmentCleanupAvailability";
+import { queryKeys } from "@/lib/queryKeys";
+import type { PapersPage, RawPaperWithJunctions, ServerFilterParams, ServerSortParams } from "../types";
+
+const USER = "user-1";
+// The library: three RCTs inside the active filter and one cohort study outside it.
+const P1 = "aaaaaaaa-0000-0000-0000-000000000001";
+const P2 = "aaaaaaaa-0000-0000-0000-000000000002";
+const P3 = "aaaaaaaa-0000-0000-0000-000000000003"; // cohort: outside the filter
+const P4 = "aaaaaaaa-0000-0000-0000-000000000004";
+
+const FILTER: ServerFilterParams = { filterPaperIds: null, yearFrom: null, yearTo: null, studyTypes: ["RCT"], notesPresence: "all" };
+const SORT: ServerSortParams = { sortColumn: "title", sortAscending: true };
+const LIST_KEY = queryKeys.papers.list(USER, FILTER, SORT);
+const COUNT_KEY = queryKeys.papers.count(USER);
+const FILTERED_COUNT_KEY = queryKeys.papers.filteredCount(USER, FILTER);
+const FILTERED_IDS_KEY = queryKeys.papers.filteredIds(USER, FILTER);
+const AUTHOR_IDENTITIES_KEY = queryKeys.authorIdentities.all(USER);
+
+const DELETE_RPC = "delete_papers_with_attachment_cleanup";
+const missingRpcError = {
+  code: "PGRST202",
+  message: "Could not find the function public.delete_papers_with_attachment_cleanup(p_paper_ids) in the schema cache",
+};
+const heldError = {
+  code: "23503",
+  message: 'update or delete on table "papers" violates foreign key constraint "evidence_study_reports_paper_fkey" on table "evidence_study_reports"',
+};
+
+/** How many rows a list page holds, so a test can leave selected papers unloaded. */
+let pageSize = 50;
+
+function seedDatabase() {
+  db.rows = new Map(
+    [
+      { id: P1, title: "One", study_type: "RCT" },
+      { id: P2, title: "Two", study_type: "RCT" },
+      { id: P3, title: "Three", study_type: "Cohort" },
+      { id: P4, title: "Four", study_type: "RCT" },
+    ].map((r) => [r.id, { ...r, user_id: USER }]),
+  );
+}
+
+const inFilter = (filter: ServerFilterParams) => (r: Row) => !filter.studyTypes || filter.studyTypes.includes(r.study_type);
+const sorted = () => [...db.rows.values()].sort((a, b) => a.title.localeCompare(b.title));
+
+/** The library on screen: real observers of the keys `usePapers` reads, fed by the in-memory database. */
+function useLibrary(filter: ServerFilterParams, userId: string) {
+  const resolved = filter.filterPaperIds === undefined ? FILTER : filter;
+  useInfiniteQuery<PapersPage>({
+    queryKey: queryKeys.papers.list(userId, resolved, SORT),
+    queryFn: async () => {
+      if (db.listReadFails) throw new Error("list read failed");
+      const rows = sorted().filter(inFilter(resolved));
+      return {
+        papers: rows.slice(0, pageSize).map((r) => ({ ...r, tagIds: [], projectIds: [] }) as unknown as RawPaperWithJunctions),
+        hasMore: rows.length > pageSize,
+      };
+    },
+    initialPageParam: 0,
+    getNextPageParam: () => undefined,
+  });
+  useQuery({
+    queryKey: queryKeys.papers.count(userId),
+    queryFn: async () => {
+      if (db.listReadFails || db.countReadFails) throw new Error("count read failed");
+      return db.rows.size;
+    },
+  });
+  useQuery({
+    queryKey: queryKeys.papers.filteredCount(userId, resolved),
+    queryFn: async () => {
+      if (db.listReadFails) throw new Error("filtered count read failed");
+      return sorted().filter(inFilter(resolved)).length;
+    },
+  });
+  useQuery({
+    queryKey: queryKeys.papers.filteredIds(userId, resolved),
+    queryFn: async () => {
+      if (db.listReadFails) throw new Error("filtered ids read failed");
+      return sorted().filter(inFilter(resolved)).map((r) => r.id);
+    },
+  });
+}
+
+let client: QueryClient;
+
+function renderLibrary(initial: { filter?: ServerFilterParams; userId?: string } = {}) {
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+  return renderHook(
+    ({ filter, userId }: { filter: ServerFilterParams; userId: string }) => {
+      useLibrary(filter, userId);
+      return {
+        single: usePaperMutations(userId, [], [], [], undefined, filter, SORT),
+        bulk: useBulkMutations(userId, [], [], [], undefined, filter, SORT),
+      };
+    },
+    { wrapper, initialProps: { filter: initial.filter ?? FILTER, userId: initial.userId ?? USER } },
+  );
+}
+
+async function renderLoadedLibrary(initial: { filter?: ServerFilterParams; userId?: string } = {}) {
+  const view = renderLibrary(initial);
+  await waitFor(() => {
+    for (const key of [LIST_KEY, COUNT_KEY, FILTERED_COUNT_KEY, FILTERED_IDS_KEY]) {
+      expect(client.getQueryState(key)?.status).toBe("success");
+    }
+  });
+  return view;
+}
+
+function listedIds(): string[] {
+  return (client.getQueryData<InfiniteData<PapersPage>>(LIST_KEY)?.pages ?? []).flatMap((p) => p.papers.map((r) => r.id));
+}
+
+function counts() {
+  return { total: client.getQueryData<number>(COUNT_KEY), filtered: client.getQueryData<number>(FILTERED_COUNT_KEY) };
+}
+
+function stored(): string[] {
+  return [...db.rows.keys()].sort();
+}
+
+function deleteRequests(): unknown[] {
+  return mockRpc.mock.calls.filter(([name]) => name === DELETE_RPC).map(([, args]) => args);
+}
+
+/** Every notification shown, in order. */
+function toasts(): { title: string; description?: string; variant?: string }[] {
+  return mockToast.mock.calls.map(([t]) => t);
+}
+
+/** Everything that may never happen after an unconfirmed answer. */
+function expectNoSecondDeletion() {
+  expect(deleteRequests()).toHaveLength(1);
+  expect(db.legacyDeletes).toBe(0);
+  expect(mockFrom).not.toHaveBeenCalledWith("paper_attachments");
+  expect(mockStorageRemove).not.toHaveBeenCalled();
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetAttachmentCleanupAvailabilityForTests();
+  seedDatabase();
+  db.rpcMode = "commit";
+  db.rpcError = null;
+  db.beforeRpcAnswer = null;
+  db.exactReadFails = false;
+  db.listReadFails = false;
+  db.countReadFails = false;
+  db.attachments = [];
+  db.attachmentsReadFails = false;
+  db.legacyDeleteResult = { error: null };
+  db.legacyDeleteCommits = true;
+  db.legacyDeletes = 0;
+  db.cleanupQueueFails = false;
+  db.sessionUser = USER;
+  pageSize = 50;
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(AUTHOR_IDENTITIES_KEY, { identities: [] });
+});
+
+afterEach(() => {
+  onlineManager.setOnline(true);
+  client.clear();
+});
+
+// ── A. Confirmed ──────────────────────────────────────────────────────────
+
+describe("A. a confirmed deletion", () => {
+  it("single: removes the row, lowers both counts by the confirmed number, and reports plain success", async () => {
+    const { result } = await renderLoadedLibrary();
+    expect(counts()).toEqual({ total: 4, filtered: 3 });
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P2, P3, P4]);
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(counts()).toEqual({ total: 3, filtered: 2 });
+    expect(client.getQueryData(FILTERED_IDS_KEY)).toEqual([P4, P2]);
+    expect(toasts()).toEqual([{ title: "Paper deleted" }]);
+    expect(deleteRequests()).toEqual([{ p_paper_ids: [P1] }]);
+    expect(client.getQueryState(AUTHOR_IDENTITIES_KEY)?.isInvalidated).toBe(true);
+  });
+
+  it("bulk: the same, with the existing count toast, and author identities invalidated too", async () => {
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P2]);
+    });
+
+    expect(stored()).toEqual([P3, P4]);
+    expect(listedIds()).toEqual([P4]);
+    expect(counts()).toEqual({ total: 2, filtered: 1 });
+    expect(toasts()).toEqual([{ title: "Deleted 2 paper(s)" }]);
+    // The asymmetry this task closes: bulk delete used to leave the identity
+    // links of the deleted papers cached.
+    expect(client.getQueryState(AUTHOR_IDENTITIES_KEY)?.isInvalidated).toBe(true);
+  });
+
+  it("keeps a committed deletion when cleanup cannot finish, and says the files are pending", async () => {
+    db.cleanupQueueFails = true;
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(counts()).toEqual({ total: 3, filtered: 2 });
+    expect(toasts()).toEqual([{ title: "Paper deleted", description: "Attachment file cleanup is pending and will retry automatically." }]);
+  });
+
+  it("lowers nothing while the request is in flight: rows go at once, counts wait for the answer", async () => {
+    const { result } = await renderLoadedLibrary();
+    let inFlight: { rows: string[]; counts: ReturnType<typeof counts> } | null = null;
+    db.beforeRpcAnswer = () => {
+      inFlight = { rows: listedIds(), counts: counts() };
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(inFlight).toEqual({ rows: [P4, P2], counts: { total: 4, filtered: 3 } });
+  });
+});
+
+// ── B. Rejected ───────────────────────────────────────────────────────────
+
+describe("B. a refused deletion", () => {
+  it("restores the row and leaves both counts as they were — the filtered count was never lowered", async () => {
+    db.rpcMode = "reject";
+    db.rpcError = { code: "P0001", message: "One or more papers do not exist or do not belong to the caller" };
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P1, P2, P3, P4]);
+    await waitFor(() => expect(listedIds()).toEqual([P4, P1, P2]));
+    expect(counts()).toEqual({ total: 4, filtered: 3 });
+    expect(toasts()).toEqual([
+      { title: "Error deleting paper", description: "The paper could not be deleted. Please try again.", variant: "destructive" },
+    ]);
+    // No retry, no fallback, no direct DELETE.
+    expectNoSecondDeletion();
+  });
+
+  it("bulk: explains a study record, restores every row, and deletes nothing", async () => {
+    db.rpcMode = "reject";
+    db.rpcError = heldError;
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P2]);
+    });
+
+    expect(stored()).toEqual([P1, P2, P3, P4]);
+    await waitFor(() => expect(listedIds()).toEqual([P4, P1, P2]));
+    expect(counts()).toEqual({ total: 4, filtered: 3 });
+    expect(toasts()).toEqual([{ title: "Papers not deleted", description: expect.stringMatching(/nothing was deleted/i), variant: "destructive" }]);
+    expectNoSecondDeletion();
+  });
+
+  it("re-reads the library after a refusal, so a paper deleted elsewhere is not restored for good", async () => {
+    // Another tab deleted P1; this request is refused as "does not exist".
+    db.rpcMode = "reject";
+    db.rpcError = { code: "P0001", message: "One or more papers do not exist or do not belong to the caller" };
+    db.beforeRpcAnswer = () => {
+      db.rows.delete(P1);
+    };
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    await waitFor(() => expect(listedIds()).toEqual([P4, P2]));
+    await waitFor(() => expect(counts()).toEqual({ total: 3, filtered: 2 }));
+  });
+
+  it("does not overwrite a list someone else wrote while the request ran", async () => {
+    db.rpcMode = "reject";
+    db.rpcError = { code: "42501", message: "permission denied" };
+    const { result } = await renderLoadedLibrary();
+    const newer: InfiniteData<PapersPage> = { pages: [{ papers: [], hasMore: false }], pageParams: [0] };
+    db.beforeRpcAnswer = () => {
+      client.setQueryData(LIST_KEY, newer);
+    };
+    let restoredFromSnapshot = false;
+    const unsubscribe = client.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.query.queryKey[2] === "list" && event.action.type === "success" && event.action.manual) {
+        const ids = (event.query.state.data as InfiniteData<PapersPage>).pages.flatMap((p) => p.papers.map((r) => r.id));
+        if (ids.includes(P1) && db.rpcMode === "reject") restoredFromSnapshot = true;
+      }
+    });
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+    unsubscribe();
+
+    // No snapshot write over the newer list (the re-read that follows is a fetch, not a manual write).
+    expect(restoredFromSnapshot).toBe(false);
+  });
+});
+
+// ── C. Uncertain ──────────────────────────────────────────────────────────
+
+describe("C. an unconfirmed deletion", () => {
+  it("single, committed, answer lost: re-reads, shows the paper gone, and says so — once", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P2, P3, P4]);
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(counts()).toEqual({ total: 3, filtered: 2 });
+    expect(client.getQueryData(FILTERED_IDS_KEY)).toEqual([P4, P2]);
+    expect(toasts()).toEqual([
+      { title: "Deletion could not be confirmed", description: "Your library has been refreshed, and this paper is no longer in it." },
+    ]);
+    expectNoSecondDeletion();
+  });
+
+  it("single, nothing committed, answer lost: re-reads and shows the paper still there", async () => {
+    db.rpcMode = "lost";
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P1, P2, P3, P4]);
+    expect(listedIds()).toEqual([P4, P1, P2]);
+    expect(counts()).toEqual({ total: 4, filtered: 3 });
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library has been refreshed and still contains this paper.",
+        variant: "destructive",
+      },
+    ]);
+    expectNoSecondDeletion();
+  });
+
+  it.each([
+    ["the request throws", "commit-thrown" as const],
+    ["the answer has no rows", "commit-malformed" as const],
+  ])("treats a committed deletion whose %s as unconfirmed, not as success or failure", async (_label, mode) => {
+    db.rpcMode = mode;
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(toasts()).toEqual([
+      { title: "Deletion could not be confirmed", description: "Your library has been refreshed, and this paper is no longer in it." },
+    ]);
+    expectNoSecondDeletion();
+  });
+
+  it("treats a representative uncertain database error (connection failure) the same way", async () => {
+    db.rpcMode = "reject";
+    db.rpcError = { code: "08006", message: "connection failure" };
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library has been refreshed and still contains this paper.",
+        variant: "destructive",
+      },
+    ]);
+    expectNoSecondDeletion();
+  });
+
+  it("bulk, committed, answer lost: the requested set is gone, and the toast says so", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P2]);
+    });
+
+    expect(stored()).toEqual([P3, P4]);
+    expect(listedIds()).toEqual([P4]);
+    expect(counts()).toEqual({ total: 2, filtered: 1 });
+    expect(toasts()).toEqual([
+      { title: "Deletion could not be confirmed", description: "Your library has been refreshed, and the selected papers are no longer in it." },
+    ]);
+    expect(client.getQueryState(AUTHOR_IDENTITIES_KEY)?.isInvalidated).toBe(true);
+    expectNoSecondDeletion();
+  });
+
+  it("bulk, nothing committed: every selected paper is still shown", async () => {
+    db.rpcMode = "lost";
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P2]);
+    });
+
+    expect(listedIds()).toEqual([P4, P1, P2]);
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library has been refreshed and still contains the selected papers.",
+        variant: "destructive",
+      },
+    ]);
+    expectNoSecondDeletion();
+  });
+
+  it("bulk, part of the set gone: reports what was observed, without claiming either outcome", async () => {
+    db.rpcMode = "commit-first-lost";
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P2]);
+    });
+
+    expect(stored()).toEqual([P2, P3, P4]);
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library has been refreshed: 1 of the 2 selected papers are no longer in it.",
+        variant: "destructive",
+      },
+    ]);
+  });
+
+  /** Negative control 2 targets this: a failed read must never be reported as a refreshed library. */
+  it("failed reconciliation: says the library could not be checked, and claims no refresh", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderLoadedLibrary();
+    db.beforeRpcAnswer = () => {
+      db.exactReadFails = true;
+      db.listReadFails = true;
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library could not be checked. Reload the page before you try again.",
+        variant: "destructive",
+      },
+    ]);
+    expect(JSON.stringify(toasts())).not.toMatch(/has been refreshed/);
+    // Nothing is known, so the last state the server confirmed is shown — with
+    // counts it really reported, never a lowered or invented one — and every
+    // library query is left marked stale for the next read.
+    expect(listedIds()).toEqual([P4, P1, P2]);
+    expect(counts()).toEqual({ total: 4, filtered: 3 });
+    expect(client.getQueryState(LIST_KEY)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(COUNT_KEY)?.isInvalidated).toBe(true);
+    expectNoSecondDeletion();
+  });
+
+  /** Negative control 1 targets this: a paper the read saw deleted must not be restored from the snapshot. */
+  it("read succeeds, library re-read fails: keeps a deleted paper out and claims no refresh", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderLoadedLibrary();
+    db.beforeRpcAnswer = () => {
+      db.listReadFails = true;
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library could not be refreshed. Reload the page before you try again.",
+        variant: "destructive",
+      },
+    ]);
+    // Counts stay the last ones the server reported; the failed re-read left
+    // them marked stale rather than lowered on a guess.
+    expect(counts()).toEqual({ total: 4, filtered: 3 });
+    expect(client.getQueryState(COUNT_KEY)?.isInvalidated).toBe(true);
+    expectNoSecondDeletion();
+  });
+
+  it("read succeeds, library re-read fails, nothing committed: the paper comes back", async () => {
+    db.rpcMode = "lost";
+    const { result } = await renderLoadedLibrary();
+    db.beforeRpcAnswer = () => {
+      db.listReadFails = true;
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(listedIds()).toEqual([P4, P1, P2]);
+    expect(toasts()[0]).toEqual(expect.objectContaining({ description: "Your library could not be refreshed. Reload the page before you try again." }));
+  });
+
+  it("offline: the re-read pauses, so the outcome is reported as not refreshed", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderLoadedLibrary();
+    db.beforeRpcAnswer = () => {
+      onlineManager.setOnline(false);
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library could not be refreshed. Reload the page before you try again.",
+        variant: "destructive",
+      },
+    ]);
+    expectNoSecondDeletion();
+  });
+});
+
+// ── D. Counts and membership ──────────────────────────────────────────────
+
+describe("D. counts and membership", () => {
+  it("bulk with selected papers outside the loaded page: the filtered count uses the select-all set", async () => {
+    pageSize = 1; // only P4 is loaded; P1 and P2 are reachable only through select-all
+    const { result } = await renderLoadedLibrary();
+    expect(listedIds()).toEqual([P4]);
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P2]);
+    });
+
+    expect(counts()).toEqual({ total: 2, filtered: 1 });
+    expect(client.getQueryData(FILTERED_IDS_KEY)).toEqual([P4]);
+  });
+
+  it("bulk including a paper outside the active filter lowers the filtered count only by those inside it", async () => {
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P3]);
+    });
+
+    expect(counts()).toEqual({ total: 2, filtered: 2 });
+  });
+
+  it("removes deleted ids from every cached select-all set, and marks other filters' counts stale", async () => {
+    const otherFilter: ServerFilterParams = { ...FILTER, studyTypes: null };
+    client.setQueryData(queryKeys.papers.filteredIds(USER, otherFilter), [P1, P2, P3, P4]);
+    client.setQueryData(queryKeys.papers.filteredCount(USER, otherFilter), 4);
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(client.getQueryData(queryKeys.papers.filteredIds(USER, otherFilter))).toEqual([P2, P3, P4]);
+    expect(client.getQueryState(queryKeys.papers.filteredCount(USER, otherFilter))?.isInvalidated).toBe(true);
+  });
+
+  it("an unknown total count stays unknown after a confirmed deletion", async () => {
+    db.countReadFails = true;
+    const { result } = renderLibrary();
+    await waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("error"));
+    await waitFor(() => expect(client.getQueryState(LIST_KEY)?.status).toBe("success"));
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    // The library size was never observed, so a delta has nothing to apply to:
+    // no number is written, and no zero can be mistaken for an empty library.
+    expect(client.getQueryData(COUNT_KEY)).toBeUndefined();
+    expect(client.getQueryState(COUNT_KEY)?.dataUpdateCount).toBe(0);
+    expect(toasts()).toEqual([{ title: "Paper deleted" }]);
+  });
+
+  it("a count that changed while the request ran is re-read, not lowered twice", async () => {
+    const { result } = await renderLoadedLibrary();
+    db.beforeRpcAnswer = async () => {
+      // A refetch lands mid-request, already showing the deletion.
+      db.rows.delete(P1);
+      await client.refetchQueries({ queryKey: COUNT_KEY, exact: true });
+      db.rows.set(P1, { id: P1, user_id: USER, title: "One", study_type: "RCT" });
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    await waitFor(() => expect(counts().total).toBe(3));
+  });
+
+  it("aims at the list on screen while a filter change is still resolving", async () => {
+    const view = await renderLoadedLibrary();
+    // The new filter's ids are still loading: usePapers keeps the previous key.
+    const resolving: ServerFilterParams = { ...FILTER, filterPaperIds: undefined, yearFrom: 2020 };
+    view.rerender({ filter: resolving, userId: USER });
+
+    await act(async () => {
+      await view.result.current.single.deletePaper(P1);
+    });
+
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(counts()).toEqual({ total: 3, filtered: 2 });
+    expect(client.getQueryData(FILTERED_IDS_KEY)).toEqual([P4, P2]);
+  });
+});
+
+// ── E. Legacy compatibility ───────────────────────────────────────────────
+
+describe("E. the pre-migration path", () => {
+  beforeEach(() => {
+    db.rpcMode = "reject";
+    db.rpcError = missingRpcError;
+  });
+
+  it("still deletes on a genuinely missing schema, and re-reads the counts it cannot confirm", async () => {
+    db.attachments = [{ paper_id: P1, file_path: `${USER}/${P1}/a.pdf` }];
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P2, P3, P4]);
+    expect(mockStorageRemove).toHaveBeenCalledWith([`${USER}/${P1}/a.pdf`]);
+    expect(toasts()).toEqual([{ title: "Paper deleted" }]);
+    await waitFor(() => expect(counts()).toEqual({ total: 3, filtered: 2 }));
+  });
+
+  it("an attachment read that fails sends no DELETE and restores the row", async () => {
+    db.attachmentsReadFails = true;
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(db.legacyDeletes).toBe(0);
+    expect(stored()).toEqual([P1, P2, P3, P4]);
+    await waitFor(() => expect(listedIds()).toEqual([P4, P1, P2]));
+    expect(toasts()).toEqual([{ title: "Error deleting paper", description: "permission denied", variant: "destructive" }]);
+  });
+
+  it("a refused DELETE restores the row and touches no file", async () => {
+    db.attachments = [{ paper_id: P1, file_path: `${USER}/${P1}/a.pdf` }];
+    db.legacyDeleteCommits = false;
+    db.legacyDeleteResult = { error: { code: "42501", message: "permission denied for table papers" } };
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(db.legacyDeletes).toBe(1);
+    expect(mockStorageRemove).not.toHaveBeenCalled();
+    await waitFor(() => expect(listedIds()).toEqual([P4, P1, P2]));
+    expect(toasts()[0]).toEqual(expect.objectContaining({ title: "Error deleting paper", variant: "destructive" }));
+  });
+
+  it("an unconfirmed DELETE is reconciled, sends nothing again, and never removes files", async () => {
+    db.attachments = [{ paper_id: P1, file_path: `${USER}/${P1}/a.pdf` }];
+    db.legacyDeleteResult = { error: { code: "", message: "TypeError: Failed to fetch" } };
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P2, P3, P4]);
+    expect(db.legacyDeletes).toBe(1);
+    expect(deleteRequests()).toHaveLength(1);
+    expect(mockStorageRemove).not.toHaveBeenCalled();
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description:
+          "Your library has been refreshed, and this paper is no longer in it. Its attachment files may not have been removed.",
+      },
+    ]);
+  });
+
+  it("a modern unconfirmed answer never falls back, whatever its message says", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderLoadedLibrary();
+
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P1, P2]);
+    });
+
+    expect(db.legacyDeletes).toBe(0);
+    expect(mockFrom).not.toHaveBeenCalledWith("paper_attachments");
+  });
+});
+
+// ── F. The session guard ──────────────────────────────────────────────────
+
+describe("F. after sign-out or a change of user", () => {
+  it("an answer arriving after the Dashboard unmounted shows nothing and writes nothing", async () => {
+    db.rpcMode = "commit-lost";
+    const view = await renderLoadedLibrary();
+    db.beforeRpcAnswer = () => {
+      db.sessionUser = null;
+      view.unmount();
+    };
+
+    await act(async () => {
+      await view.result.current.single.deletePaper(P1);
+    });
+
+    expect(toasts()).toEqual([]);
+    // No reconciliation reads under the signed-out session.
+    expect(mockGetSession).not.toHaveBeenCalled();
+    // The old user's caches are only marked stale.
+    expect(client.getQueryState(LIST_KEY)?.isInvalidated).toBe(true);
+    expectNoSecondDeletion();
+  });
+
+  it("a change of user mid-request abandons the operation", async () => {
+    db.rpcMode = "commit-lost";
+    const view = await renderLoadedLibrary();
+    let answer!: () => void;
+    db.beforeRpcAnswer = () => new Promise<void>((resolve) => (answer = resolve));
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = view.result.current.single.deletePaper(P1);
+    });
+    await waitFor(() => expect(deleteRequests()).toHaveLength(1));
+    // Another account takes over the hook while the request is in flight.
+    act(() => {
+      view.rerender({ filter: FILTER, userId: "user-2" });
+    });
+    await act(async () => {
+      answer();
+      await pending;
+    });
+
+    expect(toasts()).toEqual([]);
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expectNoSecondDeletion();
+  });
+});

@@ -1,19 +1,29 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getErrorMessage } from "@/lib/errorUtils";
+import { classifyWriteFailure } from "./writeOutcome";
 
-/** What the pre-migration deletion path managed to do. */
-export interface LegacyPaperDeletionResult {
-  /** Whether the papers were actually deleted from Postgres. */
-  ok: boolean;
-  /** Human-readable reason when `ok` is false. Empty otherwise. */
-  message: string;
-  /**
-   * Whether Storage cleanup failed after a successful database deletion. On this
-   * path a failure is genuinely unrecoverable — nothing records the paths — so
-   * the caller must say so rather than reporting an unqualified success.
-   */
-  cleanupFailed: boolean;
-}
+/**
+ * What the pre-migration deletion path managed to do
+ * (PAPERLUME-PAPER-DELETION-RELIABILITY-001C).
+ *
+ *  - `deleted`: the DELETE answered without an error. `cleanupFailed` says
+ *    whether Storage then failed to remove an attachment. On this path that
+ *    failure is unrecoverable (nothing records the paths), so the caller must
+ *    say so rather than report an unqualified success.
+ *  - `not-sent`: the attachment paths could not be read, so the DELETE was
+ *    never sent. Nothing changed.
+ *  - `rejected`: the database refused the DELETE (`classifyWriteFailure`).
+ *    Nothing was deleted.
+ *  - `uncertain`: the DELETE got no usable answer, so it may have committed.
+ *    Storage was not touched: removing files for papers that may still exist
+ *    would destroy their attachments. `hadAttachments` says whether any files
+ *    were waiting for that cleanup.
+ */
+export type LegacyPaperDeletionResult =
+  | { outcome: "deleted"; cleanupFailed: boolean }
+  | { outcome: "not-sent"; message: string }
+  | { outcome: "rejected"; message: string }
+  | { outcome: "uncertain"; hadAttachments: boolean };
 
 /**
  * Delete papers the way PaperLume did before the durable cleanup queue existed.
@@ -41,31 +51,41 @@ export async function legacyDeletePapersWithBestEffortCleanup(
 ): Promise<LegacyPaperDeletionResult> {
   // Attachment paths must be read BEFORE the delete — the cascade takes the
   // metadata rows with the papers.
-  const { data: attachments, error: readError } = await supabase
-    .from("paper_attachments")
-    .select("file_path")
-    .in("paper_id", [...paperIds]);
-
-  if (readError) {
-    return { ok: false, message: getErrorMessage(readError), cleanupFailed: false };
+  let storagePaths: string[];
+  try {
+    const { data: attachments, error: readError } = await supabase
+      .from("paper_attachments")
+      .select("file_path")
+      .in("paper_id", [...paperIds]);
+    if (readError) {
+      return { outcome: "not-sent", message: getErrorMessage(readError) };
+    }
+    storagePaths = (attachments ?? []).map((row) => row.file_path);
+  } catch (error) {
+    return { outcome: "not-sent", message: getErrorMessage(error) };
   }
-
-  const storagePaths = (attachments ?? []).map((row) => row.file_path);
 
   // The explicit `.eq("user_id", userId)` is defense-in-depth on top of the
   // `papers` table's RLS, matching every other mutation in this hook family.
-  const { error: deleteError } = await supabase
-    .from("papers")
-    .delete()
-    .in("id", [...paperIds])
-    .eq("user_id", userId);
+  let deleteError: unknown;
+  try {
+    ({ error: deleteError } = await supabase
+      .from("papers")
+      .delete()
+      .in("id", [...paperIds])
+      .eq("user_id", userId));
+  } catch {
+    return { outcome: "uncertain", hadAttachments: storagePaths.length > 0 };
+  }
 
   if (deleteError) {
-    return { ok: false, message: getErrorMessage(deleteError), cleanupFailed: false };
+    return classifyWriteFailure(deleteError as { code?: unknown }) === "rejected"
+      ? { outcome: "rejected", message: getErrorMessage(deleteError) }
+      : { outcome: "uncertain", hadAttachments: storagePaths.length > 0 };
   }
 
   if (storagePaths.length === 0) {
-    return { ok: true, message: "", cleanupFailed: false };
+    return { outcome: "deleted", cleanupFailed: false };
   }
 
   let cleanupFailed = false;
@@ -76,5 +96,5 @@ export async function legacyDeletePapersWithBestEffortCleanup(
     cleanupFailed = true;
   }
 
-  return { ok: true, message: "", cleanupFailed };
+  return { outcome: "deleted", cleanupFailed };
 }

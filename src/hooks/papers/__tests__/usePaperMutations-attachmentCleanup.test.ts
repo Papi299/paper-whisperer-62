@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createElement, type ReactNode } from "react";
 import { renderHook, act } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
 
 /**
  * ATTACHMENT-ORPHAN-CLEANUP-HARDENING-001 — single-paper deletion.
@@ -16,6 +18,12 @@ import { renderHook, act } from "@testing-library/react";
  *  * once that RPC commits, the paper stays deleted. A Storage failure afterwards
  *    is a warning, never a rollback — restoring the row would show the user a
  *    paper their database no longer holds.
+ *
+ * PAPERLUME-PAPER-DELETION-RELIABILITY-001C moved these assertions from spies on
+ * the cache helpers to the cache itself (a real QueryClient): the deletion now
+ * lowers counts only once the database confirms it, so "was `adjustCount(-1)`
+ * called" no longer describes what the user sees, and the cached rows and counts
+ * do.
  */
 
 const { mockFrom, mockRpc, mockStorageRemove, state, resetSupabase } = vi.hoisted(() => {
@@ -95,31 +103,14 @@ vi.mock("@/integrations/supabase/client", () => ({
 const mockToast = vi.fn();
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mockToast }) }));
 
-const mockInvalidateQueries = vi.fn();
-vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
-}));
-
-const cache = {
-  snapshotCache: vi.fn(() => ({ marker: "snapshot" })),
-  rollbackCache: vi.fn(),
-  cancelQueries: vi.fn(),
-  updatePapersCache: vi.fn(),
-  adjustCount: vi.fn(),
-  adjustFilteredCount: vi.fn(),
-  removeStaleListCaches: vi.fn(),
-  invalidateAndRefetch: vi.fn(),
-  invalidateJunctionCaches: vi.fn(),
-};
-vi.mock("../usePaperCacheHelpers", () => ({ usePaperCacheHelpers: () => cache }));
-
 vi.mock("@/hooks/useNormalizationWorker", () => ({
   useNormalizationWorker: () => ({ normalize: vi.fn(async (p: unknown[]) => p) }),
 }));
 
 import { usePaperMutations } from "../usePaperMutations";
 import { resetAttachmentCleanupAvailabilityForTests } from "@/lib/attachmentCleanupAvailability";
-import type { ServerFilterParams, ServerSortParams } from "../types";
+import { queryKeys } from "@/lib/queryKeys";
+import type { PapersPage, RawPaperWithJunctions, ServerFilterParams, ServerSortParams } from "../types";
 
 const USER = "11111111-1111-1111-1111-111111111111";
 const PAPER = "33333333-3333-3333-3333-333333333333";
@@ -140,8 +131,40 @@ const missingRpcError = {
     "Could not find the function public.delete_papers_with_attachment_cleanup(p_paper_ids) in the schema cache",
 };
 
+const OTHER = "44444444-4444-4444-4444-444444444444";
+const LIST_KEY = queryKeys.papers.list(USER, filters, sort);
+const COUNT_KEY = queryKeys.papers.count(USER);
+const FILTERED_COUNT_KEY = queryKeys.papers.filteredCount(USER, filters);
+
+function row(id: string): RawPaperWithJunctions {
+  return { id, user_id: USER, title: `Paper ${id.slice(0, 4)}`, tagIds: [], projectIds: [] } as unknown as RawPaperWithJunctions;
+}
+
+let queryClient: QueryClient;
+
+/** The library on screen: two papers, a total of 5 and 2 matching the filter. */
+function seedCache() {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData<InfiniteData<PapersPage>>(LIST_KEY, {
+    pages: [{ papers: [row(PAPER), row(OTHER)], hasMore: false }],
+    pageParams: [0],
+  });
+  queryClient.setQueryData(COUNT_KEY, 5);
+  queryClient.setQueryData(FILTERED_COUNT_KEY, 2);
+}
+
+function listedIds(): string[] {
+  return (queryClient.getQueryData<InfiniteData<PapersPage>>(LIST_KEY)?.pages ?? []).flatMap((p) => p.papers.map((r) => r.id));
+}
+
+function counts() {
+  return { total: queryClient.getQueryData<number>(COUNT_KEY), filtered: queryClient.getQueryData<number>(FILTERED_COUNT_KEY) };
+}
+
 function renderMutations() {
-  return renderHook(() => usePaperMutations(USER, [], [], [], undefined, filters, sort));
+  return renderHook(() => usePaperMutations(USER, [], [], [], undefined, filters, sort), {
+    wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children),
+  });
 }
 
 function deleteToast() {
@@ -157,6 +180,7 @@ beforeEach(() => {
   resetSupabase();
   resetAttachmentCleanupAvailabilityForTests();
   mockStorageRemove.mockResolvedValue({ data: null, error: null });
+  seedCache();
 });
 
 describe("deletePaper — the durable path", () => {
@@ -184,10 +208,8 @@ describe("deletePaper — the durable path", () => {
       await result.current.deletePaper(PAPER);
     });
 
-    expect(cache.updatePapersCache).toHaveBeenCalled();
-    expect(cache.adjustCount).toHaveBeenCalledWith(-1);
-    expect(cache.adjustFilteredCount).toHaveBeenCalledWith(-1);
-    expect(cache.rollbackCache).not.toHaveBeenCalled();
+    expect(listedIds()).toEqual([OTHER]);
+    expect(counts()).toEqual({ total: 4, filtered: 1 });
     expect(deleteToast()).toEqual({ title: "Paper deleted" });
   });
 
@@ -200,7 +222,8 @@ describe("deletePaper — the durable path", () => {
       await result.current.deletePaper(PAPER);
     });
 
-    expect(cache.rollbackCache).not.toHaveBeenCalled();
+    expect(listedIds()).toEqual([OTHER]);
+    expect(counts()).toEqual({ total: 4, filtered: 1 });
     const toast = deleteToast();
     expect(toast?.title).toBe("Paper deleted");
     expect(toast?.description).toMatch(/cleanup is pending and will retry automatically/i);
@@ -217,7 +240,8 @@ describe("deletePaper — the durable path", () => {
       await result.current.deletePaper(PAPER);
     });
 
-    expect(cache.rollbackCache).toHaveBeenCalledWith({ marker: "snapshot" });
+    expect(listedIds()).toEqual([PAPER, OTHER]);
+    expect(counts()).toEqual({ total: 5, filtered: 2 });
     expect(deleteToast()).toEqual(
       expect.objectContaining({ title: "Error deleting paper", variant: "destructive" }),
     );
@@ -234,7 +258,7 @@ describe("deletePaper — the durable path", () => {
     });
 
     expect(state.legacyDeleteIn).toEqual([]);
-    expect(cache.rollbackCache).toHaveBeenCalled();
+    expect(listedIds()).toEqual([PAPER, OTHER]);
   });
 });
 
@@ -254,7 +278,7 @@ describe("deletePaper — the pre-migration path", () => {
     expect(state.legacyDeleteIn).toEqual([["id", [PAPER]]]);
     expect(state.legacyDeleteEq).toEqual([["user_id", USER]]);
     expect(mockStorageRemove).toHaveBeenCalledWith([PATH]);
-    expect(cache.rollbackCache).not.toHaveBeenCalled();
+    expect(listedIds()).toEqual([OTHER]);
     expect(deleteToast()).toEqual({ title: "Paper deleted" });
   });
 
@@ -269,21 +293,22 @@ describe("deletePaper — the pre-migration path", () => {
 
     // The paper is still deleted — no rollback — but the user is told the truth
     // instead of the old silent `console.warn`.
-    expect(cache.rollbackCache).not.toHaveBeenCalled();
+    expect(listedIds()).toEqual([OTHER]);
     const toast = deleteToast();
     expect(toast?.title).toBe("Paper deleted");
     expect(toast?.description).toMatch(/could not be removed/i);
   });
 
-  it("rolls back when the fallback delete itself fails", async () => {
-    state.legacyDeleteResult = { error: { message: "permission denied" } };
+  it("rolls back when the database refuses the fallback delete", async () => {
+    state.legacyDeleteResult = { error: { code: "42501", message: "permission denied" } };
     const { result } = renderMutations();
 
     await act(async () => {
       await result.current.deletePaper(PAPER);
     });
 
-    expect(cache.rollbackCache).toHaveBeenCalledWith({ marker: "snapshot" });
+    expect(listedIds()).toEqual([PAPER, OTHER]);
+    expect(counts()).toEqual({ total: 5, filtered: 2 });
     expect(deleteToast()).toEqual(
       expect.objectContaining({ title: "Error deleting paper", variant: "destructive" }),
     );
@@ -316,7 +341,8 @@ describe("deletePaper — a study record holds the paper", () => {
       await result.current.deletePaper(PAPER);
     });
 
-    expect(cache.rollbackCache).toHaveBeenCalledWith({ marker: "snapshot" });
+    expect(listedIds()).toEqual([PAPER, OTHER]);
+    expect(counts()).toEqual({ total: 5, filtered: 2 });
     expect(studyToast()).toEqual({
       title: "Paper not deleted",
       description: expect.stringMatching(/study record/i),
@@ -347,7 +373,7 @@ describe("deletePaper — a study record holds the paper", () => {
 
     expect(studyToast()).toBeUndefined();
     expect(deleteToast()).toEqual(expect.objectContaining({ title: "Error deleting paper", variant: "destructive" }));
-    expect(cache.rollbackCache).toHaveBeenCalled();
+    expect(listedIds()).toEqual([PAPER, OTHER]);
   });
 
   it("does not take the anchor-link key for a paper refusal", async () => {

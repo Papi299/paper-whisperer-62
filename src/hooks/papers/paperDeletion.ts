@@ -1,0 +1,199 @@
+import type { QueryClient } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { queryKeys } from "@/lib/queryKeys";
+import { isAttachmentCleanupSchemaMissing } from "@/lib/attachmentCleanupAvailability";
+import { classifyWriteFailure } from "./writeOutcome";
+
+/**
+ * How a paper deletion request ended (PAPERLUME-PAPER-DELETION-RELIABILITY-001C).
+ *
+ * `delete_papers_with_attachment_cleanup` is all or nothing, and its answer is
+ * one row, `(deleted_count, queued_count)`. Only that row, naming exactly the
+ * papers asked for, proves the deletion committed:
+ *
+ *  - `committed`: the row came back and `deleted_count` equals the number of
+ *    distinct ids sent.
+ *  - `rejected`: the database or PostgREST refused the request
+ *    (`classifyWriteFailure`), so this request deleted nothing. It does NOT
+ *    prove the papers still exist: a paper another tab already deleted is
+ *    refused with the same "do not exist" error.
+ *  - `schema-missing`: a rejection that means the RPC predates this database,
+ *    under the unchanged `isAttachmentCleanupSchemaMissing` gate.
+ *  - `uncertain`: no answer (a dropped connection, an abort, a thrown error, a
+ *    gateway error), or an answer that does not confirm the request. The
+ *    deletion may or may not have committed; only a read can tell.
+ */
+export type DeletionRequestOutcome =
+  | { kind: "committed"; deletedCount: number }
+  | { kind: "rejected"; error: unknown }
+  | { kind: "schema-missing"; error: unknown }
+  | { kind: "uncertain"; reason: "no-answer" | "unconfirmed-answer" };
+
+/** The distinct, lower-cased ids in a request, as the database counts them. */
+export function distinctPaperIds(paperIds: readonly string[]): string[] {
+  return [...new Set(paperIds.map((id) => id.toLowerCase()))];
+}
+
+/**
+ * Send one deletion request and classify its answer. Never throws, and never
+ * sends a second request: a retry after a lost answer would be refused as
+ * "do not exist" if the first one committed, and that refusal reads as a
+ * rejection.
+ */
+export async function requestPaperDeletion(paperIds: readonly string[]): Promise<DeletionRequestOutcome> {
+  const expected = distinctPaperIds(paperIds).length;
+  let response: { data: unknown; error: unknown };
+  try {
+    response = await supabase.rpc("delete_papers_with_attachment_cleanup", { p_paper_ids: [...paperIds] });
+  } catch {
+    return { kind: "uncertain", reason: "no-answer" };
+  }
+
+  const { data, error } = response;
+  if (error) {
+    if (classifyWriteFailure(error as { code?: unknown }) === "uncertain") {
+      return { kind: "uncertain", reason: "no-answer" };
+    }
+    if (isAttachmentCleanupSchemaMissing(error)) return { kind: "schema-missing", error };
+    return { kind: "rejected", error };
+  }
+
+  const row = Array.isArray(data) && data.length === 1 ? (data[0] as { deleted_count?: unknown } | null) : null;
+  const deleted = row?.deleted_count;
+  if (typeof deleted !== "number" || !Number.isInteger(deleted) || deleted !== expected) {
+    // A malformed answer, or one that disagrees with the request (a concurrent
+    // deletion of some of the same papers lowers `deleted_count`).
+    return { kind: "uncertain", reason: "unconfirmed-answer" };
+  }
+  return { kind: "committed", deletedCount: deleted };
+}
+
+/** Ids per exact-ID read. Keeps the `in.(…)` filter well inside URL limits. */
+export const STORED_ID_READ_BATCH = 100;
+
+/** Which of the requested papers the database still holds, or `{ ok: false }` when that is unknown. */
+export type StoredPaperIdsRead = { ok: true; present: ReadonlySet<string> } | { ok: false };
+
+/**
+ * Read which of `paperIds` the signed-in user still owns, directly from the
+ * database and outside the query cache. Never throws.
+ *
+ * The session must still belong to `userId`: a read made after sign-out
+ * returns no rows without an error, and "no rows" must never be read as
+ * "deleted".
+ */
+export async function readStoredPaperIds(userId: string, paperIds: readonly string[]): Promise<StoredPaperIdsRead> {
+  const ids = distinctPaperIds(paperIds);
+  const present = new Set<string>();
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData?.session?.user?.id !== userId) return { ok: false };
+
+    for (let start = 0; start < ids.length; start += STORED_ID_READ_BATCH) {
+      const batch = ids.slice(start, start + STORED_ID_READ_BATCH);
+      const { data, error } = await supabase.from("papers").select("id").eq("user_id", userId).in("id", batch);
+      if (error || !Array.isArray(data)) return { ok: false };
+      for (const row of data as { id?: unknown }[]) {
+        if (typeof row?.id === "string") present.add(row.id.toLowerCase());
+      }
+    }
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true, present };
+}
+
+/**
+ * Whether every library query on screen was re-read from the server.
+ *
+ *  - `refreshed`: each query that was active when the refresh started has new
+ *    data, is idle, and is no longer invalidated.
+ *  - `failed`: at least one of them failed.
+ *  - `incomplete`: none failed, but at least one did not finish (it is paused
+ *    offline, still running, or was cancelled), or nothing was on screen.
+ *
+ * `invalidateQueries` alone proves none of this: it resolves even when every
+ * refetch fails, and at once for a paused one.
+ */
+export type LibraryRefresh = "refreshed" | "failed" | "incomplete";
+
+export async function refreshLibraryQueries(queryClient: QueryClient, userId: string): Promise<LibraryRefresh> {
+  const prefix = queryKeys.papers.all(userId);
+  const active = queryClient.getQueryCache().findAll({ queryKey: prefix, type: "active" });
+  const before = new Map(active.map((query) => [query, { data: query.state.dataUpdateCount, error: query.state.errorUpdateCount }]));
+
+  try {
+    await queryClient.invalidateQueries({ queryKey: prefix });
+  } catch {
+    return "failed";
+  }
+  if (before.size === 0) return "incomplete";
+
+  let failed = false;
+  let incomplete = false;
+  for (const [query, counts] of before) {
+    const state = query.state;
+    if (state.errorUpdateCount > counts.error) {
+      failed = true;
+    } else if (
+      state.status !== "success" ||
+      state.fetchStatus !== "idle" ||
+      state.isInvalidated ||
+      state.dataUpdateCount <= counts.data
+    ) {
+      incomplete = true;
+    }
+  }
+  if (failed) return "failed";
+  return incomplete ? "incomplete" : "refreshed";
+}
+
+/** How long reconciliation may take before it is reported as incomplete. */
+export const DELETION_RECONCILIATION_TIMEOUT_MS = 15_000;
+
+/**
+ * What the database was observed to hold after an uncertain deletion.
+ *
+ *  - `refreshed`: both the exact-ID read and the library refresh succeeded.
+ *    `present` lists the requested papers that still exist.
+ *  - `unrefreshed`: the exact-ID read succeeded, but the library on screen was
+ *    not re-read.
+ *  - `unknown`: the exact-ID read failed or did not finish in time.
+ */
+export type DeletionReconciliation =
+  | { status: "refreshed"; present: ReadonlySet<string> }
+  | { status: "unrefreshed"; present: ReadonlySet<string> }
+  | { status: "unknown" };
+
+const TIMED_OUT = Symbol("timed out");
+
+/**
+ * Reconcile an uncertain deletion through reads only, in bounded time. Never
+ * throws and never writes.
+ */
+export async function reconcilePaperDeletion(
+  queryClient: QueryClient,
+  userId: string,
+  paperIds: readonly string[],
+  timeoutMs: number = DELETION_RECONCILIATION_TIMEOUT_MS,
+): Promise<DeletionReconciliation> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
+  });
+  try {
+    // Both reads start now and share one deadline.
+    const reading = readStoredPaperIds(userId, paperIds);
+    const refreshing = refreshLibraryQueries(queryClient, userId);
+    const read = await Promise.race([reading, deadline]);
+    if (read === TIMED_OUT || !read.ok) return { status: "unknown" };
+    const refresh = await Promise.race([refreshing, deadline]);
+    return refresh === "refreshed"
+      ? { status: "refreshed", present: read.present }
+      : { status: "unrefreshed", present: read.present };
+  } catch {
+    return { status: "unknown" };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}

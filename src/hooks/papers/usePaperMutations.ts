@@ -14,13 +14,8 @@ import {
 import { CacheSnapshot, ServerFilterParams, ServerSortParams } from "./types";
 import { useNormalizationWorker } from "@/hooks/useNormalizationWorker";
 import { usePaperCacheHelpers } from "./usePaperCacheHelpers";
-import { drainAttachmentCleanupQueue } from "@/lib/attachmentCleanup";
-import {
-  isAttachmentCleanupSchemaMissing,
-  noteAttachmentCleanupObjectPresent,
-} from "@/lib/attachmentCleanupAvailability";
-import { legacyDeletePapersWithBestEffortCleanup } from "./deletePapersCompat";
-import { isPaperHeldByStudyError, STUDY_RECORD_DELETE_COPY } from "@/lib/studyRecord/paperGuards";
+import { STUDY_RECORD_DELETE_COPY } from "@/lib/studyRecord/paperGuards";
+import { usePaperDeletion } from "./usePaperDeletion";
 import { classifyWriteFailure } from "./writeOutcome";
 
 /** How one of `updatePaper`'s writes ended. `"skipped"`: not needed, or not reached. */
@@ -50,7 +45,8 @@ export function usePaperMutations(
   serverFilterParams: ServerFilterParams,
   serverSortParams: ServerSortParams,
 ) {
-  const { snapshotCache, rollbackCache, cancelQueries, updatePapersCache, adjustCount, adjustFilteredCount, removeStaleListCaches, invalidateAndRefetch } = usePaperCacheHelpers(userId, serverFilterParams, serverSortParams);
+  const { snapshotCache, rollbackCache, cancelQueries, updatePapersCache, removeStaleListCaches, invalidateAndRefetch } = usePaperCacheHelpers(userId, serverFilterParams, serverSortParams);
+  const { deletePapers } = usePaperDeletion(userId, serverFilterParams, serverSortParams);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { normalize } = useNormalizationWorker();
@@ -601,105 +597,28 @@ export function usePaperMutations(
   );
 
   /**
-   * The cache/notification tail shared by every successful single-paper delete,
-   * whichever path performed it. Split out so the durable path and the
-   * pre-migration fallback cannot drift in what they invalidate.
+   * PAPERLUME-PAPER-DELETION-RELIABILITY-001C. Single delete goes through the
+   * same bulk-capable RPC and the same outcome handling as bulk delete, with a
+   * one-element array: two implementations of "enqueue before delete" would be
+   * two places for the ordering to drift, and two of "what an unconfirmed
+   * answer means" would be two places for the truth to.
    */
-  const finishPaperDeletion = useCallback(
-    (message: { title: string; description?: string }) => {
-      removeStaleListCaches();
-      // AUTHOR-IDENTITY-RESOLUTION-001C: the paper's identity links cascade away
-      // with it. The identities themselves survive — a person is not deleted
-      // because a paper was — but the cached links now name a paper that is gone.
-      if (userId) {
-        queryClient.invalidateQueries({ queryKey: queryKeys.authorIdentities.all(userId) });
-      }
-      toast(message);
-    },
-    [userId, removeStaleListCaches, queryClient, toast],
-  );
-
-  const legacyDeletePapers = useCallback(
-    (paperIds: string[]) => legacyDeletePapersWithBestEffortCleanup(userId ?? "", paperIds),
-    [userId],
-  );
-
   const deletePaper = useCallback(
     async (paperId: string) => {
-      if (!userId) return;
-
-      await cancelQueries();
-      const snapshot = snapshotCache();
-
-      // Optimistic: remove paper and decrement counts immediately (always safe)
-      updatePapersCache((old) => old.filter((p) => p.id !== paperId));
-      adjustCount(-1);
-      adjustFilteredCount(-1);
-
-      // ATTACHMENT-ORPHAN-CLEANUP-HARDENING-001. One transaction queues every
-      // attachment path this deletion makes unreachable and then deletes the
-      // paper, so the Storage keys can never be lost by the same statement that
-      // orphans their binaries. Attachment metadata still cascades, and its
-      // AFTER DELETE trigger still refunds storage quota, exactly as before.
-      //
-      // Single delete goes through the same bulk-capable RPC with a one-element
-      // array rather than a second function: two implementations of
-      // "enqueue before delete" would be two places for the ordering to drift.
-      const { error: rpcError } = await supabase.rpc("delete_papers_with_attachment_cleanup", {
-        p_paper_ids: [paperId],
+      await deletePapers([paperId], {
+        deletedTitle: "Paper deleted",
+        failedTitle: "Error deleting paper",
+        failedDescription: "The paper could not be deleted. Please try again.",
+        heldTitle: "Paper not deleted",
+        heldDescription: STUDY_RECORD_DELETE_COPY.refusedSingle,
+        reconciledAbsent: "Your library has been refreshed, and this paper is no longer in it.",
+        reconciledPresent: "Your library has been refreshed and still contains this paper.",
+        // One id is deleted or not; a partial answer cannot happen here.
+        reconciledPartial: () => "Your library has been refreshed and still contains this paper.",
+        attachmentsMayRemain: "Its attachment files may not have been removed.",
       });
-
-      if (rpcError) {
-        if (!isAttachmentCleanupSchemaMissing(rpcError)) {
-          // Nothing committed. The paper is still there, so the optimistic
-          // removal must be undone.
-          rollbackCache(snapshot);
-          // EVIDENCE-RECORDS-001C1: a study record links to this paper, and the
-          // NO ACTION key refused the whole transaction (the check before the
-          // confirmation is advisory, so a link made since lands here). Only that
-          // key is explained this way.
-          if (isPaperHeldByStudyError(rpcError)) {
-            toast({ title: "Paper not deleted", description: STUDY_RECORD_DELETE_COPY.refusedSingle, variant: "destructive" });
-            return;
-          }
-          // Bounded copy: the RPC's guards describe paths, namespaces and
-          // ownership, none of which belongs in a toast.
-          toast({
-            title: "Error deleting paper",
-            description: "The paper could not be deleted. Please try again.",
-            variant: "destructive",
-          });
-          return;
-        }
-
-        // Pre-migration database: fall back to the deletion path that shipped
-        // before the queue existed. Its cleanup is best-effort and non-durable
-        // — that is the gap this feature closes once the migration is applied —
-        // but a returned `{ error }` is now recognised as a failure instead of
-        // being invisible, so the user is told the truth about it.
-        const legacy = await legacyDeletePapers([paperId]);
-        if (!legacy.ok) {
-          rollbackCache(snapshot);
-          toast({ title: "Error deleting paper", description: legacy.message, variant: "destructive" });
-          return;
-        }
-        finishPaperDeletion(legacy.cleanupFailed
-          ? { title: "Paper deleted", description: "One or more attachment files could not be removed." }
-          : { title: "Paper deleted" });
-        return;
-      }
-
-      noteAttachmentCleanupObjectPresent("delete_papers_with_attachment_cleanup");
-
-      // Committed. The paper is gone from the library whatever Storage does
-      // next, so a cleanup failure becomes a warning — never a rollback, which
-      // would show the user a paper the database no longer has.
-      const cleanup = await drainAttachmentCleanupQueue(userId);
-      finishPaperDeletion(cleanup.status === "pending"
-        ? { title: "Paper deleted", description: "Attachment file cleanup is pending and will retry automatically." }
-        : { title: "Paper deleted" });
     },
-    [userId, cancelQueries, snapshotCache, updatePapersCache, adjustCount, adjustFilteredCount, rollbackCache, legacyDeletePapers, finishPaperDeletion, toast],
+    [deletePapers],
   );
 
   return { addPaperManually, updatePaper, deletePaper };
