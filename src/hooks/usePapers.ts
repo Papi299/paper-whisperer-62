@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { useQuery, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Paper, PaperAttachment, PaperWithTags, Project, Tag } from "@/types/database";
@@ -10,6 +10,7 @@ import { fetchAllPages } from "@/lib/fetchAllPages";
 import { timedQueryFn } from "@/lib/queryTiming";
 import { PapersPage, ServerFilterParams, ServerSortParams, areServerFiltersReady } from "./papers/types";
 import { usePaperCacheHelpers } from "./papers/usePaperCacheHelpers";
+import { useResolvedFilterParams } from "./papers/useResolvedFilterParams";
 import { useProjectMutations } from "./papers/useProjectMutations";
 import { useTagMutations } from "./papers/useTagMutations";
 import { usePaperMutations } from "./papers/usePaperMutations";
@@ -33,18 +34,14 @@ export function usePapers(
   normalizationConfig?: NormalizationConfig,
 ) {
   const queryClient = useQueryClient();
-  const filtersReady = areServerFiltersReady(serverFilterParams);
 
   // Hold the last resolved filter params. The query key, queryFn, and enabled
-  // all use this ref so that during filter transitions (filterPaperIds=undefined)
+  // all use them so that during filter transitions (filterPaperIds=undefined)
   // the query stays on the old key with old data rather than disabling/resetting.
-  // When new filters resolve, the ref updates → key changes → placeholderData
-  // bridges the gap with old results while the new query fetches.
-  const resolvedFilterRef = useRef(serverFilterParams);
-  if (filtersReady) {
-    resolvedFilterRef.current = serverFilterParams;
-  }
-  const activeFilterParams = resolvedFilterRef.current;
+  // When new filters resolve, the params update → key changes → placeholderData
+  // bridges the gap with old results while the new query fetches. Paper deletion
+  // aims its cache writes with the same hook, so both name the same keys.
+  const activeFilterParams = useResolvedFilterParams(serverFilterParams);
 
   // Sort params are always defined — no ref-gating needed.
   const activeSortParams = serverSortParams;

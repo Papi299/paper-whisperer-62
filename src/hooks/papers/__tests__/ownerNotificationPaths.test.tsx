@@ -35,9 +35,13 @@ vi.mock("@/integrations/supabase/client", () => ({
   },
 }));
 
-vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
+// A real client: paper deletion reads and writes the cache
+// (PAPERLUME-PAPER-DELETION-RELIABILITY-001C). Nothing observes a query here.
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
+  const client = new actual.QueryClient();
+  return { ...actual, useQueryClient: () => client };
+});
 
 vi.mock("../usePaperCacheHelpers", () => ({
   usePaperCacheHelpers: () => ({
@@ -79,7 +83,7 @@ vi.mock("@/lib/attachmentCleanupAvailability", () => ({
 }));
 
 vi.mock("../deletePapersCompat", () => ({
-  legacyDeletePapersWithBestEffortCleanup: vi.fn(async () => ({ ok: true, message: "", cleanupFailed: true })),
+  legacyDeletePapersWithBestEffortCleanup: vi.fn(async () => ({ outcome: "deleted", cleanupFailed: true })),
 }));
 
 import { useBulkMutations } from "../useBulkMutations";

@@ -1,4 +1,4 @@
-import { useRef, useCallback, useState, useEffect, useMemo } from "react";
+import { useRef, useCallback, useState, useEffect, useLayoutEffect, useMemo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { PaperWithTags } from "@/types/database";
 import type { PoolStudyType } from "@/hooks/useStudyTypePool";
@@ -387,7 +387,9 @@ export function PaperList({
   /** The confirmation panel, so "focus is still inside it" is a ref test. */
   const confirmContentRef = useRef<HTMLDivElement>(null);
   /** The empty-state heading, focused only as a deliberate delete handoff. */
-  const emptyStateHeadingRef = useRef<HTMLHeadingElement>(null);
+  const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  /** Set while a focused empty-state heading is being replaced within one commit. */
+  const emptyStateFocusCarryRef = useRef(false);
 
   /**
    * Whether focus actually needs repairing right now.
@@ -411,6 +413,40 @@ export function PaperList({
     const confirmContent = confirmContentRef.current;
     return confirmContent !== null && confirmContent.contains(active);
   }, []);
+
+  /**
+   * The empty-state heading's ref. Which empty state renders depends on the
+   * total count, and deletion lowers that count only once the database confirms
+   * it (PAPERLUME-PAPER-DELETION-RELIABILITY-001C). So deleting the last paper
+   * first shows the "has papers" state, whose heading takes the handoff, and
+   * then, on confirmation, first-run onboarding: a different heading element.
+   * When a heading that holds focus is replaced in the same commit, focus moves
+   * to its replacement instead of falling to `<body>`. Nothing else moves it.
+   */
+  const registerEmptyStateHeading = useCallback(
+    (el: HTMLHeadingElement | null) => {
+      if (el === null) {
+        // React detaches the ref before it removes the element, so focus is still on it here.
+        const leaving = emptyStateHeadingRef.current;
+        if (leaving !== null && leaving.ownerDocument.activeElement === leaving) {
+          emptyStateFocusCarryRef.current = true;
+        }
+        emptyStateHeadingRef.current = null;
+        return;
+      }
+      emptyStateHeadingRef.current = el;
+      if (emptyStateFocusCarryRef.current) {
+        emptyStateFocusCarryRef.current = false;
+        if (focusNeedsRecovery()) el.focus();
+      }
+    },
+    [focusNeedsRecovery],
+  );
+  // Runs after every commit's ref attachments: a carry no new heading took up
+  // (the rows came back instead) is dropped, so it cannot fire later.
+  useLayoutEffect(() => {
+    emptyStateFocusCarryRef.current = false;
+  });
 
   const registerDeleteButton = useCallback(
     (paperId: string, el: HTMLButtonElement | null) => {
@@ -560,7 +596,7 @@ export function PaperList({
         hasActiveFilters={hasActiveFilters}
         onAddPapers={onAddPapers}
         onClearFilters={onClearFilters}
-        headingRef={emptyStateHeadingRef}
+        headingRef={registerEmptyStateHeading}
       />
     );
   }

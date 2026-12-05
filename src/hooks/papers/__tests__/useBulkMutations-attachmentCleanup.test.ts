@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createElement, type ReactNode } from "react";
 import { renderHook, act } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
 
 /**
  * ATTACHMENT-ORPHAN-CLEANUP-HARDENING-001 — bulk paper deletion.
@@ -9,6 +11,10 @@ import { renderHook, act } from "@testing-library/react";
  * this path is the count in the toast, which must stay truthful — the RPC
  * validates every id before mutating anything, so the operation is
  * all-or-nothing and `Deleted N paper(s)` is either right or never shown.
+ *
+ * PAPERLUME-PAPER-DELETION-RELIABILITY-001C: asserted on a real QueryClient's
+ * rows and counts rather than on spies of the cache helpers (see the single
+ * delete's suite for why).
  */
 
 const { mockFrom, mockRpc, mockStorageRemove, state, resetSupabase } = vi.hoisted(() => {
@@ -84,30 +90,14 @@ vi.mock("@/integrations/supabase/client", () => ({
 const mockToast = vi.fn();
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mockToast }) }));
 
-vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
-
-const cache = {
-  snapshotCache: vi.fn(() => ({ marker: "snapshot" })),
-  rollbackCache: vi.fn(),
-  cancelQueries: vi.fn(),
-  updatePapersCache: vi.fn(),
-  adjustCount: vi.fn(),
-  adjustFilteredCount: vi.fn(),
-  removeStaleListCaches: vi.fn(),
-  invalidateAndRefetch: vi.fn(),
-  invalidateJunctionCaches: vi.fn(),
-};
-vi.mock("../usePaperCacheHelpers", () => ({ usePaperCacheHelpers: () => cache }));
-
 vi.mock("@/hooks/useNormalizationWorker", () => ({
   useNormalizationWorker: () => ({ normalize: vi.fn(async (p: unknown[]) => p) }),
 }));
 
 import { useBulkMutations } from "../useBulkMutations";
 import { resetAttachmentCleanupAvailabilityForTests } from "@/lib/attachmentCleanupAvailability";
-import type { ServerFilterParams, ServerSortParams } from "../types";
+import { queryKeys } from "@/lib/queryKeys";
+import type { PapersPage, RawPaperWithJunctions, ServerFilterParams, ServerSortParams } from "../types";
 
 const USER = "11111111-1111-1111-1111-111111111111";
 const IDS = ["paper-1", "paper-2", "paper-3"];
@@ -128,8 +118,39 @@ const missingRpcError = {
     "Could not find the function public.delete_papers_with_attachment_cleanup(p_paper_ids) in the schema cache",
 };
 
+const LIST_KEY = queryKeys.papers.list(USER, filters, sort);
+const COUNT_KEY = queryKeys.papers.count(USER);
+const FILTERED_COUNT_KEY = queryKeys.papers.filteredCount(USER, filters);
+
+function row(id: string): RawPaperWithJunctions {
+  return { id, user_id: USER, title: id, tagIds: [], projectIds: [] } as unknown as RawPaperWithJunctions;
+}
+
+let queryClient: QueryClient;
+
+/** The library on screen: the three selected papers and one more; 10 in all, 4 matching the filter. */
+function seedCache() {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData<InfiniteData<PapersPage>>(LIST_KEY, {
+    pages: [{ papers: [...IDS, "paper-4"].map(row), hasMore: false }],
+    pageParams: [0],
+  });
+  queryClient.setQueryData(COUNT_KEY, 10);
+  queryClient.setQueryData(FILTERED_COUNT_KEY, 4);
+}
+
+function listedIds(): string[] {
+  return (queryClient.getQueryData<InfiniteData<PapersPage>>(LIST_KEY)?.pages ?? []).flatMap((p) => p.papers.map((r) => r.id));
+}
+
+function counts() {
+  return { total: queryClient.getQueryData<number>(COUNT_KEY), filtered: queryClient.getQueryData<number>(FILTERED_COUNT_KEY) };
+}
+
 function renderBulk() {
-  return renderHook(() => useBulkMutations(USER, [], [], [], undefined, filters, sort));
+  return renderHook(() => useBulkMutations(USER, [], [], [], undefined, filters, sort), {
+    wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children),
+  });
 }
 
 function deleteToast() {
@@ -145,6 +166,7 @@ beforeEach(() => {
   resetSupabase();
   resetAttachmentCleanupAvailabilityForTests();
   mockStorageRemove.mockResolvedValue({ data: null, error: null });
+  seedCache();
 });
 
 describe("bulkDeletePapers — the durable path", () => {
@@ -160,6 +182,8 @@ describe("bulkDeletePapers — the durable path", () => {
     });
     expect(state.legacyDeleteIn).toEqual([]);
     expect(deleteToast()).toEqual({ title: "Deleted 3 paper(s)" });
+    expect(listedIds()).toEqual(["paper-4"]);
+    expect(counts()).toEqual({ total: 7, filtered: 1 });
   });
 
   it("keeps the count truthful and does not restore papers when cleanup fails", async () => {
@@ -171,7 +195,8 @@ describe("bulkDeletePapers — the durable path", () => {
       await result.current.bulkDeletePapers(IDS);
     });
 
-    expect(cache.rollbackCache).not.toHaveBeenCalled();
+    expect(listedIds()).toEqual(["paper-4"]);
+    expect(counts()).toEqual({ total: 7, filtered: 1 });
     const toast = deleteToast();
     expect(toast?.title).toBe("Deleted 3 paper(s)");
     expect(toast?.description).toMatch(/cleanup is pending and will retry automatically/i);
@@ -188,7 +213,8 @@ describe("bulkDeletePapers — the durable path", () => {
       await result.current.bulkDeletePapers(IDS);
     });
 
-    expect(cache.rollbackCache).toHaveBeenCalledWith({ marker: "snapshot" });
+    expect(listedIds()).toEqual([...IDS, "paper-4"]);
+    expect(counts()).toEqual({ total: 10, filtered: 4 });
     expect(deleteToast()).toEqual(
       expect.objectContaining({ title: "Error deleting papers", variant: "destructive" }),
     );
@@ -234,19 +260,20 @@ describe("bulkDeletePapers — the pre-migration path", () => {
       await result.current.bulkDeletePapers(IDS);
     });
 
-    expect(cache.rollbackCache).not.toHaveBeenCalled();
+    expect(listedIds()).toEqual(["paper-4"]);
     expect(deleteToast()?.description).toMatch(/could not be removed/i);
   });
 
-  it("rolls back when the fallback delete fails", async () => {
-    state.legacyDeleteResult = { error: { message: "permission denied" } };
+  it("rolls back when the database refuses the fallback delete", async () => {
+    state.legacyDeleteResult = { error: { code: "42501", message: "permission denied" } };
     const { result } = renderBulk();
 
     await act(async () => {
       await result.current.bulkDeletePapers(IDS);
     });
 
-    expect(cache.rollbackCache).toHaveBeenCalledWith({ marker: "snapshot" });
+    expect(listedIds()).toEqual([...IDS, "paper-4"]);
+    expect(counts()).toEqual({ total: 10, filtered: 4 });
     expect(deleteToast()?.variant).toBe("destructive");
   });
 });
@@ -276,7 +303,8 @@ describe("bulkDeletePapers — a study record holds a selected paper", () => {
       await result.current.bulkDeletePapers(IDS);
     });
 
-    expect(cache.rollbackCache).toHaveBeenCalledWith({ marker: "snapshot" });
+    expect(listedIds()).toEqual([...IDS, "paper-4"]);
+    expect(counts()).toEqual({ total: 10, filtered: 4 });
     expect(studyToast()).toEqual({
       title: "Papers not deleted",
       description: expect.stringMatching(/nothing was deleted/i),
