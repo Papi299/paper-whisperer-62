@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { Query, QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { queryKeys } from "@/lib/queryKeys";
 import { isAttachmentCleanupSchemaMissing } from "@/lib/attachmentCleanupAvailability";
@@ -106,11 +106,19 @@ export async function readStoredPaperIds(userId: string, paperIds: readonly stri
 /**
  * Whether every library query on screen was re-read from the server.
  *
- *  - `refreshed`: each query that was active when the refresh started has new
- *    data, is idle, and is no longer invalidated.
- *  - `failed`: at least one of them failed.
+ *  - `refreshed`: each query that was active when the refresh started got a
+ *    fetched answer from a full read that began after it started, is idle,
+ *    and is no longer invalidated. A cache write does not count: another
+ *    operation may cancel the read and write the query itself, which reads
+ *    nothing. Nor does loading another page of a list: it replaces the
+ *    list's re-read but reads only the new page.
+ *  - `failed`: at least one of them failed, or had its read cancelled with
+ *    `cancelQueries` after a cache write landed during it (TanStack then
+ *    keeps the cancellation as the query's error).
  *  - `incomplete`: none failed, but at least one did not finish (it is paused
- *    offline, still running, or was cancelled), or nothing was on screen.
+ *    offline or still running, or its read was cancelled with nothing written
+ *    during it, or replaced by loading another page), or nothing was on
+ *    screen.
  *
  * `invalidateQueries` alone proves none of this: it resolves even when every
  * refetch fails, and at once for a paused one.
@@ -129,27 +137,40 @@ export async function refreshLibraryQueries(queryClient: QueryClient, userId: st
       void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
     }
   }
-  const before = new Map(active.map((query) => [query, { data: query.state.dataUpdateCount, error: query.state.errorUpdateCount }]));
+  const errorsBefore = new Map(active.map((query) => [query, query.state.errorUpdateCount]));
 
+  // Note each fetched answer of a full read while the refresh runs. A write
+  // with setQueryData is a "success" too, but a manual one. A next or
+  // previous page (fetchNextPage, which cancels a running refetch) is a
+  // fetched answer too, but it keeps the pages already loaded as they were:
+  // its fetch carries `fetchMore`, still in `fetchMeta` when it succeeds.
+  const fetched = new Set<Query>();
+  const stopWatching = queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      !event.action.manual &&
+      !event.query.state.fetchMeta?.fetchMore
+    ) {
+      fetched.add(event.query);
+    }
+  });
   try {
     await queryClient.invalidateQueries({ queryKey: prefix });
   } catch {
     return "failed";
+  } finally {
+    stopWatching();
   }
-  if (before.size === 0) return "incomplete";
+  if (errorsBefore.size === 0) return "incomplete";
 
   let failed = false;
   let incomplete = false;
-  for (const [query, counts] of before) {
+  for (const [query, errors] of errorsBefore) {
     const state = query.state;
-    if (state.errorUpdateCount > counts.error) {
+    if (state.errorUpdateCount > errors) {
       failed = true;
-    } else if (
-      state.status !== "success" ||
-      state.fetchStatus !== "idle" ||
-      state.isInvalidated ||
-      state.dataUpdateCount <= counts.data
-    ) {
+    } else if (!fetched.has(query) || state.status !== "success" || state.fetchStatus !== "idle" || state.isInvalidated) {
       incomplete = true;
     }
   }

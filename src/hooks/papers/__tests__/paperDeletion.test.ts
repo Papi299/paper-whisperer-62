@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryObserver, onlineManager, type InfiniteData } from "@tanstack/react-query";
 
 /**
  * PAPERLUME-PAPER-DELETION-RELIABILITY-001C — the deletion helpers on their own.
@@ -334,6 +334,87 @@ describe("refreshLibraryQueries — a refetch that ran and succeeded, and nothin
     await expect(refreshing).resolves.toBe("refreshed");
     expect(client.getQueryData(key)).toBe(4);
     expect(reads).toBe(2);
+  });
+
+  it("does not count a write as a re-read: another operation may cancel the read and write the query itself", async () => {
+    const idsKey = queryKeys.papers.filteredIds(USER, { filterPaperIds: null, yearFrom: null, yearTo: null, studyTypes: null, notesPresence: "all" });
+    const countKey = queryKeys.papers.count(USER);
+    let releaseReads!: () => void;
+    let held = Promise.resolve();
+    await observe(idsKey, () => held.then(() => [A, "P2"]));
+    await observe(countKey, () => held.then(() => 2));
+    // From here on, every read waits until released.
+    held = new Promise<void>((resolve) => (releaseReads = resolve));
+
+    const refreshing = refreshLibraryQueries(client, USER);
+    expect(client.getQueryState(idsKey)?.fetchStatus).toBe("fetching");
+    // Another operation cancels the query's read and writes the query itself,
+    // as a second deletion's optimistic removal or a tag rename does to the
+    // list on screen (it cancels the list's reads, then writes the list, with
+    // no re-read): the query ends idle, fresh and with new data, yet nothing
+    // read it. A select-all set stands in for that query here.
+    await client.cancelQueries({ queryKey: idsKey, exact: true });
+    client.setQueryData(idsKey, ["P2"]);
+    releaseReads();
+
+    await expect(refreshing).resolves.toBe("incomplete");
+    expect(client.getQueryState(idsKey)).toMatchObject({ status: "success", fetchStatus: "idle", isInvalidated: false });
+    expect(client.getQueryData(idsKey)).toEqual(["P2"]);
+    expect(client.getQueryData(countKey)).toBe(2);
+  });
+
+  it("does not count another page as a re-read: loading it cancels the list's re-read, and the page shown keeps its old rows", async () => {
+    const listKey = queryKeys.papers.list(
+      USER,
+      { filterPaperIds: null, yearFrom: null, yearTo: null, studyTypes: null, notesPresence: "all" },
+      { sortColumn: "title", sortAscending: true },
+    );
+    const countKey = queryKeys.papers.count(USER);
+    type Page = { ids: string[]; next: number | null };
+    let listHeld = Promise.resolve();
+    let countHeld = Promise.resolve();
+    const pageReads: unknown[] = [];
+    let firstPage = [A, "P2"];
+    const list = new InfiniteQueryObserver<Page, Error, InfiniteData<Page>, readonly unknown[], number>(client, {
+      queryKey: listKey,
+      queryFn: ({ pageParam }) => {
+        pageReads.push(pageParam);
+        const page: Page = pageParam === 0 ? { ids: firstPage, next: 1 } : { ids: ["P9"], next: null };
+        return listHeld.then(() => page);
+      },
+      initialPageParam: 0,
+      getNextPageParam: (last) => last.next ?? undefined,
+    });
+    unsubscribes.push(list.subscribe(() => {}));
+    await vi.waitFor(() => expect(client.getQueryState(listKey)?.status).toBe("success"));
+    await observe(countKey, () => countHeld.then(() => 2));
+    // From here on, every read waits until released.
+    let releaseList!: () => void;
+    let releaseCount!: () => void;
+    listHeld = new Promise<void>((resolve) => (releaseList = resolve));
+    countHeld = new Promise<void>((resolve) => (releaseCount = resolve));
+    // P2 has since gone from the database: a re-read of the first page would
+    // drop it.
+    firstPage = [A];
+
+    const refreshing = refreshLibraryQueries(client, USER);
+    expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching");
+    // The user scrolls to the end of the list while the check runs: the next
+    // page is loaded, which cancels the re-read of the page already shown.
+    const nextPage = list.fetchNextPage();
+    releaseList();
+    await nextPage;
+    // The next page has landed, a fetched answer on the list; the count's
+    // re-read, still running, keeps the check waiting until now.
+    releaseCount();
+
+    await expect(refreshing).resolves.toBe("incomplete");
+    // The first page was requested again, but that read was cancelled before
+    // it answered: the page shown still lists P2.
+    expect(pageReads).toEqual([0, 0, 1]);
+    expect(client.getQueryState(listKey)).toMatchObject({ status: "success", fetchStatus: "idle", isInvalidated: false });
+    expect(client.getQueryData<InfiniteData<Page>>(listKey)?.pages.map((page) => page.ids)).toEqual([[A, "P2"], ["P9"]]);
+    expect(client.getQueryData(countKey)).toBe(2);
   });
 
   it("ignores other users' queries", async () => {
