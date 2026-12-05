@@ -18,9 +18,12 @@ import type { PapersPage, ServerFilterParams, ServerSortParams } from "./types";
 
 /** The words one kind of deletion (single or bulk) uses for each outcome. */
 export interface PaperDeletionCopy {
-  /** Confirmed: the database answered that it deleted every requested paper. */
+  /**
+   * Confirmed: the database answered that it deleted every requested paper
+   * (on the pre-migration path: its DELETE returned no error).
+   */
   deletedTitle: string;
-  /** Refused by the database for any reason but a study record. */
+  /** Refused by the database for any reason but a study record, or never sent. */
   failedTitle: string;
   failedDescription: string;
   /** Refused because a study record links to a paper. */
@@ -39,7 +42,10 @@ export const PAPER_DELETION_COPY = {
   cleanupPending: "Attachment file cleanup is pending and will retry automatically.",
   cleanupFailed: "One or more attachment files could not be removed.",
   unconfirmedTitle: "Deletion could not be confirmed",
-  /** The exact-ID read failed or ran out of time: nothing is known. */
+  /**
+   * The exact-ID read failed or ran out of time, or the deletion failed
+   * unexpectedly after its request was sent: nothing is known.
+   */
   unchecked: "Your library could not be checked. Reload the page before you try again.",
   /** The exact-ID read succeeded, but the library on screen was not re-read. */
   unrefreshed: "Your library could not be refreshed. Reload the page before you try again.",
@@ -47,15 +53,23 @@ export const PAPER_DELETION_COPY = {
 
 /** How a call to `deletePapers` ended, for callers and tests. */
 export type PaperDeletionOutcome =
-  /** The database confirmed the deletion. */
+  /** The database confirmed the deletion (on the pre-migration path: its DELETE returned no error). */
   | "deleted"
-  /** The database refused; the rows were restored. */
+  /** The database refused, or the request was never sent; a re-read of the library was requested. */
   | "rejected"
   /** No confirmation; the library was re-read and the user told what it holds. */
   | "reconciled"
-  /** No confirmation, and the library could not be fully re-read. */
+  /**
+   * No confirmation, and the requested papers could not be read back, or the
+   * library on screen was not fully re-read, or the deletion failed
+   * unexpectedly after its request was sent.
+   */
   | "unreconciled"
-  /** The user signed out (or changed) before it ended; nothing was shown or written. */
+  /**
+   * The user signed out or changed, or the Dashboard unmounted, before it
+   * ended: nothing was shown, the answer wrote nothing, and that user's
+   * library was marked stale.
+   */
   | "abandoned"
   /** Nothing to do. */
   | "skipped";
@@ -105,19 +119,32 @@ function applyConfirmedDelta(queryClient: QueryClient, queryKey: QueryKey, mark:
  * The rows leave the list at once, so focus can move on; nothing else changes
  * until the database answers:
  *
- *  - **Confirmed**: counts fall by the confirmed number, the deleted ids leave
- *    every cached select-all set, and the attachment cleanup queue drains, as
- *    before. A cleanup failure is a warning, never a restore.
- *  - **Refused**: the rows come back (only if nothing has written the list
- *    since), the library is re-read, and the user is told it was not deleted.
- *    Counts were never lowered, so there is nothing to undo.
+ *  - **Confirmed**: the total falls by the confirmed number and the filtered
+ *    count by how many of the papers the shown filter held, each only if that
+ *    number is known, the count is idle and not marked stale, and nothing has
+ *    written or re-read it since the request; otherwise it is invalidated. A
+ *    count with no value yet is left as it is, and so is one the deletion took
+ *    nothing from, if the database returned a number (the pre-migration path
+ *    returns none, so there such a count is invalidated). The deleted ids leave
+ *    idle select-all sets; one still being read is invalidated if it holds ids,
+ *    and one on its first read is skipped. The attachment cleanup queue drains,
+ *    as before. A cleanup failure is a warning, never a restore.
+ *  - **Refused**: the rows come back (only if nothing has changed the list or
+ *    successfully re-read it since the removal), a re-read of the library is
+ *    requested, and the user is told it was not deleted. Counts were never
+ *    lowered, so there is nothing to undo.
  *  - **Unconfirmed** (no answer, or one that does not confirm the request):
- *    no retry, no fallback, no restore. The library is re-read, the requested
- *    ids are read back directly, and the user is told what was observed, or
- *    that it could not be observed. Bounded by `reconciliationTimeoutMs`.
+ *    no retry and no fallback. The library is re-read and the requested ids
+ *    are read back directly. The rows follow the exact-id read only if
+ *    nothing has changed the list or successfully re-read it since the
+ *    removal; when that read fails or runs out of time, the list as it was
+ *    before the removal is put back on the same condition. The user is told
+ *    what was observed, or that it could not be observed. Bounded by
+ *    `reconciliationTimeoutMs`.
  *
  * After every await it checks that the same user is still signed in with the
- * Dashboard mounted; if not, it only marks that user's caches stale.
+ * Dashboard mounted; if not, it only marks that user's caches stale (after a
+ * confirmed deletion it only stops: its cache work is already done).
  */
 export function usePaperDeletion(
   userId: string | undefined,
@@ -169,6 +196,7 @@ export function usePaperDeletion(
       };
 
       let requestSent = false;
+      let stopWatchingList: (() => void) | undefined;
       try {
         const refreshOwed = await cancelQueries();
         if (!isLive()) return abandon();
@@ -194,20 +222,40 @@ export function usePaperDeletion(
           }
         }
 
-        // Rows only. Counts wait for the answer, so a refused or unconfirmed
-        // deletion never shows a lowered total — least of all an invented zero
-        // that would read as an empty library.
+        // Rows only. Counts wait for the answer: the app lowers no total on its
+        // own before a confirmed one — least of all to an invented zero that
+        // would read as an empty library.
         updatePapersCache((old) => old.filter((paper) => !isRequested(paper.id)));
         const optimistic = queryClient.getQueryData<InfiniteData<PapersPage>>(listKey);
 
+        // A fetch of the list that returns the very rows the removal left can
+        // keep the same data object (structural sharing, as when the loaded
+        // list is one page), yet it is newer than the snapshot. Watch for the
+        // list's own fetch results; a manual write that changes nothing (a tag
+        // rename elsewhere) is not one.
+        const listHash = queryClient.getQueryCache().find({ queryKey: listKey, exact: true })?.queryHash;
+        let listFetchedSinceRemoval = false;
+        stopWatchingList = queryClient.getQueryCache().subscribe((event) => {
+          if (
+            event.type === "updated" &&
+            event.query.queryHash === listHash &&
+            event.action.type === "success" &&
+            !event.action.manual
+          ) {
+            listFetchedSinceRemoval = true;
+          }
+        });
+
         /**
          * Put back the requested rows that `keep` accepts, but only if the list
-         * still holds exactly what the removal wrote: a later write or fetch is
-         * newer than the snapshot.
+         * still holds exactly what the removal wrote and has not been
+         * successfully re-read since: a later write or fetch result is newer
+         * than the snapshot.
          */
         const restoreRows = (keep: (id: string) => boolean) => {
           if (snapshot === undefined || optimistic === undefined || optimistic === snapshot) return;
           if (queryClient.getQueryData(listKey) !== optimistic) return;
+          if (listFetchedSinceRemoval) return;
           const restored = ids.every(keep)
             ? snapshot
             : {
@@ -260,7 +308,8 @@ export function usePaperDeletion(
               void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true, refetchType: "none" });
             }
           }
-          // The list fetch this deletion cancelled is still owed.
+          // The list refresh this deletion put off (a fetch it cancelled, or an
+          // invalidation its removal cleared) is still owed.
           if (refreshOwed) void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
           removeOtherListCaches(queryClient, uid, listKey);
           // Identity links cascade away with their papers.
@@ -348,7 +397,8 @@ export function usePaperDeletion(
               case "uncertain":
                 return await settleUncertain(legacy.hadAttachments);
               case "deleted":
-                // This path returns no count, so the counts are re-read.
+                // This path returns no count, so neither count is lowered (see
+                // applyConfirmedDelta).
                 settleConfirmed(null);
                 toast(
                   legacy.cleanupFailed
@@ -371,6 +421,8 @@ export function usePaperDeletion(
         }
         toast({ title: copy.failedTitle, description: copy.failedDescription, variant: "destructive" });
         return "rejected";
+      } finally {
+        stopWatchingList?.();
       }
     },
     [userId, filterParams, serverSortParams, cancelQueries, updatePapersCache, queryClient, toast, timeoutMs],

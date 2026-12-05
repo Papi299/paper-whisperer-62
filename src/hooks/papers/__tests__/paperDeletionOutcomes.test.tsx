@@ -27,8 +27,9 @@ import {
  * `invalidateQueries`.
  *
  * Groups follow the brief: A confirmed, B rejected, C uncertain, D counts and
- * membership, E legacy compatibility, F the session guard. The reconciliation
- * helpers' own evidence tests are in `paperDeletion.test.ts`.
+ * membership, E legacy compatibility, F the session guard; G checks that the
+ * restore guard's cache watcher is removed. The reconciliation helpers' own
+ * evidence tests are in `paperDeletion.test.ts`.
  */
 
 type Row = { id: string; user_id: string; title: string; study_type: string };
@@ -57,6 +58,8 @@ const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(
     beforeRpcAnswer: null as null | (() => void | Promise<void>),
     /** The exact-ID read (`select("id")…in("id", …)`) fails. */
     exactReadFails: false,
+    /** When set, the exact-ID read answers only once this settles. */
+    exactReadGate: null as null | Promise<void>,
     /** The library's list reads fail. */
     listReadFails: false,
     /** Only the total-count read fails. */
@@ -68,6 +71,8 @@ const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(
     legacyDeleteCommits: true,
     legacyDeletes: 0,
     cleanupQueueFails: false,
+    /** Lets a test act while the attachment cleanup queue is being drained. */
+    duringCleanupDrain: null as null | (() => void),
     sessionUser: "user-1" as string | null,
   };
 
@@ -113,13 +118,14 @@ const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(
         return read;
       },
       then: (onOk: (v: unknown) => unknown, onErr?: (e: unknown) => unknown) => {
-        const result = db.exactReadFails
-          ? { data: null, error: { code: "", message: "TypeError: Failed to fetch" } }
-          : {
-              data: [...db.rows.values()].filter((r) => filters.in?.includes(r.id)).map((r) => ({ id: r.id })),
-              error: null,
-            };
-        return Promise.resolve(result).then(onOk, onErr);
+        const answer = () =>
+          db.exactReadFails
+            ? { data: null, error: { code: "", message: "TypeError: Failed to fetch" } }
+            : {
+                data: [...db.rows.values()].filter((r) => filters.in?.includes(r.id)).map((r) => ({ id: r.id })),
+                error: null,
+              };
+        return (db.exactReadGate ?? Promise.resolve()).then(answer).then(onOk, onErr);
       },
     };
     const legacyIds: string[] = [];
@@ -158,7 +164,10 @@ const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(
         select: () => chain,
         eq: () => chain,
         order: () => chain,
-        limit: async () => (db.cleanupQueueFails ? { data: null, error: { message: "queue unavailable" } } : { data: [], error: null }),
+        limit: async () => {
+          db.duringCleanupDrain?.();
+          return db.cleanupQueueFails ? { data: null, error: { message: "queue unavailable" } } : { data: [], error: null };
+        },
         delete: () => chain,
         in: async () => ({ error: null }),
       };
@@ -345,6 +354,7 @@ beforeEach(() => {
   db.rpcError = null;
   db.beforeRpcAnswer = null;
   db.exactReadFails = false;
+  db.exactReadGate = null;
   db.listReadFails = false;
   db.countReadFails = false;
   db.attachments = [];
@@ -353,6 +363,7 @@ beforeEach(() => {
   db.legacyDeleteCommits = true;
   db.legacyDeletes = 0;
   db.cleanupQueueFails = false;
+  db.duringCleanupDrain = null;
   db.sessionUser = USER;
   pageSize = 50;
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -506,6 +517,43 @@ describe("B. a refused deletion", () => {
 
     // No snapshot write over the newer list (the re-read that follows is a fetch, not a manual write).
     expect(restoredFromSnapshot).toBe(false);
+  });
+
+  it("still restores the row after a cache write that changed nothing while the request ran", async () => {
+    db.rpcMode = "reject";
+    db.rpcError = { code: "42501", message: "permission denied" };
+    const { result } = await renderLoadedLibrary();
+    const listQuery = client.getQueryCache().find({ queryKey: LIST_KEY, exact: true })!;
+    let premise: { sameObject: boolean; counterRose: boolean } | null = null;
+    db.beforeRpcAnswer = () => {
+      const removalData = listQuery.state.data;
+      const writesBefore = listQuery.state.dataUpdateCount;
+      // A write that leaves every row as it was, as a tag rename elsewhere can:
+      // structural sharing keeps the data object, but the write counter rises.
+      client.setQueryData<InfiniteData<PapersPage>>(LIST_KEY, (old) => old && { ...old, pages: old.pages.map((page) => ({ ...page })) });
+      premise = {
+        sameObject: listQuery.state.data === removalData,
+        counterRose: listQuery.state.dataUpdateCount > writesBefore,
+      };
+      // The re-read after the refusal fails, so only the restore can bring the row back.
+      db.listReadFails = true;
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+    await waitFor(() => expect(listQuery.state.fetchStatus).toBe("idle"));
+
+    expect(premise).toEqual({ sameObject: true, counterRose: true });
+    expect(stored()).toEqual([P1, P2, P3, P4]);
+    expect(listedIds()).toEqual([P4, P1, P2]);
+    expect(counts()).toEqual({ total: 4, filtered: 3 });
+    expect(toasts()).toEqual([
+      { title: "Error deleting paper", description: "The paper could not be deleted. Please try again.", variant: "destructive" },
+    ]);
+    // The re-read after the refusal failed, so the row above came from the restore.
+    expect(listQuery.state.errorUpdateCount).toBeGreaterThan(0);
+    expectNoSecondDeletion();
   });
 });
 
@@ -672,6 +720,54 @@ describe("C. an unconfirmed deletion", () => {
     expect(counts()).toEqual({ total: 4, filtered: 3 });
     expect(client.getQueryState(LIST_KEY)?.isInvalidated).toBe(true);
     expect(client.getQueryState(COUNT_KEY)?.isInvalidated).toBe(true);
+    expectNoSecondDeletion();
+  });
+
+  it("exact-id read fails after the library re-read landed: the re-read is newer, so the snapshot is not put back", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderLoadedLibrary();
+    const listQuery = client.getQueryCache().find({ queryKey: LIST_KEY, exact: true })!;
+    let releaseRead!: () => void;
+    db.exactReadGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let premise: { writes: number; sameObject: boolean } | null = null;
+    db.beforeRpcAnswer = () => {
+      db.exactReadFails = true;
+      // The optimistic removal is written by now. Answer the exact-ID read only
+      // once the library re-read has landed: it returns the very rows the
+      // removal left, so structural sharing keeps the same data object.
+      const writesSoFar = listQuery.state.dataUpdateCount;
+      const removalData = listQuery.state.data;
+      const unsubscribe = client.getQueryCache().subscribe(() => {
+        if (listQuery.state.dataUpdateCount > writesSoFar && listQuery.state.fetchStatus === "idle") {
+          unsubscribe();
+          premise = { writes: listQuery.state.dataUpdateCount - writesSoFar, sameObject: listQuery.state.data === removalData };
+          releaseRead();
+        }
+      });
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P2, P3, P4]);
+    // The premise, as it stood when the re-read landed and the exact-ID read
+    // was released: exactly one write since the removal (the re-read), which
+    // kept the same data object.
+    expect(premise).toEqual({ writes: 1, sameObject: true });
+    // The re-read saw P1 gone; the last confirmed view must not be written
+    // back over it, although the data object is unchanged.
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(counts()).toEqual({ total: 3, filtered: 2 });
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library could not be checked. Reload the page before you try again.",
+        variant: "destructive",
+      },
+    ]);
     expectNoSecondDeletion();
   });
 
@@ -903,7 +999,7 @@ describe("E. the pre-migration path", () => {
     ]);
   });
 
-  it("a modern unconfirmed answer never falls back, whatever its message says", async () => {
+  it("a lost bulk answer never falls back to the legacy DELETE or reads attachments", async () => {
     db.rpcMode = "commit-lost";
     const { result } = await renderLoadedLibrary();
 
@@ -962,5 +1058,136 @@ describe("F. after sign-out or a change of user", () => {
     expect(toasts()).toEqual([]);
     expect(mockGetSession).not.toHaveBeenCalled();
     expectNoSecondDeletion();
+  });
+
+  it("a sign-out during a confirmed deletion's cleanup drain skips only the toast: its cache writes were already made", async () => {
+    const view = await renderLoadedLibrary();
+    let drains = 0;
+    db.duringCleanupDrain = () => {
+      drains += 1;
+      db.sessionUser = null;
+      view.unmount();
+    };
+
+    await act(async () => {
+      await view.result.current.single.deletePaper(P1);
+    });
+
+    expect(drains).toBe(1);
+    expect(toasts()).toEqual([]);
+    expect(stored()).toEqual([P2, P3, P4]);
+    expect(listedIds()).toEqual([P4, P2]);
+    expect(counts()).toEqual({ total: 3, filtered: 2 });
+    expect(client.getQueryData(FILTERED_IDS_KEY)).toEqual([P4, P2]);
+    // Nothing was marked stale on the way out, as an abandoned deletion would.
+    expect([LIST_KEY, COUNT_KEY, FILTERED_COUNT_KEY, FILTERED_IDS_KEY].map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+});
+
+// ── G. The restore guard's cache watcher ──────────────────────────────────
+
+describe("G. the restore guard's cache watcher", () => {
+  /** Count the QueryCache subscriptions opened from now on, and which are still open. */
+  function watchSubscriptions() {
+    const cache = client.getQueryCache();
+    const subscribe = cache.subscribe.bind(cache);
+    const opened: { closed: boolean }[] = [];
+    vi.spyOn(cache, "subscribe").mockImplementation((listener) => {
+      const entry = { closed: false };
+      opened.push(entry);
+      const unsubscribe = subscribe(listener);
+      return () => {
+        entry.closed = true;
+        unsubscribe();
+      };
+    });
+    return { open: () => opened.filter((entry) => !entry.closed).length };
+  }
+
+  it("is open while each request runs and removed after confirmed, refused and unconfirmed deletions", async () => {
+    const { result } = await renderLoadedLibrary();
+    const subscriptions = watchSubscriptions();
+    const openWhileRequestRan: number[] = [];
+    db.beforeRpcAnswer = () => {
+      openWhileRequestRan.push(subscriptions.open());
+    };
+
+    // Confirmed.
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+    // Refused.
+    db.rpcMode = "reject";
+    db.rpcError = { code: "42501", message: "permission denied" };
+    await act(async () => {
+      await result.current.single.deletePaper(P2);
+    });
+    // Unconfirmed, and the exact-ID read fails.
+    db.rpcMode = "commit-lost";
+    db.exactReadFails = true;
+    await act(async () => {
+      await result.current.bulk.bulkDeletePapers([P4]);
+    });
+    // Unconfirmed, and both reads succeed.
+    db.exactReadFails = false;
+    await act(async () => {
+      await result.current.single.deletePaper(P2);
+    });
+
+    expect(toasts().map((t) => t.title)).toEqual([
+      "Paper deleted",
+      "Error deleting paper",
+      "Deletion could not be confirmed",
+      "Deletion could not be confirmed",
+    ]);
+    expect(stored()).toEqual([P3]);
+    // One watcher was open while each request ran, and none outlives its deletion.
+    expect(openWhileRequestRan).toEqual([1, 1, 1, 1]);
+    expect(subscriptions.open()).toBe(0);
+  });
+
+  it("is removed after a deletion on the pre-migration path", async () => {
+    db.rpcMode = "reject";
+    db.rpcError = missingRpcError;
+    const { result } = await renderLoadedLibrary();
+    const subscriptions = watchSubscriptions();
+    let openWhileRequestRan = -1;
+    db.beforeRpcAnswer = () => {
+      openWhileRequestRan = subscriptions.open();
+    };
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(toasts()).toEqual([{ title: "Paper deleted" }]);
+    expect(db.legacyDeletes).toBe(1);
+    expect(openWhileRequestRan).toBe(1);
+    expect(subscriptions.open()).toBe(0);
+  });
+
+  it("is removed when the operation is abandoned after the Dashboard unmounts", async () => {
+    db.rpcMode = "commit-lost";
+    const view = await renderLoadedLibrary();
+    const subscriptions = watchSubscriptions();
+    let openWhileRequestRan = -1;
+    db.beforeRpcAnswer = () => {
+      openWhileRequestRan = subscriptions.open();
+      db.sessionUser = null;
+      view.unmount();
+    };
+
+    await act(async () => {
+      await view.result.current.single.deletePaper(P1);
+    });
+
+    expect(toasts()).toEqual([]);
+    expect(openWhileRequestRan).toBe(1);
+    expect(subscriptions.open()).toBe(0);
   });
 });
