@@ -30,8 +30,9 @@ import {
  *
  * Groups follow the brief: A confirmed, B rejected, C uncertain, D counts and
  * membership, E legacy compatibility, F the session guard; G checks that the
- * restore guard's cache watcher is removed. The reconciliation helpers' own
- * evidence tests are in `paperDeletion.test.ts`.
+ * restore guard's cache watcher is removed, and H that the reconciliation's own
+ * cache watch ends with it. The reconciliation helpers' own evidence tests are
+ * in `paperDeletion.test.ts`.
  */
 
 type Row = { id: string; user_id: string; title: string; study_type: string };
@@ -62,6 +63,8 @@ const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(
     exactReadFails: false,
     /** When set, the exact-ID read answers only once this settles. */
     exactReadGate: null as null | Promise<void>,
+    /** When set, the exact-ID read answers with these rows instead of the stored ones. */
+    exactReadRows: null as null | (() => unknown[]),
     /** The library's list reads fail. */
     listReadFails: false,
     /** When set, each list read answers, with the rows stored when it began, only once this settles. */
@@ -131,6 +134,8 @@ const { db, mockRpc, mockFrom, mockGetSession, mockStorageRemove } = vi.hoisted(
         const answer = () =>
           db.exactReadFails
             ? { data: null, error: { code: "", message: "TypeError: Failed to fetch" } }
+            : db.exactReadRows
+            ? { data: db.exactReadRows(), error: null }
             : {
                 data: [...db.rows.values()].filter((r) => filters.in?.includes(r.id)).map((r) => ({ id: r.id })),
                 error: null,
@@ -216,6 +221,7 @@ vi.mock("@/hooks/useNormalizationWorker", () => ({
 
 import { usePaperMutations } from "../usePaperMutations";
 import { useBulkMutations } from "../useBulkMutations";
+import { usePaperDeletion, type PaperDeletionCopy, type PaperDeletionOutcome } from "../usePaperDeletion";
 import { resetAttachmentCleanupAvailabilityForTests } from "@/lib/attachmentCleanupAvailability";
 import { queryKeys } from "@/lib/queryKeys";
 import type { PapersPage, RawPaperWithJunctions, ServerFilterParams, ServerSortParams } from "../types";
@@ -396,6 +402,7 @@ beforeEach(() => {
   db.beforeRpcAnswer = null;
   db.exactReadFails = false;
   db.exactReadGate = null;
+  db.exactReadRows = null;
   db.listReadFails = false;
   db.listReadGate = null;
   db.listReads = 0;
@@ -765,6 +772,33 @@ describe("C. an unconfirmed deletion", () => {
     expect(counts()).toEqual({ total: 4, filtered: 3 });
     expect(client.getQueryState(LIST_KEY)?.isInvalidated).toBe(true);
     expect(client.getQueryState(COUNT_KEY)?.isInvalidated).toBe(true);
+    expectNoSecondDeletion();
+  });
+
+  it.each([
+    ["a row with no id", () => [{}]],
+    ["a row naming a paper that was not requested", () => [{ id: P2 }]],
+  ])("a read-back with %s: says the library could not be checked, never that the paper is gone", async (_label, rows) => {
+    // Nothing committed: the paper is still stored.
+    db.rpcMode = "lost";
+    const { result } = await renderLoadedLibrary();
+    db.exactReadRows = rows;
+
+    await act(async () => {
+      await result.current.single.deletePaper(P1);
+    });
+
+    expect(stored()).toEqual([P1, P2, P3, P4]);
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library could not be checked. Reload the page before you try again.",
+        variant: "destructive",
+      },
+    ]);
+    expect(JSON.stringify(toasts())).not.toMatch(/no longer in it/);
+    // The library re-read shows the paper.
+    expect(listedIds()).toEqual([P4, P1, P2]);
     expectNoSecondDeletion();
   });
 
@@ -1488,24 +1522,24 @@ describe("F. after sign-out or a change of user", () => {
 
 // ── G. The restore guard's cache watcher ──────────────────────────────────
 
-describe("G. the restore guard's cache watcher", () => {
-  /** Count the QueryCache subscriptions opened from now on, and which are still open. */
-  function watchSubscriptions() {
-    const cache = client.getQueryCache();
-    const subscribe = cache.subscribe.bind(cache);
-    const opened: { closed: boolean }[] = [];
-    vi.spyOn(cache, "subscribe").mockImplementation((listener) => {
-      const entry = { closed: false };
-      opened.push(entry);
-      const unsubscribe = subscribe(listener);
-      return () => {
-        entry.closed = true;
-        unsubscribe();
-      };
-    });
-    return { open: () => opened.filter((entry) => !entry.closed).length };
-  }
+/** Count the QueryCache subscriptions opened from now on, and which are still open. */
+function watchSubscriptions() {
+  const cache = client.getQueryCache();
+  const subscribe = cache.subscribe.bind(cache);
+  const opened: { closed: boolean }[] = [];
+  vi.spyOn(cache, "subscribe").mockImplementation((listener) => {
+    const entry = { closed: false };
+    opened.push(entry);
+    const unsubscribe = subscribe(listener);
+    return () => {
+      entry.closed = true;
+      unsubscribe();
+    };
+  });
+  return { opened: () => opened.length, open: () => opened.filter((entry) => !entry.closed).length };
+}
 
+describe("G. the restore guard's cache watcher", () => {
   it("is open while each request runs and removed after confirmed, refused and unconfirmed deletions", async () => {
     const { result } = await renderLoadedLibrary();
     const subscriptions = watchSubscriptions();
@@ -1586,5 +1620,81 @@ describe("G. the restore guard's cache watcher", () => {
     expect(toasts()).toEqual([]);
     expect(openWhileRequestRan).toBe(1);
     expect(subscriptions.open()).toBe(0);
+  });
+});
+
+// ── H. The reconciliation's own cache watch ───────────────────────────────
+
+describe("H. the reconciliation's own cache watch", () => {
+  /** Copy for the hook alone; every toast checked here uses the shared copy. */
+  const COPY: PaperDeletionCopy = {
+    deletedTitle: "deleted",
+    failedTitle: "failed",
+    failedDescription: "failed",
+    heldTitle: "held",
+    heldDescription: "held",
+    reconciledAbsent: "absent",
+    reconciledPresent: "present",
+    reconciledPartial: () => "partial",
+    attachmentsMayRemain: "attachments",
+  };
+
+  /** The library on screen and the deletion hook itself, with a short reconciliation deadline. */
+  async function renderDeletion(reconciliationTimeoutMs: number) {
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const view = renderHook(
+      () => {
+        useLibrary(FILTER, USER);
+        return usePaperDeletion(USER, FILTER, SORT, { reconciliationTimeoutMs });
+      },
+      { wrapper },
+    );
+    await waitFor(() => {
+      for (const key of [LIST_KEY, COUNT_KEY, FILTERED_COUNT_KEY, FILTERED_IDS_KEY]) {
+        expect(client.getQueryState(key)?.status).toBe("success");
+      }
+    });
+    return view;
+  }
+
+  it("ends at the deadline while the library re-read still runs; its late answer adds no toast or request", async () => {
+    db.rpcMode = "commit-lost";
+    const { result } = await renderDeletion(250);
+    const subscriptions = watchSubscriptions();
+    let releaseCount!: () => void;
+    db.beforeRpcAnswer = () => {
+      // From here on, the total count's reads answer only when released.
+      db.countReadGate = new Promise<void>((resolve) => (releaseCount = resolve));
+    };
+
+    let outcome: PaperDeletionOutcome | undefined;
+    await act(async () => {
+      outcome = await result.current.deletePapers([P1], COPY);
+    });
+
+    expect(outcome).toBe("unreconciled");
+    expect(toasts()).toEqual([
+      {
+        title: "Deletion could not be confirmed",
+        description: "Your library could not be refreshed. Reload the page before you try again.",
+        variant: "destructive",
+      },
+    ]);
+    // The count's re-read still runs, yet both watches have ended: the restore
+    // guard's and the reconciliation's.
+    expect(client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("fetching");
+    expect(subscriptions.opened()).toBe(2);
+    expect(subscriptions.open()).toBe(0);
+
+    // The late answer lands in its own query, and changes nothing else.
+    await act(async () => {
+      releaseCount();
+    });
+    await waitFor(() => expect(client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("idle"));
+    expect(counts().total).toBe(3);
+    expect(toasts()).toHaveLength(1);
+    expect(subscriptions.opened()).toBe(2);
+    expect(subscriptions.open()).toBe(0);
+    expectNoSecondDeletion();
   });
 });

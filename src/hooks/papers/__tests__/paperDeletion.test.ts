@@ -63,6 +63,7 @@ import {
   refreshLibraryQueries,
   requestPaperDeletion,
   STORED_ID_READ_BATCH,
+  watchFetchedAnswers,
 } from "../paperDeletion";
 import {
   noteAttachmentCleanupObjectPresent,
@@ -76,6 +77,28 @@ const B = "bbbbbbbb-0000-0000-0000-000000000002";
 
 function signedInAs(userId: string | null) {
   mockGetSession.mockResolvedValue({ data: { session: userId ? { user: { id: userId } } : null }, error: null });
+}
+
+/**
+ * Count the QueryCache subscriptions opened from now on, and how many are
+ * still open. Each unsubscribe is counted once, however often it is called.
+ */
+function watchCacheSubscriptions(client: QueryClient) {
+  const cache = client.getQueryCache();
+  const subscribe = cache.subscribe.bind(cache);
+  let opened = 0;
+  let closed = 0;
+  vi.spyOn(cache, "subscribe").mockImplementation((listener) => {
+    opened += 1;
+    const unsubscribe = subscribe(listener);
+    let done = false;
+    return () => {
+      if (!done) closed += 1;
+      done = true;
+      unsubscribe();
+    };
+  });
+  return { opened: () => opened, open: () => opened - closed };
 }
 
 beforeEach(() => {
@@ -200,10 +223,68 @@ describe("readStoredPaperIds", () => {
   it.each([
     ["an error", () => ({ data: null, error: { code: "", message: "TypeError: Failed to fetch" } })],
     ["no array", () => ({ data: null, error: null })],
+    ["an expired session (an auth error)", () => ({ data: null, error: { code: "PGRST303", message: "JWT expired" } })],
+    ["an auth error alongside an empty answer", () => ({ data: [], error: { code: "42501", message: "permission denied" } })],
   ])("fails closed on %s — never 'no rows'", async (_label, result) => {
     reads.result = result;
 
     await expect(readStoredPaperIds(USER, [A])).resolves.toEqual({ ok: false });
+  });
+
+  it("takes a genuine empty answer as 'none of them is stored'", async () => {
+    reads.result = () => ({ data: [], error: null });
+
+    await expect(readStoredPaperIds(USER, [A, B])).resolves.toEqual({ ok: true, present: new Set() });
+  });
+
+  it("takes a row naming a requested paper as that paper stored", async () => {
+    reads.result = () => ({ data: [{ id: B }], error: null });
+
+    await expect(readStoredPaperIds(USER, [A, B])).resolves.toEqual({ ok: true, present: new Set([B]) });
+  });
+
+  it("matches ids case-insensitively, whichever side is upper-case", async () => {
+    reads.result = () => ({ data: [{ id: A }], error: null });
+
+    await expect(readStoredPaperIds(USER, [A.toUpperCase()])).resolves.toEqual({ ok: true, present: new Set([A]) });
+    // The read asks for the lower-cased id.
+    expect(reads.calls[0].in).toEqual([["id", [A]]]);
+  });
+
+  // A row that names no requested paper is not an answer to this read.
+  // Skipping it would turn a malformed answer into "not stored", which the
+  // deletion reports as "no longer in your library".
+  it.each([
+    ["a row with no id", [{}]],
+    ["a null row", [null]],
+    ["a row whose id is a number", [{ id: 123 }]],
+    ["a row whose id is null", [{ id: null }]],
+    ["a bare string instead of a row", [A]],
+    ["a row naming a paper that was not requested", [{ id: B }]],
+    ["a valid row beside a row with no id", [{ id: A }, {}]],
+    ["a valid row beside a row naming another paper", [{ id: A }, { id: B }]],
+  ])("fails closed on %s — never 'not stored'", async (_label, data) => {
+    reads.result = () => ({ data, error: null });
+
+    await expect(readStoredPaperIds(USER, [A])).resolves.toEqual({ ok: false });
+  });
+
+  it("fails closed when a later batch is malformed, even if an earlier one answered", async () => {
+    const ids = Array.from({ length: STORED_ID_READ_BATCH + 1 }, (_, i) => `${String(i).padStart(8, "0")}-0000-0000-0000-000000000000`);
+    let call = 0;
+    reads.result = (values) => (call++ === 0 ? { data: values.map((id) => ({ id })), error: null } : { data: [{}], error: null });
+
+    await expect(readStoredPaperIds(USER, ids)).resolves.toEqual({ ok: false });
+    expect(reads.calls).toHaveLength(2);
+  });
+
+  it("fails closed when a row names a paper from another batch", async () => {
+    const ids = Array.from({ length: STORED_ID_READ_BATCH + 1 }, (_, i) => `${String(i).padStart(8, "0")}-0000-0000-0000-000000000000`);
+    let call = 0;
+    // The second batch asks for the last id only; its answer names the first.
+    reads.result = (values) => (call++ === 0 ? { data: [], error: null } : { data: [{ id: ids[0] }], error: null });
+
+    await expect(readStoredPaperIds(USER, ids)).resolves.toEqual({ ok: false });
   });
 
   it("fails closed when the read throws", async () => {
@@ -228,6 +309,13 @@ describe("readStoredPaperIds", () => {
 
     await expect(readStoredPaperIds(USER, [A])).resolves.toEqual({ ok: false });
     // Without a session, RLS answers "no rows" — which would read as "deleted".
+    expect(reads.calls).toEqual([]);
+  });
+
+  it("does not read at all when the session lookup reports an error, whatever session it returns", async () => {
+    mockGetSession.mockResolvedValue({ data: { session: { user: { id: USER } } }, error: { message: "session refresh failed" } });
+
+    await expect(readStoredPaperIds(USER, [A])).resolves.toEqual({ ok: false });
     expect(reads.calls).toEqual([]);
   });
 });
@@ -422,6 +510,140 @@ describe("refreshLibraryQueries — a refetch that ran and succeeded, and nothin
 
     await expect(refreshLibraryQueries(client, USER)).resolves.toBe("incomplete");
   });
+
+  it.each([
+    ["succeeds", false, "refreshed"],
+    ["fails", true, "failed"],
+  ] as const)("ends its cache watch when the re-read %s", async (_label, failNext, expected) => {
+    let fail = false;
+    await observe(queryKeys.papers.count(USER), async () => {
+      if (fail) throw new Error("count failed");
+      return 5;
+    });
+    fail = failNext;
+    const subscriptions = watchCacheSubscriptions(client);
+
+    await expect(refreshLibraryQueries(client, USER)).resolves.toBe(expected);
+    expect(subscriptions.opened()).toBe(1);
+    expect(subscriptions.open()).toBe(0);
+  });
+
+  it("ends its cache watch as soon as its signal aborts, though the re-read it awaits has not answered, and then claims no refresh", async () => {
+    const key = queryKeys.papers.count(USER);
+    let held = Promise.resolve();
+    let release!: () => void;
+    await observe(key, () => held.then(() => 5));
+    held = new Promise<void>((resolve) => (release = resolve));
+    const subscriptions = watchCacheSubscriptions(client);
+    const owner = new AbortController();
+
+    const refreshing = refreshLibraryQueries(client, USER, owner.signal);
+    expect(subscriptions.open()).toBe(1);
+    owner.abort();
+
+    expect(subscriptions.open()).toBe(0);
+    expect(client.getQueryCache().hasListeners()).toBe(false);
+    expect(client.getQueryState(key)?.fetchStatus).toBe("fetching");
+    // The re-read answers later and lands in its query, but the watch that
+    // ended cannot record it, so the refresh claims nothing.
+    release();
+    await expect(refreshing).resolves.toBe("incomplete");
+    expect(client.getQueryState(key)).toMatchObject({ status: "success", fetchStatus: "idle", dataUpdateCount: 2 });
+    expect(subscriptions.opened()).toBe(1);
+    expect(subscriptions.open()).toBe(0);
+  });
+
+  it("claims no refresh once its signal has aborted, even if every answer landed before the refresh ended", async () => {
+    const key = queryKeys.papers.count(USER);
+    await observe(key, async () => 5);
+    const owner = new AbortController();
+
+    const refreshing = refreshLibraryQueries(client, USER, owner.signal);
+    // Subscribed after the refresh's own watch, so the watch notes the answer
+    // first; the owner then gives up before the refresh has ended.
+    unsubscribes.push(
+      client.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "success" && !event.action.manual) owner.abort();
+      }),
+    );
+
+    await expect(refreshing).resolves.toBe("incomplete");
+    expect(owner.signal.aborted).toBe(true);
+    expect(client.getQueryState(key)).toMatchObject({ status: "success", fetchStatus: "idle", dataUpdateCount: 2 });
+  });
+
+  it("reads nothing and watches nothing when its signal has already aborted", async () => {
+    const key = queryKeys.papers.count(USER);
+    let reads = 0;
+    await observe(key, async () => {
+      reads += 1;
+      return 5;
+    });
+    const subscriptions = watchCacheSubscriptions(client);
+    const owner = new AbortController();
+    owner.abort();
+
+    await expect(refreshLibraryQueries(client, USER, owner.signal)).resolves.toBe("incomplete");
+    expect(reads).toBe(1);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    expect(subscriptions.opened()).toBe(0);
+  });
+});
+
+describe("watchFetchedAnswers — the refresh's cache watch", () => {
+  let client: QueryClient;
+  const unsubscribes: (() => void)[] = [];
+
+  beforeEach(() => {
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  });
+
+  afterEach(() => {
+    unsubscribes.splice(0).forEach((u) => u());
+    client.clear();
+  });
+
+  async function observe(key: readonly unknown[], queryFn: () => Promise<unknown>) {
+    const observer = new QueryObserver(client, { queryKey: key, queryFn });
+    unsubscribes.push(observer.subscribe(() => {}));
+    await vi.waitFor(() => expect(client.getQueryState(key)?.status).toBe("success"));
+    return client.getQueryCache().find({ queryKey: key, exact: true })!;
+  }
+
+  it("notes the fetched answers of the queries it watches, and keeps nothing about any other query", async () => {
+    const mine = queryKeys.papers.count(USER);
+    const anotherUsers = queryKeys.papers.count("someone-else");
+    const notTheLibrary = ["unrelated", USER] as const;
+    const watched = await observe(mine, async () => 1);
+    await observe(anotherUsers, async () => 1);
+    await observe(notTheLibrary, async () => 1);
+    const watcher = watchFetchedAnswers(client, [watched]);
+
+    await Promise.all([mine, anotherUsers, notTheLibrary].map((queryKey) => client.refetchQueries({ queryKey, exact: true })));
+
+    // All three answered, but only the watched query was noted.
+    for (const queryKey of [mine, anotherUsers, notTheLibrary]) expect(client.getQueryState(queryKey)?.dataUpdateCount).toBe(2);
+    expect([...watcher.fetched]).toEqual([watched]);
+    watcher.stop();
+  });
+
+  it("stops for good: stopping twice is safe, and a later answer is neither watched nor noted", async () => {
+    const key = queryKeys.papers.count(USER);
+    const watched = await observe(key, async () => 1);
+    const subscriptions = watchCacheSubscriptions(client);
+    const watcher = watchFetchedAnswers(client, [watched]);
+    expect(subscriptions.open()).toBe(1);
+
+    watcher.stop();
+    watcher.stop();
+    expect(subscriptions.open()).toBe(0);
+    expect(client.getQueryCache().hasListeners()).toBe(false);
+
+    await client.refetchQueries({ queryKey: key, exact: true });
+    expect(client.getQueryState(key)?.dataUpdateCount).toBe(2);
+    expect(watcher.fetched.size).toBe(0);
+    expect(subscriptions.opened()).toBe(1);
+  });
 });
 
 describe("reconcilePaperDeletion", () => {
@@ -485,5 +707,168 @@ describe("reconcilePaperDeletion", () => {
     reads.result = () => ({ data: [], error: null });
 
     await expect(reconcilePaperDeletion(client, USER, [A], 50)).resolves.toEqual({ status: "unrefreshed", present: new Set() });
+  });
+
+  it("is 'unknown' when the read-back is malformed, never 'refreshed' with the paper absent", async () => {
+    await observeCount(async () => 3);
+    reads.result = () => ({ data: [{}], error: null });
+
+    await expect(reconcilePaperDeletion(client, USER, [A])).resolves.toEqual({ status: "unknown" });
+  });
+});
+
+/**
+ * The library refresh watches the QueryCache for its answers. That watch
+ * belongs to the reconciliation, which may stop waiting for the refresh (at
+ * the deadline, or when the exact-ID read fails first), so it must end when
+ * the reconciliation does, whether or not the refresh ever settles. These
+ * tests count real QueryCache subscriptions; the hook's restore guard has a
+ * watcher of its own, covered by group G of `paperDeletionOutcomes.test.tsx`.
+ */
+describe("reconcilePaperDeletion — the library refresh's cache watch ends with it", () => {
+  const COUNT_KEY = queryKeys.papers.count(USER);
+  let client: QueryClient;
+  let unsubscribe: () => void = () => {};
+  let releaseCount: () => void = () => {};
+
+  beforeEach(() => {
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    releaseCount = () => {};
+  });
+
+  afterEach(() => {
+    releaseCount();
+    unsubscribe();
+    client.clear();
+  });
+
+  /**
+   * The total count on screen, loaded once. After `hold(next)`, the database
+   * holds `next`, and each read answers, with the total stored when it began,
+   * only once `releaseCount` is called.
+   */
+  async function observeHeldCount() {
+    let total = 3;
+    let gate: Promise<void> | null = null;
+    const observer = new QueryObserver(client, {
+      queryKey: COUNT_KEY,
+      queryFn: async () => {
+        const atStart = total;
+        if (gate) await gate;
+        return atStart;
+      },
+    });
+    unsubscribe = observer.subscribe(() => {});
+    await vi.waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("success"));
+    return {
+      hold(next: number) {
+        total = next;
+        gate = new Promise<void>((resolve) => (releaseCount = resolve));
+      },
+    };
+  }
+
+  function expectWatchEnded(subscriptions: ReturnType<typeof watchCacheSubscriptions>) {
+    expect(subscriptions.opened()).toBe(1);
+    expect(subscriptions.open()).toBe(0);
+    expect(client.getQueryCache().hasListeners()).toBe(false);
+  }
+
+  it("at the deadline, with the library re-read still running: settles as before, and the watch has ended", async () => {
+    const count = await observeHeldCount();
+    const subscriptions = watchCacheSubscriptions(client);
+    count.hold(2);
+    reads.result = () => ({ data: [], error: null });
+
+    await expect(reconcilePaperDeletion(client, USER, [A], 50)).resolves.toEqual({ status: "unrefreshed", present: new Set() });
+
+    // Only the watch ended: the re-read it was waiting for still runs.
+    expect(client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("fetching");
+    expectWatchEnded(subscriptions);
+  });
+
+  it("a late answer after the deadline lands in its own query and nowhere else: the watch does not come back", async () => {
+    const count = await observeHeldCount();
+    const subscriptions = watchCacheSubscriptions(client);
+    count.hold(2);
+    reads.result = () => ({ data: [], error: null });
+    const outcome = await reconcilePaperDeletion(client, USER, [A], 50);
+    expectWatchEnded(subscriptions);
+
+    releaseCount();
+    await vi.waitFor(() => expect(client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("idle"));
+
+    // A useful late result still reaches its own cache...
+    expect(client.getQueryData(COUNT_KEY)).toBe(2);
+    // ...but no watch is opened again, and the settled outcome stands.
+    expectWatchEnded(subscriptions);
+    expect(outcome).toEqual({ status: "unrefreshed", present: new Set() });
+  });
+
+  it("an exact-ID read that fails at once ends the watch, though the library re-read still runs", async () => {
+    const count = await observeHeldCount();
+    const subscriptions = watchCacheSubscriptions(client);
+    count.hold(2);
+    reads.result = () => ({ data: null, error: { code: "", message: "TypeError: Failed to fetch" } });
+
+    // Long before the deadline: a failed read ends the reconciliation at once.
+    await expect(reconcilePaperDeletion(client, USER, [A], 60_000)).resolves.toEqual({ status: "unknown" });
+
+    expect(client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("fetching");
+    expectWatchEnded(subscriptions);
+  });
+
+  it("an exact-ID read that never answers ends the watch at the deadline, though the library re-read still runs", async () => {
+    const count = await observeHeldCount();
+    const subscriptions = watchCacheSubscriptions(client);
+    count.hold(2);
+    reads.hang = true;
+
+    await expect(reconcilePaperDeletion(client, USER, [A], 50)).resolves.toEqual({ status: "unknown" });
+
+    expect(client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("fetching");
+    expectWatchEnded(subscriptions);
+  });
+
+  it("an unexpected failure inside the reconciliation ends the watch too", async () => {
+    const count = await observeHeldCount();
+    const subscriptions = watchCacheSubscriptions(client);
+    count.hold(2);
+
+    // An id that is not a string makes the exact-ID read throw before it is
+    // sent. No step reports that by value, so the reconciliation leaves
+    // through its catch.
+    await expect(reconcilePaperDeletion(client, USER, [A, null as unknown as string], 60_000)).resolves.toEqual({ status: "unknown" });
+
+    expect(reads.calls).toEqual([]);
+    expect(client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("fetching");
+    expectWatchEnded(subscriptions);
+  });
+
+  it.each([
+    ["both reads succeed", "refresh", { status: "refreshed", present: new Set() }],
+    ["the library re-read fails", "fail", { status: "unrefreshed", present: new Set() }],
+    ["the library re-read pauses offline", "offline", { status: "unrefreshed", present: new Set() }],
+    ["the exact-ID read fails while the library re-read succeeds", "read-fails", { status: "unknown" }],
+  ] as const)("ends the watch when it settles normally: %s", async (_label, mode, expected) => {
+    let fail = false;
+    const observer = new QueryObserver(client, {
+      queryKey: COUNT_KEY,
+      queryFn: async () => {
+        if (fail) throw new Error("count failed");
+        return 3;
+      },
+    });
+    unsubscribe = observer.subscribe(() => {});
+    await vi.waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("success"));
+    const subscriptions = watchCacheSubscriptions(client);
+    reads.result = () => ({ data: [], error: null });
+    if (mode === "fail") fail = true;
+    if (mode === "offline") onlineManager.setOnline(false);
+    if (mode === "read-fails") reads.result = () => ({ data: null, error: { message: "read failed" } });
+
+    await expect(reconcilePaperDeletion(client, USER, [A], 5_000)).resolves.toEqual(expected);
+
+    expectWatchEnded(subscriptions);
   });
 });
