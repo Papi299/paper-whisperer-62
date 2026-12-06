@@ -300,7 +300,14 @@ describe("buildProviderInput — taxonomy bounds fail honestly", () => {
     expectFail(result, "input_too_large");
   });
 
-  it("keeps a realistic heavy account comfortably inside the payload budget", () => {
+  /**
+   * AI-ORGANIZATION-LIMITS-001A raised the counts this fixture is built from
+   * (to 500 Projects and 2,000 Tags) and the budget (to 300,000). At those
+   * counts the same short names measure ~192,000 characters, so "half the
+   * budget" is no longer the right yardstick; the representative academic
+   * library at both maxima is checked in `capacity.test.ts`.
+   */
+  it("keeps a realistic heavy account inside the payload budget, with headroom", () => {
     const projects = Array.from({ length: MAX_PROJECTS }, (_, i) => ({
       id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
       name: `Systematic review of topic ${i}`,
@@ -308,7 +315,7 @@ describe("buildProviderInput — taxonomy bounds fail honestly", () => {
     }));
     const tags = Array.from({ length: MAX_TAGS }, (_, i) => tag(i));
     const { serialized } = expectOk(build({ projects, tags }));
-    expect(serialized.length).toBeLessThan(MAX_PROVIDER_INPUT_CHARS / 2);
+    expect(serialized.length).toBeLessThan(MAX_PROVIDER_INPUT_CHARS * 0.7);
   });
 });
 

@@ -17,13 +17,15 @@
  *
  * ## Input bounds, and why these numbers
  *
- * The realistic worst case is a heavy user: ~100 Projects with short
- * descriptions and a few hundred Tags, plus one full abstract. That serializes
- * to roughly 15–20k characters, comfortably inside
- * `MAX_PROVIDER_INPUT_CHARS`. The per-entity limits exist so a single
- * pathological row (a 40 KB "description" pasted into a Project) cannot
- * dominate the request; the total limit exists so a merely-large-everything
- * account still cannot.
+ * The counts are a product decision (AI-ORGANIZATION-LIMITS-001A): up to 500
+ * Projects and 2,000 Tags, compared in full or not at all. A representative
+ * library at both maxima (academic Tag names averaging ~29 characters, ordinary
+ * one-sentence Project descriptions, a ~2,000-character abstract) serializes to
+ * about 244,000 characters, so the total bound below is sized for that rather
+ * than for the 100/200 library the first version assumed. The per-entity limits
+ * exist so a single pathological row (a 40 KB "description" pasted into a
+ * Project) cannot dominate the request; the total limit exists so a
+ * merely-large-everything account still cannot.
  *
  * Neither `projects.name` nor `tags.name` has a length constraint in the
  * database, so a name *can* exceed `MAX_PROJECT_NAME_LENGTH`. That case fails
@@ -42,10 +44,10 @@ export const MAX_STUDY_TYPE_LENGTH = 200;
 
 // ── Input bounds: the caller's taxonomy ───────────────────────────────────
 
-export const MAX_PROJECTS = 100;
+export const MAX_PROJECTS = 500;
 export const MAX_PROJECT_NAME_LENGTH = 200;
 export const MAX_PROJECT_DESCRIPTION_LENGTH = 500;
-export const MAX_TAGS = 200;
+export const MAX_TAGS = 2_000;
 export const MAX_TAG_NAME_LENGTH = 200;
 
 /**
@@ -60,8 +62,69 @@ export const MAX_CURRENT_TAG_IDS = MAX_TAGS;
  * Hard ceiling on the serialized provider payload. Checked on the exact string
  * that would be sent, after every per-field bound has already passed, so no
  * combination of individually-legal fields can exceed it.
+ *
+ * The unit is the JavaScript string length of `JSON.stringify(input)` — UTF-16
+ * code units — exactly as before. It is a size bound, NOT a token count, and it
+ * is deliberately not converted into one: every provider tokenizes differently
+ * and documents only rough averages (Google and OpenAI ~4 characters per token
+ * for English; Anthropic ~2.5 for its current tokenizer).
+ *
+ * Why 300,000 (AI-ORGANIZATION-LIMITS-001A; it was 60,000):
+ *
+ *   * It is what the approved counts need in practice. The representative
+ *     500-Project / 2,000-Tag academic library measures ~244,000; the same
+ *     library with every Project described ~262,000. 60,000 could not hold
+ *     2,000 Tags even with one-character names (the JSON framing alone is ~46
+ *     characters per Tag).
+ *   * It fits every catalog model even on a deliberately pessimistic token
+ *     bound. One UTF-16 unit serializes to at most 3 UTF-8 bytes, and a
+ *     byte-level tokenizer spends at most one token per byte, so 300,000 units
+ *     cannot exceed ~900,000 tokens, plus the ~3,600 ASCII characters of
+ *     instruction and schema. That is an engineering bound — no provider
+ *     documents its tokenizer — and it is under the smallest documented INPUT
+ *     limit in the catalog (922,000 tokens for gpt-6.1-sol; 1,048,576 for the
+ *     Gemini Flash models; a 1M context for both Claude 5.5 models). Realistic
+ *     academic text is far below it: at the providers' published averages the
+ *     representative library is an estimated ~60,000–100,000 tokens.
+ *   * A request a provider still refuses as too long fails like any other
+ *     provider error: one refunded unit and the neutral message. Nothing is
+ *     truncated on the way.
+ *
+ * It is not a promise that every combination of maximum-length fields fits:
+ * 500 Projects with 500-character descriptions plus 2,000 Tags exceed it, and
+ * are refused with `input_too_large` before any unit is spent.
  */
-export const MAX_PROVIDER_INPUT_CHARS = 60_000;
+export const MAX_PROVIDER_INPUT_CHARS = 300_000;
+
+// ── Taxonomy retrieval ────────────────────────────────────────────────────
+
+/**
+ * Rows requested per taxonomy page: 1,000, Supabase's default for the Data
+ * API's `max_rows`. That default is Supabase's, not PostgREST's (PostgREST's own
+ * `db-max-rows` is unlimited unless configured). Locally it applies because
+ * `supabase/config.toml` has no `[api]` block; a hosted project sets it in its
+ * dashboard API settings, which this repository does not record.
+ *
+ * The loader never relies on it. PostgREST silently caps any response at
+ * `max_rows`, so a page shorter than requested proves nothing — the read ends
+ * only on an EMPTY page or once one row past the supported maximum has been
+ * seen. A lower server ceiling therefore costs extra pages (and, past the page
+ * budget below, a fail-closed error), never a silently partial library.
+ */
+export const TAXONOMY_PAGE_SIZE = 1_000;
+
+/**
+ * The most requests one taxonomy read may make before it fails closed.
+ *
+ * A complete read of up to `max` rows at full pages takes at most
+ * `ceil(max / TAXONOMY_PAGE_SIZE)` non-empty pages plus the empty page that
+ * proves the end, and detecting row `max + 1` takes at most
+ * `ceil((max + 1) / TAXONOMY_PAGE_SIZE)`. `ceil((max + 1) / size) + 1` covers
+ * both: 4 requests for Tags and 2 for Projects at the current bounds.
+ */
+export function taxonomyPageBudget(max: number): number {
+  return Math.ceil((max + 1) / TAXONOMY_PAGE_SIZE) + 1;
+}
 
 // ── Output bounds: what may come back ─────────────────────────────────────
 

@@ -80,6 +80,14 @@ function fail(reason: string, message: string): BuildProviderInputResult {
 }
 
 /**
+ * A count as the user reads it ("2,000", not "2000"). Locale-independent on
+ * purpose: the Edge runtime's default locale is not a product decision.
+ */
+export function formatCount(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/**
  * Deterministic ordering for ref assignment: normalized name first (the same
  * key the database's per-user unique index uses), id as the tie-break so the
  * comparison is total even for two rows that somehow share a name.
@@ -124,14 +132,14 @@ export function buildProviderInput(params: {
   if (projects.length > MAX_PROJECTS) {
     return fail(
       "taxonomy_too_large",
-      `Suggestions support up to ${MAX_PROJECTS} Projects, and this account has more. ` +
+      `Suggestions support up to ${formatCount(MAX_PROJECTS)} Projects, and this account has more. ` +
         `Suggestions are unavailable rather than being based on part of your library.`,
     );
   }
   if (tags.length > MAX_TAGS) {
     return fail(
       "taxonomy_too_large",
-      `Suggestions support up to ${MAX_TAGS} Tags, and this account has more. ` +
+      `Suggestions support up to ${formatCount(MAX_TAGS)} Tags, and this account has more. ` +
         `Suggestions are unavailable rather than being based on part of your library.`,
     );
   }

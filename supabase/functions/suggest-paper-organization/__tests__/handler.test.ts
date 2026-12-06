@@ -15,7 +15,18 @@ import {
   type CallerClient,
   type SuggestOrganizationDeps,
 } from "../handler.ts";
-import { NEUTRAL_SUGGESTIONS_UNAVAILABLE_MESSAGE, MAX_PROJECTS } from "../contract.ts";
+import {
+  NEUTRAL_SUGGESTIONS_UNAVAILABLE_MESSAGE,
+  MAX_PROJECT_DESCRIPTION_LENGTH,
+  MAX_PROJECTS,
+} from "../contract.ts";
+import {
+  ACADEMIC_DRAFT,
+  academicLibrary,
+  fixtureUuid,
+  PROJECT_ID_PREFIX,
+  TAG_ID_PREFIX,
+} from "./fixtures/academicLibrary.ts";
 import { resolveSystemDefaultAiModel } from "../../_shared/aiProviderRegistry.ts";
 import type { AiUsageEventInsertClient } from "../../_shared/aiUsageTelemetry.ts";
 import type { AiQuotaRefundClient } from "../../_shared/aiQuotaRefund.ts";
@@ -148,6 +159,22 @@ interface QueryRecord {
   filters: Array<[string, string]>;
   terminal: "limit" | "maybeSingle";
   limit?: number;
+  /** AI-ORGANIZATION-LIMITS-001A: the keyset cursor (`column > value`), if any. */
+  gt?: [string, string];
+  /** AI-ORGANIZATION-LIMITS-001A: the requested order, if any. */
+  order?: { column: string; ascending: boolean };
+  /** How many rows the fake answered this page with. */
+  returned?: number;
+}
+
+/** What a taxonomy page hook sees: the request, and the honest answer. */
+interface TaxonomyPageContext {
+  table: "projects" | "tags";
+  /** 0-based index of this request among this table's requests. */
+  page: number;
+  want: number;
+  cursor: string | null;
+  honest: Array<Record<string, unknown>>;
 }
 
 interface Harness {
@@ -226,6 +253,24 @@ interface HarnessOptions {
    * because no server key is available.
    */
   usageWrite?: "ok" | "rejected" | "throws" | "no_key";
+  /**
+   * AI-ORGANIZATION-LIMITS-001A. The simulated PostgREST `max_rows`: no page
+   * ever carries more rows than this, whatever `limit` asked for. Default
+   * 1,000, Supabase's default (PostgREST's own default is unlimited).
+   */
+  maxRows?: number;
+  /**
+   * AI-ORGANIZATION-LIMITS-001A. Replace one taxonomy page's answer — a later
+   * page failing, a malformed body, a server that ignores the cursor. Return
+   * `undefined` to let the honest answer through.
+   */
+  taxonomyPage?: (context: TaxonomyPageContext) => { data: unknown; error: unknown } | undefined;
+  /**
+   * AI-ORGANIZATION-LIMITS-001A. A provider that READS the request: given the
+   * exact serialized input the handler sent, return the model's JSON answer.
+   * Used where the answer has to name a ref only this request assigned.
+   */
+  providerResponder?: (serializedInput: string) => unknown;
 }
 
 /** Wrap an object so any property outside `allowed` records a violation and throws. */
@@ -279,7 +324,12 @@ function makeHarness(options: HarnessOptions = {}): Harness {
 
   const queue = [...(options.responses ?? [])];
   let last: Response | Error | undefined;
-  const fetchImpl = vi.fn(async () => {
+  const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (options.providerResponder) {
+      // The Gemini envelope carries the serialized input as the one user part.
+      const envelope = JSON.parse(String(init?.body ?? "{}"));
+      return geminiOk(options.providerResponder(envelope.contents[0].parts[0].text));
+    }
     const next = queue.shift() ?? last;
     last = next;
     if (next === undefined) throw new Error("no provider response configured");
@@ -306,20 +356,50 @@ function makeHarness(options: HarnessOptions = {}): Harness {
                   record.filters.push([column, value]);
                   return builder;
                 },
+                gt(column: string, value: string) {
+                  record.gt = [column, value];
+                  return builder;
+                },
+                order(column: string, options: { ascending: boolean }) {
+                  record.order = { column, ascending: options.ascending };
+                  return builder;
+                },
                 limit(count: number) {
                   record.terminal = "limit";
                   record.limit = count;
                   queries.push(record);
-                  if (table === "projects") {
-                    return Promise.resolve({
-                      data: options.projectsError ? null : projects,
-                      error: options.projectsError ?? null,
+                  const isProjects = table === "projects";
+                  const pageError = isProjects ? options.projectsError : options.tagsError;
+                  if (pageError) return Promise.resolve({ data: null, error: pageError });
+
+                  // PostgREST, honestly: the keyset filter, then the order,
+                  // then the smaller of `limit` and the server's `max_rows`.
+                  const source = (isProjects ? projects : tags) as Array<Record<string, unknown>>;
+                  let rows = [...source];
+                  if (record.gt) {
+                    const [column, value] = record.gt;
+                    rows = rows.filter((row) => String(row[column]) > value);
+                  }
+                  if (record.order) {
+                    const { column, ascending } = record.order;
+                    rows.sort((a, b) => {
+                      const x = String(a[column]);
+                      const y = String(b[column]);
+                      return (x < y ? -1 : x > y ? 1 : 0) * (ascending ? 1 : -1);
                     });
                   }
-                  return Promise.resolve({
-                    data: options.tagsError ? null : tags,
-                    error: options.tagsError ?? null,
+                  const honest = rows.slice(0, Math.min(count, options.maxRows ?? 1_000));
+                  const page = queries.filter((q) => q.table === table && q.terminal === "limit").length - 1;
+                  const override = options.taxonomyPage?.({
+                    table: isProjects ? "projects" : "tags",
+                    page,
+                    want: count,
+                    cursor: record.gt?.[1] ?? null,
+                    honest,
                   });
+                  const answer = override ?? { data: honest, error: null };
+                  record.returned = Array.isArray(answer.data) ? answer.data.length : undefined;
+                  return Promise.resolve(answer);
                 },
                 maybeSingle() {
                   record.terminal = "maybeSingle";
@@ -342,7 +422,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
                   });
                 },
               },
-              ["eq", "limit", "maybeSingle"],
+              ["eq", "gt", "order", "limit", "maybeSingle"],
               forbidden,
             );
             return builder;
@@ -775,6 +855,443 @@ describe("taxonomy loading", () => {
     expect(response.status).toBe(500);
     expect((await response.json()).error).toBe("internal_error");
     expect(harness.rpcCalls).toEqual([]);
+  });
+});
+
+// ── 5b. Taxonomy capacity and paged retrieval — AI-ORGANIZATION-LIMITS-001A ──
+//
+// The approved capacity is 500 Projects and 2,000 Tags, read to completion in
+// keyset pages and compared in full or not at all. These run the real handler
+// against the fake client above, which pages HONESTLY: it applies the cursor,
+// the order and the smaller of `limit` and a simulated PostgREST `max_rows`,
+// so a loader that trusted one oversized `limit` would see only 1,000 rows
+// here, exactly as it did against the local Supabase stack at its default
+// `max_rows`.
+
+const shortTag = (i: number) => ({ id: fixtureUuid(TAG_ID_PREFIX, i), name: `t${i}` });
+const shortProject = (i: number) => ({
+  id: fixtureUuid(PROJECT_ID_PREFIX, i),
+  name: `p${i}`,
+  description: null,
+});
+const manyTags = (count: number) => Array.from({ length: count }, (_, i) => shortTag(i));
+const manyProjects = (count: number) => Array.from({ length: count }, (_, i) => shortProject(i));
+
+/** The representative academic library at both maxima; ids sort in index order. */
+const LIBRARY = academicLibrary(2_000, 500);
+
+const TAGS_TOO_MANY =
+  "Suggestions support up to 2,000 Tags, and this account has more. " +
+  "Suggestions are unavailable rather than being based on part of your library.";
+const PROJECTS_TOO_MANY =
+  "Suggestions support up to 500 Projects, and this account has more. " +
+  "Suggestions are unavailable rather than being based on part of your library.";
+
+interface SentEntity {
+  ref: string;
+  name: string;
+  description?: string;
+  alreadySelected: boolean;
+}
+
+/** The serialized provider input the handler actually sent, parsed. */
+function sentInput(harness: Harness): { existingProjects: SentEntity[]; existingTags: SentEntity[] } {
+  const envelope = JSON.parse(sentBody(harness));
+  return JSON.parse(envelope.contents[0].parts[0].text);
+}
+
+/** The ref THIS request assigned to the entity called `name`. */
+function refFor(serializedInput: string, kind: "existingProjects" | "existingTags", name: string): string {
+  const entries = JSON.parse(serializedInput)[kind] as SentEntity[];
+  const hit = entries.find((entry) => entry.name === name);
+  if (!hit) throw new Error(`no ${kind} entry named ${name}`);
+  return hit.ref;
+}
+
+/** Every page one taxonomy table was read with, in order. */
+const pages = (harness: Harness, table: "projects" | "tags") =>
+  harness.queries
+    .filter((q) => q.table === table)
+    .map((q) => ({ limit: q.limit, after: q.gt?.[1] ?? null, returned: q.returned }));
+
+/** Nothing was spent and nothing reached a provider. */
+function expectNothingSpent(harness: Harness): void {
+  expect(harness.rpcCalls).toEqual([]);
+  expect(harness.fetchImpl).not.toHaveBeenCalled();
+  expect(harness.usage.inserts).toEqual([]);
+}
+
+/** Exactly one unit was consumed, none refunded, and one provider call made. */
+function expectOneUnitOneCall(harness: Harness): void {
+  expect(quotaRpcs(harness)).toEqual(["consume_ai_quota"]);
+  expect(harness.fetchImpl).toHaveBeenCalledTimes(1);
+}
+
+describe("taxonomy capacity — Tag count boundaries", () => {
+  it.each([200, 201, 1_000, 1_001, 1_999, 2_000])(
+    "accepts %i Tags and sends every one of them, once",
+    async (count) => {
+      const harness = makeHarness({ tags: manyTags(count), responses: [geminiOk(EMPTY_SUGGESTIONS)] });
+      const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+      expect(response.status).toBe(200);
+      expectOneUnitOneCall(harness);
+      const sent = sentInput(harness).existingTags;
+      expect(sent).toHaveLength(count);
+      expect(new Set(sent.map((t) => t.name))).toEqual(new Set(manyTags(count).map((t) => t.name)));
+      expect(new Set(sent.map((t) => t.ref)).size).toBe(count);
+    },
+  );
+
+  it("refuses 2,001 Tags before any quota or provider work, having read 2,001 rows", async () => {
+    const harness = makeHarness({ tags: manyTags(2_001) });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: "invalid_request",
+      message: TAGS_TOO_MANY,
+      reason: "taxonomy_too_large",
+    });
+    expectNothingSpent(harness);
+    expect(pages(harness, "tags").map((p) => [p.limit, p.returned])).toEqual([
+      [1_000, 1_000],
+      [1_000, 1_000],
+      [1, 1],
+    ]);
+  });
+
+  it("stops at row 2,001 of a much larger library instead of reading all of it", async () => {
+    const harness = makeHarness({ tags: manyTags(5_000) });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect((await response.json()).reason).toBe("taxonomy_too_large");
+    const read = pages(harness, "tags").reduce((sum, p) => sum + (p.returned ?? 0), 0);
+    expect(read).toBe(2_001);
+    expectNothingSpent(harness);
+  });
+});
+
+describe("taxonomy capacity — Project count boundaries", () => {
+  it.each([100, 101, 499, 500])("accepts %i Projects and sends every one of them, once", async (count) => {
+    const harness = makeHarness({ projects: manyProjects(count), responses: [geminiOk(EMPTY_SUGGESTIONS)] });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(200);
+    expectOneUnitOneCall(harness);
+    const sent = sentInput(harness).existingProjects;
+    expect(sent).toHaveLength(count);
+    expect(new Set(sent.map((p) => p.name))).toEqual(new Set(manyProjects(count).map((p) => p.name)));
+  });
+
+  it("refuses 501 Projects before any quota or provider work", async () => {
+    const harness = makeHarness({ projects: manyProjects(501) });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: "invalid_request",
+      message: PROJECTS_TOO_MANY,
+      reason: "taxonomy_too_large",
+    });
+    expectNothingSpent(harness);
+    expect(pages(harness, "projects").map((p) => [p.limit, p.returned])).toEqual([[501, 501]]);
+  });
+});
+
+describe("taxonomy capacity — the representative library at both maxima", () => {
+  it("sends the complete 2,000-Tag / 500-Project library exactly once, with the selection marked", async () => {
+    // Selected rows on both sides of every old boundary, and the last of each.
+    const selectedTags = [LIBRARY.tags[150], LIBRARY.tags[1_500], LIBRARY.tags[1_999]];
+    const selectedProjects = [LIBRARY.projects[50], LIBRARY.projects[499]];
+    const harness = makeHarness({ ...LIBRARY, responses: [geminiOk(EMPTY_SUGGESTIONS)] });
+    const response = await handleSuggestOrganizationRequest(
+      request(
+        validBody({
+          draft: ACADEMIC_DRAFT,
+          currentTagIds: selectedTags.map((t) => t.id),
+          currentProjectIds: selectedProjects.map((p) => p.id),
+        }),
+      ),
+      harness.deps,
+    );
+    expect(response.status).toBe(200);
+    expectOneUnitOneCall(harness);
+
+    const sent = sentInput(harness);
+    // Complete, and no row twice.
+    expect(sent.existingTags.map((t) => t.name).sort()).toEqual(LIBRARY.tags.map((t) => t.name).sort());
+    expect(sent.existingProjects.map((p) => p.name).sort()).toEqual(
+      LIBRARY.projects.map((p) => p.name).sort(),
+    );
+    expect(new Set(sent.existingTags.map((t) => t.ref))).toEqual(
+      new Set(Array.from({ length: 2_000 }, (_, i) => `T${i + 1}`)),
+    );
+    expect(new Set(sent.existingProjects.map((p) => p.ref))).toEqual(
+      new Set(Array.from({ length: 500 }, (_, i) => `P${i + 1}`)),
+    );
+    // Exactly the selected rows are marked, wherever they sat.
+    expect(sent.existingTags.filter((t) => t.alreadySelected).map((t) => t.name).sort()).toEqual(
+      selectedTags.map((t) => t.name).sort(),
+    );
+    expect(sent.existingProjects.filter((p) => p.alreadySelected).map((p) => p.name).sort()).toEqual(
+      selectedProjects.map((p) => p.name).sort(),
+    );
+    // No database id of any kind reached the provider.
+    expect(sentBody(harness)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(harness.forbidden).toEqual([]);
+  });
+
+  it("accepts selection arrays at both new bounds", async () => {
+    const harness = makeHarness({ ...LIBRARY, responses: [geminiOk(EMPTY_SUGGESTIONS)] });
+    const response = await handleSuggestOrganizationRequest(
+      request(
+        validBody({
+          draft: ACADEMIC_DRAFT,
+          currentTagIds: LIBRARY.tags.map((t) => t.id),
+          currentProjectIds: LIBRARY.projects.map((p) => p.id),
+        }),
+      ),
+      harness.deps,
+    );
+    expect(response.status).toBe(200);
+    const sent = sentInput(harness);
+    expect(sent.existingTags.every((t) => t.alreadySelected)).toBe(true);
+    expect(sent.existingProjects.every((p) => p.alreadySelected)).toBe(true);
+  });
+
+  it("refuses the same library when it no longer fits the input budget, before any spend", async () => {
+    const projects = LIBRARY.projects.map((p) => ({
+      ...p,
+      description: "d".repeat(MAX_PROJECT_DESCRIPTION_LENGTH),
+    }));
+    const harness = makeHarness({ projects, tags: LIBRARY.tags });
+    const response = await handleSuggestOrganizationRequest(
+      request(validBody({ draft: ACADEMIC_DRAFT })),
+      harness.deps,
+    );
+    expect(response.status).toBe(400);
+    expect((await response.json()).reason).toBe("input_too_large");
+    expectNothingSpent(harness);
+    expect(harness.logs).toContain(
+      "suggest-organization outcome=input_rejected reason=input_too_large projects=500 tags=2000",
+    );
+  });
+});
+
+describe("taxonomy capacity — identities beyond every old boundary stay resolvable", () => {
+  const beyond200 = LIBRARY.tags[250]; // past the previous 200-Tag bound
+  const beyond1000 = LIBRARY.tags[1_234]; // on the second 1,000-row retrieval page
+  const lastTag = LIBRARY.tags[1_999]; // the 2,000th: the final Tag at the new limit
+  const beyond100 = LIBRARY.projects[180]; // past the previous 100-Project bound
+  const lastProject = LIBRARY.projects[499]; // the 500th: the final Project at the new limit
+
+  it("returns existing suggestions with the server's own ids and names", async () => {
+    const harness = makeHarness({
+      ...LIBRARY,
+      providerResponder: (input) => ({
+        existingProjects: [beyond100, lastProject].map((p) => ({
+          ref: refFor(input, "existingProjects", p.name),
+          reason: "Fits.",
+        })),
+        existingTags: [beyond200, beyond1000, lastTag].map((t) => ({
+          ref: refFor(input, "existingTags", t.name),
+          reason: "Fits.",
+        })),
+        newProjects: [],
+        newTags: [],
+      }),
+    });
+    const response = await handleSuggestOrganizationRequest(
+      request(validBody({ draft: ACADEMIC_DRAFT })),
+      harness.deps,
+    );
+    expect(response.status).toBe(200);
+    expectOneUnitOneCall(harness);
+    const body = await response.json();
+    expect(body.existingTags).toEqual(
+      [beyond200, beyond1000, lastTag].map((t) => ({ id: t.id, name: t.name, reason: "Fits." })),
+    );
+    expect(body.existingProjects).toEqual(
+      [beyond100, lastProject].map((p) => ({ id: p.id, name: p.name, reason: "Fits." })),
+    );
+  });
+
+  it("reconciles a 'new' Tag that already exists on a later database page", async () => {
+    // A second-page Tag short enough to stay a legal new-Tag name when padded.
+    const existing = LIBRARY.tags.slice(1_000).find((t) => t.name.length <= 40);
+    if (!existing) throw new Error("fixture has no short second-page Tag");
+    const harness = makeHarness({
+      ...LIBRARY,
+      providerResponder: () => ({
+        existingProjects: [],
+        existingTags: [],
+        newProjects: [],
+        newTags: [{ name: `  ${existing.name.toUpperCase()} `, reason: "Worth adding." }],
+      }),
+    });
+    const response = await handleSuggestOrganizationRequest(
+      request(validBody({ draft: ACADEMIC_DRAFT })),
+      harness.deps,
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.newTags).toEqual([]);
+    expect(body.existingTags).toEqual([{ id: existing.id, name: existing.name, reason: "Worth adding." }]);
+  });
+
+  it.each([
+    ["a Tag ref one past the last Tag", { existingTags: [{ ref: "T2001", reason: "x" }] }],
+    ["a Project ref one past the last Project", { existingProjects: [{ ref: "P501", reason: "x" }] }],
+    ["a database id in place of a ref", { existingTags: [{ ref: LIBRARY.tags[1_500].id, reason: "x" }] }],
+    ["another user's Tag id", { existingTags: [{ ref: "99999999-9999-4999-8999-999999999999", reason: "x" }] }],
+  ])("still rejects %s, and refunds the unit", async (_label, partial) => {
+    const harness = makeHarness({
+      ...LIBRARY,
+      providerResponder: () => ({ ...EMPTY_SUGGESTIONS, ...partial }),
+    });
+    const response = await handleSuggestOrganizationRequest(
+      request(validBody({ draft: ACADEMIC_DRAFT })),
+      harness.deps,
+    );
+    expect(response.status).toBe(500);
+    expect((await response.json()).error).toBe("suggestions_unavailable");
+    expect(quotaRpcs(harness)).toEqual(["consume_ai_quota", "refund_ai_quota"]);
+  });
+});
+
+describe("taxonomy retrieval — keyset pages, read to an empty page", () => {
+  it("reads 2,000 Tags as id-ordered keyset pages, each scoped to the caller", async () => {
+    const harness = makeHarness({ ...LIBRARY, responses: [geminiOk(EMPTY_SUGGESTIONS)] });
+    await handleSuggestOrganizationRequest(request(validBody({ draft: ACADEMIC_DRAFT })), harness.deps);
+    expect(pages(harness, "tags")).toEqual([
+      { limit: 1_000, after: null, returned: 1_000 },
+      { limit: 1_000, after: LIBRARY.tags[999].id, returned: 1_000 },
+      { limit: 1, after: LIBRARY.tags[1_999].id, returned: 0 },
+    ]);
+    expect(pages(harness, "projects")).toEqual([
+      { limit: 501, after: null, returned: 500 },
+      { limit: 1, after: LIBRARY.projects[499].id, returned: 0 },
+    ]);
+    for (const q of harness.queries.filter((x) => x.table === "tags" || x.table === "projects")) {
+      expect(q.filters).toEqual([["user_id", USER_ID]]);
+      expect(q.order).toEqual({ column: "id", ascending: true });
+    }
+  });
+
+  it.each([
+    [999, [999, 0]],
+    [1_000, [1_000, 0]],
+    [1_001, [1_000, 1, 0]],
+  ])("handles %i Tags at the page boundary completely", async (count, returned) => {
+    const harness = makeHarness({ tags: manyTags(count), responses: [geminiOk(EMPTY_SUGGESTIONS)] });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(200);
+    expect(pages(harness, "tags").map((p) => p.returned)).toEqual(returned);
+    expect(sentInput(harness).existingTags).toHaveLength(count);
+  });
+
+  it("does not mistake a short page for the end when the server's row ceiling is below the page size", async () => {
+    const harness = makeHarness({
+      tags: manyTags(1_500),
+      maxRows: 700,
+      responses: [geminiOk(EMPTY_SUGGESTIONS)],
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(200);
+    expect(pages(harness, "tags").map((p) => [p.limit, p.returned])).toEqual([
+      [1_000, 700],
+      [1_000, 700],
+      [601, 100],
+      [501, 0],
+    ]);
+    expect(sentInput(harness).existingTags).toHaveLength(1_500);
+  });
+
+  it("fails closed, before any spend, when a low row ceiling would need more pages than the budget", async () => {
+    const harness = makeHarness({ tags: manyTags(2_000), maxRows: 300 });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(500);
+    expect((await response.json()).error).toBe("internal_error");
+    expect(harness.errors).toContain(
+      "suggest-organization taxonomy_load_failed entity=tags reason=page_budget_exhausted",
+    );
+    expect(pages(harness, "tags")).toHaveLength(4);
+    expectNothingSpent(harness);
+  });
+
+  it.each([1, 2])("fails closed when Tag page %i fails, and sends nothing partial", async (failing) => {
+    const harness = makeHarness({
+      tags: manyTags(2_000),
+      taxonomyPage: ({ table, page }) =>
+        table === "tags" && page === failing ? { data: null, error: { message: "connection reset" } } : undefined,
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(500);
+    expect((await response.json()).error).toBe("internal_error");
+    expect(harness.errors).toContain("suggest-organization taxonomy_load_failed entity=tags reason=query_failed");
+    expectNothingSpent(harness);
+  });
+
+  const badRow = (honest: Array<Record<string, unknown>>, patch: Record<string, unknown> | null) =>
+    honest.map((row, i) => (i === 3 ? (patch === null ? null : { ...row, ...patch }) : row));
+
+  it.each<[string, (honest: Array<Record<string, unknown>>, want: number) => unknown, string]>([
+    ["a page that is not an array", () => ({ rows: [] }), "malformed_page"],
+    [
+      "a page longer than it asked for",
+      // want + 1 rows, so the length check alone can catch it.
+      (honest, want) => Array.from({ length: want + 1 }, (_, i) => honest[i % honest.length]),
+      "malformed_page",
+    ],
+    ["a row that is not an object", (honest) => badRow(honest, null), "malformed_row"],
+    ["a row without a string name", (honest) => badRow(honest, { name: 42 }), "malformed_row"],
+    ["a row whose id is not a canonical uuid", (honest) => badRow(honest, { id: "NOT-A-UUID" }), "malformed_row"],
+    [
+      "an upper-case id the cursor cannot order",
+      (honest) => badRow(honest, { id: String(honest[3].id).toUpperCase() }),
+      "malformed_row",
+    ],
+    ["a duplicated row", (honest) => honest.map((row, i) => (i === 4 ? honest[3] : row)), "non_progressing_page"],
+    ["a page out of id order", (honest) => [...honest].reverse(), "non_progressing_page"],
+  ])("fails closed on %s on the second page", async (_label, corrupt, reason) => {
+    const harness = makeHarness({
+      tags: manyTags(1_500),
+      taxonomyPage: ({ table, page, honest, want }) =>
+        table === "tags" && page === 1 ? { data: corrupt(honest, want), error: null } : undefined,
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(500);
+    expect(harness.errors).toContain(`suggest-organization taxonomy_load_failed entity=tags reason=${reason}`);
+    expectNothingSpent(harness);
+  });
+
+  it("fails closed on a server that ignores the cursor and repeats the first page", async () => {
+    let first: unknown = null;
+    const harness = makeHarness({
+      tags: manyTags(1_500),
+      taxonomyPage: ({ table, page, honest }) => {
+        if (table !== "tags") return undefined;
+        if (page === 0) first = honest;
+        return page === 1 ? { data: first, error: null } : undefined;
+      },
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(500);
+    expect(harness.errors).toContain(
+      "suggest-organization taxonomy_load_failed entity=tags reason=non_progressing_page",
+    );
+    expectNothingSpent(harness);
+  });
+
+  it("fails closed on a later Projects page too", async () => {
+    const harness = makeHarness({
+      projects: manyProjects(300),
+      maxRows: 200,
+      taxonomyPage: ({ table, page }) =>
+        table === "projects" && page === 1 ? { data: null, error: { message: "timeout" } } : undefined,
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(500);
+    expect(harness.errors).toContain(
+      "suggest-organization taxonomy_load_failed entity=projects reason=query_failed",
+    );
+    expectNothingSpent(harness);
   });
 });
 
@@ -1813,11 +2330,16 @@ describe("model routing", () => {
   it("leaves ownership, taxonomy loading and the provider payload untouched", async () => {
     const harness = routing({ ...MODEL_35 });
     await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
-    // The three domain reads still happen, in order, scoped to the caller.
+    // The three domain reads still happen, in order, scoped to the caller. Since
+    // AI-ORGANIZATION-LIMITS-001A each taxonomy read is paged and ends only on
+    // an EMPTY page, so the two-row fixture costs two requests per table.
     const domain = harness.queries.filter((q) => ["papers", "projects", "tags"].includes(q.table));
-    expect(domain.map((q) => q.table)).toEqual(["papers", "projects", "tags"]);
+    expect(domain.map((q) => q.table)).toEqual(["papers", "projects", "projects", "tags", "tags"]);
     expect(domain[0].filters).toEqual([["id", PAPER_ID], ["user_id", USER_ID]]);
     expect(domain[1].limit).toBe(MAX_PROJECTS + 1);
+    expect(domain.slice(1).every((q) => q.filters.some(([c, v]) => c === "user_id" && v === USER_ID))).toBe(
+      true,
+    );
     // The payload still carries ephemeral refs and no database ids.
     const body = sentBody(harness);
     expect(body).toContain("P1");
