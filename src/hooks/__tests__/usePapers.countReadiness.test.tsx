@@ -101,7 +101,15 @@ beforeEach(() => {
     if (table === "projects" || table === "tags") return listStub();
     throw new Error(`unexpected table read: ${table}`);
   });
-  mockRpc.mockResolvedValue({ data: [], error: null });
+  // Every RPC answers with no rows, except paper deletion, which answers the
+  // way the database does: one row confirming how many papers it deleted
+  // (PAPERLUME-PAPER-DELETION-RELIABILITY-001C treats any other answer as
+  // unconfirmed).
+  mockRpc.mockImplementation(async (name: string, args?: { p_paper_ids?: string[] }) =>
+    name === "delete_papers_with_attachment_cleanup"
+      ? { data: [{ deleted_count: args?.p_paper_ids?.length ?? 0, queued_count: 0 }], error: null }
+      : { data: [], error: null },
+  );
 });
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -620,5 +628,57 @@ describe("deleting the last visible paper while the library size is unknown", ()
       await screen.findByRole("heading", { name: /build your research library/i }),
     ).toBeInTheDocument();
     expect(client.getQueryData(COUNT_KEY)).toBe(0);
+  });
+
+  /**
+   * PAPERLUME-PAPER-DELETION-RELIABILITY-001C. The same last paper, but the
+   * deletion's answer is lost and the check that follows cannot read the paper
+   * back (this stub has no session to read with). Nothing may treat the
+   * unconfirmed deletion as an empty library: the count is never lowered on a
+   * guess, onboarding never appears, and the paper is shown again.
+   */
+  it("never shows onboarding or a zero count for an unconfirmed delete whose check fails", async () => {
+    render(<DeleteHarness />, { wrapper });
+    await screen.findByRole("button", { name: "delete-the-row" });
+    await act(async () => {
+      countGate.resolve({ count: 1, error: null });
+    });
+    await waitFor(() => expect(statusOf(COUNT_KEY)).toBe("success"));
+
+    mockRpc.mockImplementation(async (name: string) =>
+      name === "delete_papers_with_attachment_cleanup"
+        ? { data: null, error: { code: "", message: "TypeError: Failed to fetch" }, status: 0 }
+        : { data: [], error: null },
+    );
+    const countsSeen: unknown[] = [];
+    const unsubscribe = client.getQueryCache().subscribe((event) => {
+      if (event.query.queryKey[2] === "count") countsSeen.push(event.query.state.data);
+    });
+    let onboardingSeen = false;
+    const observer = new MutationObserver(() => {
+      if (document.body.textContent?.match(/build your research library/i)) onboardingSeen = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "delete-the-row" }));
+    });
+    await waitFor(() => expect(mockRpc.mock.calls.filter(([name]) => name === "delete_papers_with_attachment_cleanup")).toHaveLength(1));
+    // The paper is back in the list (the table rows are virtualized out of
+    // jsdom, so the cache and the absent empty state say so).
+    await waitFor(() => {
+      const list = client.getQueryCache().findAll({ queryKey: LIST_KEY })[0]?.state.data as
+        | { pages: { papers: { id: string }[] }[] }
+        | undefined;
+      expect(list?.pages.flatMap((p) => p.papers.map((r) => r.id))).toEqual(["p1"]);
+    });
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Select all" })).toBeInTheDocument());
+    expect(screen.queryByRole("heading", { name: /no papers/i })).toBeNull();
+
+    observer.disconnect();
+    unsubscribe();
+    expect(onboardingSeen).toBe(false);
+    expect(countsSeen).not.toContain(0);
+    expect(client.getQueryData(COUNT_KEY)).toBe(1);
   });
 });

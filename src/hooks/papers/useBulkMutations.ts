@@ -34,13 +34,8 @@ import type {
 } from "./types";
 import { useNormalizationWorker } from "@/hooks/useNormalizationWorker";
 import { usePaperCacheHelpers } from "./usePaperCacheHelpers";
-import { drainAttachmentCleanupQueue } from "@/lib/attachmentCleanup";
-import {
-  isAttachmentCleanupSchemaMissing,
-  noteAttachmentCleanupObjectPresent,
-} from "@/lib/attachmentCleanupAvailability";
-import { legacyDeletePapersWithBestEffortCleanup } from "./deletePapersCompat";
-import { isPaperHeldByStudyError, STUDY_RECORD_DELETE_COPY } from "@/lib/studyRecord/paperGuards";
+import { usePaperDeletion } from "./usePaperDeletion";
+import { STUDY_RECORD_DELETE_COPY } from "@/lib/studyRecord/paperGuards";
 
 /**
  * Study-type re-evaluation reads exactly the columns it evaluates on — never
@@ -104,7 +99,8 @@ export function useBulkMutations(
   serverFilterParams: ServerFilterParams,
   serverSortParams: ServerSortParams,
 ) {
-  const { snapshotCache, rollbackCache, cancelQueries, updatePapersCache, adjustCount, adjustFilteredCount, removeStaleListCaches, invalidateAndRefetch, invalidateJunctionCaches } = usePaperCacheHelpers(userId, serverFilterParams, serverSortParams);
+  const { snapshotCache, rollbackCache, cancelQueries, updatePapersCache, removeStaleListCaches, invalidateAndRefetch, invalidateJunctionCaches } = usePaperCacheHelpers(userId, serverFilterParams, serverSortParams);
+  const { deletePapers } = usePaperDeletion(userId, serverFilterParams, serverSortParams);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { normalize } = useNormalizationWorker();
@@ -621,77 +617,29 @@ export function useBulkMutations(
     [userId, projects, tags, normalizationConfig, normalize, toast, invalidateAndRefetch, queryClient],
   );
 
+  // PAPERLUME-PAPER-DELETION-RELIABILITY-001C. The same RPC and outcome
+  // handling the single-paper delete uses, given the whole selection. The RPC
+  // validates every id against the caller BEFORE mutating anything, so one
+  // foreign or unknown id rejects the entire call rather than producing a
+  // partial deletion, and it queues every attachment path in the same
+  // transaction that removes the papers.
   const bulkDeletePapers = useCallback(
     async (paperIds: string[]) => {
-      if (!userId || paperIds.length === 0) return;
-
-      await cancelQueries();
-      const snapshot = snapshotCache();
-
-      // Optimistic: remove papers and adjust counts immediately (always safe)
-      const idSet = new Set(paperIds);
-      updatePapersCache((old) => old.filter((p) => !idSet.has(p.id)));
-      adjustCount(-paperIds.length);
-      adjustFilteredCount(-paperIds.length);
-
-      // ATTACHMENT-ORPHAN-CLEANUP-HARDENING-001. The same RPC the single-paper
-      // delete uses, given the whole selection. It validates every id against
-      // the caller BEFORE mutating anything, so one foreign or unknown id
-      // rejects the entire call rather than producing a partial deletion, and it
-      // queues every attachment path in the same transaction that removes the
-      // papers. Counts below stay truthful because the operation is
-      // all-or-nothing.
-      const { error: rpcError } = await supabase.rpc("delete_papers_with_attachment_cleanup", {
-        p_paper_ids: paperIds,
+      if (paperIds.length === 0) return;
+      await deletePapers(paperIds, {
+        deletedTitle: `Deleted ${paperIds.length} paper(s)`,
+        failedTitle: "Error deleting papers",
+        failedDescription: "The selected papers could not be deleted. Please try again.",
+        heldTitle: "Papers not deleted",
+        heldDescription: STUDY_RECORD_DELETE_COPY.refusedBulk,
+        reconciledAbsent: "Your library has been refreshed, and the selected papers are no longer in it.",
+        reconciledPresent: "Your library has been refreshed and still contains the selected papers.",
+        reconciledPartial: (absent, requested) =>
+          `Your library has been refreshed: ${absent} of the ${requested} selected papers are no longer in it.`,
+        attachmentsMayRemain: "Their attachment files may not have been removed.",
       });
-
-      if (rpcError) {
-        if (!isAttachmentCleanupSchemaMissing(rpcError)) {
-          rollbackCache(snapshot);
-          // EVIDENCE-RECORDS-001C1: a selected paper has a study record, and the
-          // NO ACTION key refused the whole call — nothing was deleted. Only that
-          // key is explained this way.
-          if (isPaperHeldByStudyError(rpcError)) {
-            toast({ title: "Papers not deleted", description: STUDY_RECORD_DELETE_COPY.refusedBulk, variant: "destructive" });
-            return;
-          }
-          // Bounded copy: the RPC's guards describe paths, namespaces and
-        // ownership, none of which belongs in a toast.
-        toast({
-          title: "Error deleting papers",
-          description: "The selected papers could not be deleted. Please try again.",
-          variant: "destructive",
-        });
-          return;
-        }
-
-        // Pre-migration database — same fallback the single delete takes, with
-        // the same honest reporting of a returned Storage `{ error }`.
-        const legacy = await legacyDeletePapersWithBestEffortCleanup(userId, paperIds);
-        if (!legacy.ok) {
-          rollbackCache(snapshot);
-          toast({ title: "Error deleting papers", description: legacy.message, variant: "destructive" });
-          return;
-        }
-        removeStaleListCaches();
-        toast(legacy.cleanupFailed
-          ? { title: `Deleted ${paperIds.length} paper(s)`, description: "One or more attachment files could not be removed." }
-          : { title: `Deleted ${paperIds.length} paper(s)` });
-        return;
-      }
-
-      noteAttachmentCleanupObjectPresent("delete_papers_with_attachment_cleanup");
-
-      // Committed. Selected papers stay deleted; a Storage failure is a warning,
-      // never a restore — restoring them would show the user papers the database
-      // no longer holds.
-      const cleanup = await drainAttachmentCleanupQueue(userId);
-      removeStaleListCaches();
-      toast(cleanup.status === "pending"
-        ? { title: `Deleted ${paperIds.length} paper(s)`, description: "Attachment file cleanup is pending and will retry automatically." }
-        : { title: `Deleted ${paperIds.length} paper(s)` });
     },
-    [userId, cancelQueries, snapshotCache, updatePapersCache, adjustCount, adjustFilteredCount, rollbackCache, removeStaleListCaches, toast],
+    [deletePapers],
   );
 
   const bulkSetProjects = useCallback(

@@ -84,9 +84,14 @@ vi.mock("@/hooks/use-toast", () => ({
 }));
 
 // ── TanStack Query mock ──────────────────────────────────────────────
-vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
+// A real client: bulk deletion (PAPERLUME-PAPER-DELETION-RELIABILITY-001C)
+// reads and writes the cache, not just `invalidateQueries`. Nothing here
+// observes a query, so no fetch ever runs.
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
+  const client = new actual.QueryClient();
+  return { ...actual, useQueryClient: () => client };
+});
 
 // ── usePaperCacheHelpers mock ─────────────────────────────────────────
 const mockInvalidateAndRefetch = vi.fn();
@@ -120,7 +125,10 @@ vi.mock("@/lib/queryKeys", () => ({
       abstract: (id: string) => ["papers", "abstract", id],
       count: (uid: string) => ["papers", "count", uid],
       list: (...args: unknown[]) => ["papers", "list", ...args],
+      filteredCount: (uid: string, params: unknown) => ["papers", uid, "filteredCount", params],
+      filteredIds: (uid: string, params: unknown) => ["papers", uid, "filteredIds", params],
     },
+    authorIdentities: { all: (uid: string) => ["authorIdentities", uid] },
     projects: { all: (uid: string) => ["projects", uid] },
     tags: { all: (uid: string) => ["tags", uid] },
   },

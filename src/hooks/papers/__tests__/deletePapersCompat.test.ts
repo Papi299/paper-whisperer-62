@@ -25,6 +25,9 @@ const { mockFrom, mockStorageRemove, state, resetSupabase } = vi.hoisted(() => {
   const state = {
     attachmentsResult: { data: [] as { file_path: string }[] | null, error: null as unknown },
     deleteResult: { error: null as unknown },
+    /** When set, the attachment read or the DELETE throws instead of answering. */
+    attachmentsThrow: null as Error | null,
+    deleteThrow: null as Error | null,
     selectInCalls: [] as [string, unknown][],
     deleteInCalls: [] as [string, unknown][],
     deleteEqCalls: [] as [string, unknown][],
@@ -38,6 +41,7 @@ const { mockFrom, mockStorageRemove, state, resetSupabase } = vi.hoisted(() => {
         select: () => chain,
         in: async (column: string, values: unknown) => {
           state.selectInCalls.push([column, values]);
+          if (state.attachmentsThrow) throw state.attachmentsThrow;
           return state.attachmentsResult;
         },
       };
@@ -53,7 +57,7 @@ const { mockFrom, mockStorageRemove, state, resetSupabase } = vi.hoisted(() => {
         return deleteChain;
       },
       then: (onF: (v: unknown) => unknown, onR?: (r: unknown) => unknown) =>
-        Promise.resolve(state.deleteResult).then(onF, onR),
+        (state.deleteThrow ? Promise.reject(state.deleteThrow) : Promise.resolve(state.deleteResult)).then(onF, onR),
     };
     return { delete: () => deleteChain };
   });
@@ -65,6 +69,8 @@ const { mockFrom, mockStorageRemove, state, resetSupabase } = vi.hoisted(() => {
     resetSupabase: () => {
       state.attachmentsResult = { data: [], error: null };
       state.deleteResult = { error: null };
+      state.attachmentsThrow = null;
+      state.deleteThrow = null;
       state.selectInCalls = [];
       state.deleteInCalls = [];
       state.deleteEqCalls = [];
@@ -97,7 +103,7 @@ describe("legacyDeletePapersWithBestEffortCleanup", () => {
     // a read afterwards would return nothing and the binaries would be lost.
     expect(state.selectInCalls).toEqual([["paper_id", ["paper-1", "paper-2"]]]);
     expect(mockStorageRemove).toHaveBeenCalledWith(PATHS);
-    expect(result).toEqual({ ok: true, message: "", cleanupFailed: false });
+    expect(result).toEqual({ outcome: "deleted", cleanupFailed: false });
   });
 
   it("scopes the delete by both row ids and user_id", async () => {
@@ -111,7 +117,7 @@ describe("legacyDeletePapersWithBestEffortCleanup", () => {
     const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
 
     expect(mockStorageRemove).not.toHaveBeenCalled();
-    expect(result.cleanupFailed).toBe(false);
+    expect(result).toEqual({ outcome: "deleted", cleanupFailed: false });
   });
 
   it("reports a RETURNED Storage error as a cleanup failure", async () => {
@@ -122,7 +128,7 @@ describe("legacyDeletePapersWithBestEffortCleanup", () => {
 
     // The papers ARE deleted — that part committed — but the files remain, and
     // this is the flag that stops the caller claiming otherwise.
-    expect(result).toEqual({ ok: true, message: "", cleanupFailed: true });
+    expect(result).toEqual({ outcome: "deleted", cleanupFailed: true });
   });
 
   it("reports a THROWN Storage error as a cleanup failure too", async () => {
@@ -131,7 +137,7 @@ describe("legacyDeletePapersWithBestEffortCleanup", () => {
 
     const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
 
-    expect(result.cleanupFailed).toBe(true);
+    expect(result).toEqual({ outcome: "deleted", cleanupFailed: true });
   });
 
   it("fails without deleting when the attachment read fails", async () => {
@@ -141,19 +147,59 @@ describe("legacyDeletePapersWithBestEffortCleanup", () => {
     const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
 
     expect(state.deleteInCalls).toEqual([]);
-    expect(result).toEqual({ ok: false, message: "permission denied", cleanupFailed: false });
+    expect(result).toEqual({ outcome: "not-sent", message: "permission denied" });
   });
 
-  it("fails without touching Storage when the paper delete fails", async () => {
+  it("fails without deleting when the attachment read THROWS", async () => {
+    state.attachmentsThrow = new TypeError("Failed to fetch");
+
+    const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
+
+    expect(state.deleteInCalls).toEqual([]);
+    expect(mockStorageRemove).not.toHaveBeenCalled();
+    expect(result.outcome).toBe("not-sent");
+  });
+
+  it("fails without touching Storage when the database refuses the paper delete", async () => {
     state.attachmentsResult = { data: [{ file_path: PATHS[0] }], error: null };
-    state.deleteResult = { error: { message: "permission denied" } };
+    state.deleteResult = { error: { code: "42501", message: "permission denied" } };
 
     const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
 
     // The papers still exist, so their attachments are still reachable and must
     // not be removed.
     expect(mockStorageRemove).not.toHaveBeenCalled();
-    expect(result).toEqual({ ok: false, message: "permission denied", cleanupFailed: false });
+    expect(result).toEqual({ outcome: "rejected", message: "permission denied" });
+  });
+
+  /**
+   * PAPERLUME-PAPER-DELETION-RELIABILITY-001C. A DELETE with no usable answer
+   * may have committed. Removing the files would strip the attachments off
+   * papers that may still exist, so Storage is not touched, and the caller is
+   * told the outcome is unknown rather than that it failed.
+   */
+  it.each([
+    ["a lost answer (no code, status 0)", { error: { code: "", message: "TypeError: Failed to fetch" } }],
+    ["an error without a code", { error: { message: "permission denied" } }],
+    ["a gateway error", { error: { code: "PGRST002", message: "Could not query the database" } }],
+  ])("reports %s on the paper delete as uncertain, without touching Storage", async (_label, deleteResult) => {
+    state.attachmentsResult = { data: [{ file_path: PATHS[0] }], error: null };
+    state.deleteResult = deleteResult;
+
+    const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
+
+    expect(mockStorageRemove).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: "uncertain", hadAttachments: true });
+  });
+
+  it("reports a THROWN paper delete as uncertain, without touching Storage", async () => {
+    state.deleteThrow = new TypeError("Failed to fetch");
+
+    const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
+
+    expect(state.deleteInCalls).toEqual([["id", ["paper-1"]]]);
+    expect(mockStorageRemove).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: "uncertain", hadAttachments: false });
   });
 
   /**
@@ -181,11 +227,9 @@ describe("legacyDeletePapersWithBestEffortCleanup", () => {
 
     const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1"]);
 
-    expect(result.ok).toBe(false);
     // Not reported as a cleanup failure: nothing needed cleaning up, because
     // nothing was deleted.
-    expect(result.cleanupFailed).toBe(false);
-    expect(result.message).toContain("permission denied");
+    expect(result).toEqual({ outcome: "rejected", message: expect.stringContaining("permission denied") });
     expect(mockStorageRemove).not.toHaveBeenCalled();
   });
 
@@ -198,7 +242,7 @@ describe("legacyDeletePapersWithBestEffortCleanup", () => {
 
     const result = await legacyDeletePapersWithBestEffortCleanup(USER, ["paper-1", "paper-2", "paper-3"]);
 
-    expect(result.ok).toBe(false);
+    expect(result.outcome).toBe("rejected");
     expect(mockStorageRemove).not.toHaveBeenCalled();
     // The read still happened for every selected paper — the refusal is the
     // database's, not a client-side pre-check that could drift from it.

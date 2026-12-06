@@ -39,7 +39,7 @@ import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/r
 // pre-migration compatibility path still uses them; these tests do not take that
 // path, and a table access nobody expects still throws.
 const { mockFrom, mockRpc, mockStorageRemove, setDeleteError, resetSupabase } = vi.hoisted(() => {
-  let deleteError: { message: string } | null = null;
+  let deleteError: { code?: string; message: string } | null = null;
 
   type Thenable<T> = {
     then: (onF: (v: T) => unknown, onR?: (r: unknown) => unknown) => Promise<unknown>;
@@ -99,7 +99,7 @@ const { mockFrom, mockRpc, mockStorageRemove, setDeleteError, resetSupabase } = 
     mockFrom,
     mockRpc,
     mockStorageRemove,
-    setDeleteError: (e: { message: string } | null) => {
+    setDeleteError: (e: { code?: string; message: string } | null) => {
       deleteError = e;
     },
     resetSupabase: () => {
@@ -365,7 +365,9 @@ describe("deletePaper through the real optimistic path", () => {
   it("leaves no manufactured count behind when the server delete fails", async () => {
     const qc = makeClient();
     qc.setQueryData(LIST_KEY, seededList());
-    setDeleteError({ message: "permission denied" });
+    // A refusal the database answered (PAPERLUME-PAPER-DELETION-RELIABILITY-001C:
+    // an error without a code is no longer proof that nothing was deleted).
+    setDeleteError({ code: "42501", message: "permission denied" });
     const { result } = renderDelete(qc);
 
     await act(async () => {
@@ -381,7 +383,7 @@ describe("deletePaper through the real optimistic path", () => {
     );
   });
 
-  it("still decrements a known total count immediately", async () => {
+  it("still decrements a known total count once the server confirms the delete", async () => {
     const qc = makeClient();
     qc.setQueryData(LIST_KEY, seededList());
     qc.setQueryData(COUNT_KEY, 120);
@@ -398,7 +400,9 @@ describe("deletePaper through the real optimistic path", () => {
     const qc = makeClient();
     qc.setQueryData(LIST_KEY, seededList());
     qc.setQueryData(COUNT_KEY, 120);
-    setDeleteError({ message: "permission denied" });
+    // A refusal the database answered (PAPERLUME-PAPER-DELETION-RELIABILITY-001C:
+    // an error without a code is no longer proof that nothing was deleted).
+    setDeleteError({ code: "42501", message: "permission denied" });
     const { result } = renderDelete(qc);
 
     await act(async () => {
