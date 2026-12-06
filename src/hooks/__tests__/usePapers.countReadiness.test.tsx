@@ -76,12 +76,14 @@ beforeEach(() => {
   countGate = deferred<{ count: number | null; error: null }>();
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-  // `projects` / `tags`: `.select().eq().order()` resolves immediately.
+  // `projects` / `tags`: read in pages, `.select().eq().order().order().range()`;
+  // the first (empty) page resolves immediately.
   const listStub = () => {
     const stub = {
       select: vi.fn(() => stub),
       eq: vi.fn(() => stub),
-      order: vi.fn(async () => ({ data: [], error: null })),
+      order: vi.fn(() => stub),
+      range: vi.fn(async () => ({ data: [], error: null })),
     };
     return stub;
   };
@@ -424,7 +426,8 @@ function installPopulatedStubs() {
     const stub = {
       select: vi.fn(() => stub),
       eq: vi.fn(() => stub),
-      order: vi.fn(async () => ({ data: [], error: null })),
+      order: vi.fn(() => stub),
+      range: vi.fn(async () => ({ data: [], error: null })),
     };
     return stub;
   };

@@ -46,6 +46,11 @@ import {
  * them. The one seeded paper it edits is the designated disposable
  * highest-order record, and the only field it touches — Study Type — is
  * reverted to its seeded empty value before the save. Order-independent.
+ *
+ * The large-library test (AI-ORGANIZATION-LIMITS-001A) also seeds 1,100 bulk
+ * Tags with the user's own client and removes them, by name prefix, in a
+ * `finally`; `afterAll` sweeps the same prefix again in case the test timed
+ * out. That delete cascades the one assignment it saves.
  */
 
 const SUGGEST_FUNCTION_PATH = "/functions/v1/suggest-paper-organization";
@@ -65,6 +70,17 @@ const PROPOSED_SAVED_TAG = `_e2e_aiorg_newtag_saved_${STAMP}`;
 
 /** An unsaved Study Type value that exists nowhere in the seed. */
 const UNSAVED_STUDY_TYPE = `_e2e_unsaved_study_type_${STAMP}`;
+
+/**
+ * AI-ORGANIZATION-LIMITS-001A: a bulk Tag library large enough that its last
+ * Tag sorts after row 1,000 of the name-ordered list whatever the seed holds —
+ * 1,099 Tags with the same prefix and a lower number sort before it. The prefix
+ * has no `_` or `%`, so the LIKE that removes them matches nothing else.
+ */
+const BULK_TAG_PREFIX = "e2e-aiorg-bulk-";
+const BULK_TAG_COUNT = 1_100;
+const bulkTagName = (i: number) => `${BULK_TAG_PREFIX}${STAMP}-${String(i).padStart(4, "0")}`;
+const CLIENT_MODULE_PATH = "/src/integrations/supabase/client.ts";
 
 /**
  * CORS headers for the stand-in response. The app (loopback Vite) and the local
@@ -320,6 +336,44 @@ async function saveDialog(page: Page) {
   await expect(page.getByRole("dialog")).toBeHidden({ timeout: 15_000 });
 }
 
+/** Insert the bulk Tags with the signed-in user's own client; returns the row count. */
+async function seedBulkTags(page: Page): Promise<number> {
+  const names = Array.from({ length: BULK_TAG_COUNT }, (_, i) => bulkTagName(i));
+  return page.evaluate(
+    async ({ modPath, names }) => {
+      const { supabase } = await import(modPath);
+      const { data: auth } = await supabase.auth.getUser();
+      const userId = auth.user?.id;
+      if (!userId) throw new Error("seed: no signed-in user");
+      const { error, count } = await supabase
+        .from("tags")
+        .insert(
+          names.map((name: string) => ({ user_id: userId, name })),
+          { count: "exact" },
+        );
+      if (error) throw new Error(`seed bulk tags: ${error.message}`);
+      return (count as number | null) ?? -1;
+    },
+    { modPath: CLIENT_MODULE_PATH, names },
+  );
+}
+
+/** Remove every bulk Tag (this run's and any residue); deleting cascades their assignments. */
+async function removeBulkTags(page: Page): Promise<number> {
+  return page.evaluate(
+    async ({ modPath, prefix }) => {
+      const { supabase } = await import(modPath);
+      const { error, count } = await supabase
+        .from("tags")
+        .delete({ count: "exact" })
+        .like("name", `${prefix}%`);
+      if (error) throw new Error(`remove bulk tags: ${error.message}`);
+      return (count as number | null) ?? -1;
+    },
+    { modPath: CLIENT_MODULE_PATH, prefix: BULK_TAG_PREFIX },
+  );
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 
 test.describe("AI organization suggestions in Edit Paper", () => {
@@ -356,6 +410,12 @@ test.describe("AI organization suggestions in Edit Paper", () => {
       await deleteTag(page, EXISTING_TAG);
       await deleteTag(page, PROPOSED_TAG);
       await deleteTag(page, PROPOSED_SAVED_TAG);
+      // The large-library test removes its bulk Tags in its own `finally`, but
+      // that runs on the test's page, which is already closed if the test hit
+      // its timeout. Sweep the prefix again from this fresh page — last, so a
+      // failure here cannot skip the named-fixture deletions above. Normally
+      // it deletes nothing.
+      await removeBulkTags(page);
     } finally {
       await context.close();
     }
@@ -625,5 +685,78 @@ test.describe("AI organization suggestions in Edit Paper", () => {
 
     expect(recorder.invocations).toHaveLength(0);
     expect(recorder.providerRequests).toEqual([]);
+  });
+
+  test("a Tag past row 1,000 of the library is shown, selected and persisted (AI-ORGANIZATION-LIMITS-001A)", async ({
+    page,
+  }) => {
+    const recorder = newRecorder();
+    watchTaxonomyIds(page, recorder);
+    watchProviderHosts(page, recorder);
+    watchDataApiWrites(page, recorder);
+    // The query string of every Tag read, to see the list being paged.
+    const tagReads: string[] = [];
+    // The body of the Save's `set_paper_tags` call.
+    const saved: { tagIds: string[] | null } = { tagIds: null };
+    page.on("request", (request) => {
+      let url: URL;
+      try {
+        url = new URL(request.url());
+      } catch {
+        return;
+      }
+      if (request.method() === "GET" && url.pathname === "/rest/v1/tags") tagReads.push(url.search);
+      if (request.method() === "POST" && url.pathname === "/rest/v1/rpc/set_paper_tags") {
+        const body = (request.postDataJSON() ?? {}) as { p_tag_ids?: unknown };
+        saved.tagIds = Array.isArray(body.p_tag_ids) ? (body.p_tag_ids as string[]) : [];
+      }
+    });
+
+    await openDashboard(page);
+    await removeBulkTags(page); // residue from an `E2E_KEEP_LOCAL_STACK=1` debug run
+    const target = bulkTagName(BULK_TAG_COUNT - 1);
+    try {
+      expect(await seedBulkTags(page)).toBe(BULK_TAG_COUNT);
+
+      // Reload so the Tag list is read afresh. It now spans more than one
+      // 1,000-row page, and the target sorts after row 1,000.
+      tagReads.length = 0;
+      await openDashboard(page);
+      await expect.poll(() => recorder.tagIds.get(target), { timeout: 30_000 }).toBeTruthy();
+      expect(tagReads.some((search) => /[?&]offset=1000(&|$)/.test(search))).toBe(true);
+      const targetId = recorder.tagIds.get(target)!;
+
+      await routeSuggestions(page, recorder, () => ({
+        existingTags: [{ id: targetId, name: target, reason: "Matches the fixture design." }],
+      }));
+
+      await openEditPaperDialog(page, PAPER_TITLE);
+      await waitForDraftHydrated(page);
+      await generateSuggestions(page, recorder);
+      const previousTagIds = recorder.invocations.at(-1)!.currentTagIds;
+
+      const section = suggestionSection(page);
+      const select = section.getByRole("button", { name: `Select tag "${target}" for this paper` });
+      await expect(select).toBeEnabled();
+      await expect(section.getByText("No longer in your library.")).toHaveCount(0);
+      await select.click();
+      await saveDialog(page);
+
+      // Save sent the target together with every Tag the paper already had,
+      // through the setter RPC and never a junction write.
+      await expect.poll(() => saved.tagIds).not.toBeNull();
+      expect([...(saved.tagIds ?? [])].sort()).toEqual([...previousTagIds, targetId].sort());
+      expect(recorder.dataApiWrites.filter((w) => JUNCTION_WRITE.test(w))).toEqual([]);
+
+      // Reopen: the Tag is on the row.
+      await openEditPaperDialog(page, PAPER_TITLE);
+      await expect(page.getByRole("dialog").getByText(target, { exact: true })).toBeVisible();
+      await closeDialogWithCancel(page);
+
+      expect(recorder.providerRequests).toEqual([]);
+    } finally {
+      // Deleting the Tags cascades the paper's new assignment away with them.
+      await removeBulkTags(page);
+    }
   });
 });

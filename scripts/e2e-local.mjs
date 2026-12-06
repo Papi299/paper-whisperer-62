@@ -117,7 +117,11 @@ const DEFAULT_SPECS = [
   // Tags, all deleted in afterAll — which cascades the `paper_projects` /
   // `paper_tags` rows away, restoring the one seeded paper it assigns to. The
   // only paper field it edits is Study Type, reverted to its seeded empty value
-  // before the save, so it is order-independent. The
+  // before the save, so it is order-independent. Its large-library test
+  // (AI-ORGANIZATION-LIMITS-001A) also inserts 1,100 name-prefixed bulk Tags
+  // with the user's own client and saves one of them to that paper; they are
+  // deleted by prefix in the test's `finally` and again in afterAll, which
+  // cascades the assignment away. The
   // `suggest-paper-organization` request is fulfilled by Playwright with
   // deterministic contract data: no Edge Function is served, no Gemini request
   // is made, and no AI quota is spent.

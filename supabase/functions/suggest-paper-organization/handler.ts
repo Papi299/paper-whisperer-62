@@ -33,7 +33,8 @@
  *   4. `auth.getUser()`      — authoritative; the ONLY source of caller identity.
  *   5. Request validation    — shape, bounds, eligibility.
  *   6. Paper ownership       — non-disclosing 404 for missing *or* foreign.
- *   7. Taxonomy load         — caller-scoped; overflow fails honestly.
+ *   7. Taxonomy load         — caller-scoped, read to completion in bounded
+ *                              keyset pages; overflow fails honestly.
  *   8. Provider input build  — allow-listed fields, ephemeral refs, size bound.
  *   9. Model selection       — re-check entitlement, resolve a saved preference
  *                              through the server-controlled catalog, fail
@@ -95,6 +96,8 @@ import {
   type OwnedTag,
   MAX_PROJECTS,
   MAX_TAGS,
+  TAXONOMY_PAGE_SIZE,
+  taxonomyPageBudget,
 } from "./contract.ts";
 import { buildProviderInput, buildSuggestGenerationRequest } from "./prompt.ts";
 import { parseSuggestionsResponse } from "./parse.ts";
@@ -125,6 +128,13 @@ const jsonHeaders = { ...corsHeaders, "Content-Type": "application/json" };
  */
 export interface TableQuery {
   eq(column: string, value: string): TableQuery;
+  /**
+   * The keyset cursor of a taxonomy page (`id > last id seen`) — a read
+   * filter, like `eq`. AI-ORGANIZATION-LIMITS-001A.
+   */
+  gt(column: string, value: string): TableQuery;
+  /** The total order a keyset page needs. A read transform, like `limit`. */
+  order(column: string, options: { ascending: boolean }): TableQuery;
   limit(count: number): PromiseLike<{ data: Record<string, unknown>[] | null; error: unknown }>;
   maybeSingle(): PromiseLike<{ data: Record<string, unknown> | null; error: unknown }>;
 }
@@ -312,56 +322,135 @@ function classifyProviderFailure(
 // ── Taxonomy loading ──────────────────────────────────────────────────────
 
 /**
- * Read the caller's own Projects/Tags.
- *
- * Two independent guards: the query is filtered on `user_id`, and it runs under
- * the caller's own RLS through the anon-key client. No elevated key exists in
- * this function, so a foreign row is unreachable even if the filter were wrong.
- *
- * `limit(max + 1)` is how overflow is *detected* rather than silently applied —
- * one row past the supported size is enough to know, and the request then fails
- * honestly instead of comparing the paper against part of the library.
+ * Why a taxonomy read was refused. Logged as a bounded token; never shown to
+ * the user, who gets the same neutral internal error for every one of them.
  */
-async function loadProjects(
+export type TaxonomyLoadFailure =
+  | "query_failed"
+  | "malformed_page"
+  | "malformed_row"
+  | "non_progressing_page"
+  | "page_budget_exhausted";
+
+/**
+ * A database id as PostgreSQL prints a `uuid`: lowercase, canonical layout.
+ * Required of every taxonomy row because the keyset cursor compares ids as
+ * strings, and that comparison matches the server's `ORDER BY id` only for
+ * this form.
+ */
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Read EVERY row of one of the caller's taxonomy tables, up to `max + 1` —
+ * AI-ORGANIZATION-LIMITS-001A.
+ *
+ * Two independent ownership guards, unchanged: every page is filtered on
+ * `user_id`, and every page runs under the caller's own RLS through the
+ * anon-key client, so a foreign row is unreachable even if the filter were
+ * wrong. The function's only elevated clients — the telemetry writer and the
+ * quota-refund client (`index.ts`) — are each typed for one write and read
+ * nothing; neither is used here.
+ *
+ * ## Why pages, and why keyset
+ *
+ * PostgREST silently caps every response at `max_rows` (1,000 under Supabase's
+ * default; PostgREST's own default is unlimited), so the single
+ * `limit(max + 1)` read this replaced could not have seen a 1,001st Tag, let
+ * alone the 2,001st that proves overflow. The loader reads
+ * pages of at most `TAXONOMY_PAGE_SIZE` rows ordered by `id`, each starting
+ * strictly after the last id it accepted. Ordering by the primary key gives a
+ * total order that needs no tie-break, and a cursor (rather than an offset)
+ * means a row can never be counted twice because another row moved.
+ *
+ * ## When it stops
+ *
+ *   * An EMPTY page — the only proof of the end. A page shorter than requested
+ *     is NOT treated as the end: a server ceiling below the page size returns
+ *     short pages too, and trusting one would silently drop the rest.
+ *   * One row past `max` — overflow is *detected*, and the caller then fails
+ *     honestly (`taxonomy_too_large`) instead of comparing the paper against
+ *     part of the library. No request ever asks for more rows than reaching
+ *     `max + 1` needs, so at most `max + 1` rows are ever read.
+ *   * Anything it cannot trust — a failed or non-array page, more rows than it
+ *     asked for, a row without a string name or a canonical id, an id that does
+ *     not strictly increase across the whole read (a duplicate, an unordered
+ *     page, or a page that did not advance past the cursor), or more requests
+ *     than `taxonomyPageBudget(max)`. Each of these returns `ok: false`, the
+ *     handler answers 500 before any quota unit is spent, and nothing partial
+ *     reaches the provider.
+ *
+ * ## What it does not guarantee
+ *
+ * Pages are separate statements, so a library edited DURING the read is not
+ * read as one snapshot: a row created or deleted between two pages may or may
+ * not appear, and a rename may be seen either way. Every row that existed for
+ * the whole read appears exactly once. That is the same class of staleness the
+ * request already has — the user's library can change the moment after it is
+ * read — and `buildProviderInput` still rejects any "already selected" id that
+ * is not in what was read.
+ */
+async function loadAllOwnedRows<T extends { id: string }>(
   client: CallerClient,
   userId: string,
-): Promise<{ ok: true; projects: OwnedProject[] } | { ok: false }> {
-  const { data, error } = await client
-    .from("projects")
-    .select("id,name,description")
-    .eq("user_id", userId)
-    .limit(MAX_PROJECTS + 1);
-  if (error || !Array.isArray(data)) return { ok: false };
+  table: "projects" | "tags",
+  columns: string,
+  max: number,
+  toRow: (raw: Record<string, unknown>) => T | null,
+): Promise<{ ok: true; rows: T[] } | { ok: false; reason: TaxonomyLoadFailure }> {
+  const rows: T[] = [];
+  let cursor: string | null = null;
+  const budget = taxonomyPageBudget(max);
 
-  const projects: OwnedProject[] = [];
-  for (const row of data) {
-    if (typeof row.id !== "string" || typeof row.name !== "string") return { ok: false };
-    projects.push({
-      id: row.id,
-      name: row.name,
-      description: typeof row.description === "string" ? row.description : null,
-    });
+  for (let page = 0; page < budget; page += 1) {
+    const want = Math.min(TAXONOMY_PAGE_SIZE, max + 1 - rows.length);
+    let query = client.from(table).select(columns).eq("user_id", userId);
+    if (cursor !== null) query = query.gt("id", cursor);
+    const { data, error } = await query.order("id", { ascending: true }).limit(want);
+
+    if (error) return { ok: false, reason: "query_failed" };
+    if (!Array.isArray(data) || data.length > want) return { ok: false, reason: "malformed_page" };
+    if (data.length === 0) return { ok: true, rows };
+
+    for (const raw of data) {
+      const row = raw !== null && typeof raw === "object" ? toRow(raw) : null;
+      if (row === null || !CANONICAL_UUID.test(row.id)) return { ok: false, reason: "malformed_row" };
+      if (cursor !== null && !(row.id > cursor)) return { ok: false, reason: "non_progressing_page" };
+      rows.push(row);
+      cursor = row.id;
+    }
+
+    if (rows.length > max) return { ok: true, rows };
   }
-  return { ok: true, projects };
+  return { ok: false, reason: "page_budget_exhausted" };
 }
 
-async function loadTags(
-  client: CallerClient,
-  userId: string,
-): Promise<{ ok: true; tags: OwnedTag[] } | { ok: false }> {
-  const { data, error } = await client
-    .from("tags")
-    .select("id,name")
-    .eq("user_id", userId)
-    .limit(MAX_TAGS + 1);
-  if (error || !Array.isArray(data)) return { ok: false };
+function loadProjects(client: CallerClient, userId: string) {
+  return loadAllOwnedRows<OwnedProject>(
+    client,
+    userId,
+    "projects",
+    "id,name,description",
+    MAX_PROJECTS,
+    (row) =>
+      typeof row.id === "string" && typeof row.name === "string"
+        ? {
+          id: row.id,
+          name: row.name,
+          description: typeof row.description === "string" ? row.description : null,
+        }
+        : null,
+  );
+}
 
-  const tags: OwnedTag[] = [];
-  for (const row of data) {
-    if (typeof row.id !== "string" || typeof row.name !== "string") return { ok: false };
-    tags.push({ id: row.id, name: row.name });
-  }
-  return { ok: true, tags };
+function loadTags(client: CallerClient, userId: string) {
+  return loadAllOwnedRows<OwnedTag>(
+    client,
+    userId,
+    "tags",
+    "id,name",
+    MAX_TAGS,
+    (row) => (typeof row.id === "string" && typeof row.name === "string" ? { id: row.id, name: row.name } : null),
+  );
 }
 
 // ── Handler ───────────────────────────────────────────────────────────────
@@ -436,31 +525,37 @@ export async function handleSuggestOrganizationRequest(
       return fail(404, "paper_not_found", PAPER_NOT_FOUND_MESSAGE);
     }
 
-    // 7. The caller's complete taxonomy, read under their own identity.
+    // 7. The caller's complete taxonomy, read under their own identity in
+    //    bounded keyset pages (AI-ORGANIZATION-LIMITS-001A). A read that cannot
+    //    be trusted to be complete stops here, before any quota unit is spent.
     const projectsResult = await loadProjects(client, userId);
     if (!projectsResult.ok) {
-      logger.error("suggest-organization taxonomy_load_failed entity=projects");
+      logger.error(
+        `suggest-organization taxonomy_load_failed entity=projects reason=${projectsResult.reason}`,
+      );
       return fail(500, "internal_error", "Something went wrong. Please try again.");
     }
     const tagsResult = await loadTags(client, userId);
     if (!tagsResult.ok) {
-      logger.error("suggest-organization taxonomy_load_failed entity=tags");
+      logger.error(`suggest-organization taxonomy_load_failed entity=tags reason=${tagsResult.reason}`);
       return fail(500, "internal_error", "Something went wrong. Please try again.");
     }
+    const ownedProjects = projectsResult.rows;
+    const ownedTags = tagsResult.rows;
 
     // 8. Provider input — allow-listed fields only, ephemeral refs, size bound,
     //    and the fail-closed check of the client's "already selected" claims.
     const built = buildProviderInput({
       draft,
-      projects: projectsResult.projects,
-      tags: tagsResult.tags,
+      projects: ownedProjects,
+      tags: ownedTags,
       currentProjectIds: currentProjectIds ?? [],
       currentTagIds: currentTagIds ?? [],
     });
     if (!built.ok) {
       logger.log(
         `suggest-organization outcome=input_rejected reason=${built.reason} ` +
-          `projects=${projectsResult.projects.length} tags=${tagsResult.tags.length}`,
+          `projects=${ownedProjects.length} tags=${ownedTags.length}`,
       );
       return fail(400, "invalid_request", built.message, { reason: built.reason });
     }
@@ -680,8 +775,8 @@ export async function handleSuggestOrganizationRequest(
 
     logger.log(
       `suggest-organization outcome=ok provider_attempts=${call.attempts} ` +
-        `projects_in=${projectsResult.projects.length} ` +
-        `tags_in=${tagsResult.tags.length} existing_projects=${suggestions.existingProjects.length} ` +
+        `projects_in=${ownedProjects.length} ` +
+        `tags_in=${ownedTags.length} existing_projects=${suggestions.existingProjects.length} ` +
         `existing_tags=${suggestions.existingTags.length} new_projects=${suggestions.newProjects.length} ` +
         `new_tags=${suggestions.newTags.length}`,
     );
