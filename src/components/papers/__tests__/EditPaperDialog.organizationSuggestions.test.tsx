@@ -690,6 +690,78 @@ describe("EditPaperDialog — accepting an existing suggestion is local until Sa
   });
 });
 
+// ── A large library — AI-ORGANIZATION-LIMITS-001A ──────────────────────
+
+describe("EditPaperDialog — suggestions across a 2,000-Tag / 500-Project library", () => {
+  // Names sort in index order, so index N is row N of the name-ordered list
+  // `usePapers` reads; the dialog receives that whole list as props.
+  const BIG_TAGS: Tag[] = Array.from({ length: 2_000 }, (_, i) => ({
+    ...TAG_A,
+    id: `tag-${i}`,
+    name: `Tag ${String(i).padStart(4, "0")}`,
+  }));
+  const BIG_PROJECTS: Project[] = Array.from({ length: 500 }, (_, i) => ({
+    ...PROJECT_A,
+    id: `proj-${i}`,
+    name: `Project ${String(i).padStart(3, "0")}`,
+  }));
+  const ALREADY_ON_PAPER = BIG_TAGS[1_200];
+  const BEYOND_1000 = BIG_TAGS[1_500];
+  const LAST_TAG = BIG_TAGS[1_999];
+  const LAST_PROJECT = BIG_PROJECTS[499];
+  const LARGE = suggestions({
+    existingProjects: [{ id: LAST_PROJECT.id, name: LAST_PROJECT.name, reason: "Same cohort." }],
+    existingTags: [
+      { id: BEYOND_1000.id, name: BEYOND_1000.name, reason: "Same design." },
+      { id: LAST_TAG.id, name: LAST_TAG.name, reason: "Same outcome." },
+    ],
+  });
+
+  it("shows, selects and saves Tags past row 1,000 and the 500th Project, keeping the paper's own late Tag", async () => {
+    mockSuggest.mockResolvedValue(LARGE);
+    const onSave = vi.fn(async () => true);
+    renderDialog({
+      paper: makePaper({ tags: [ALREADY_ON_PAPER] }),
+      tags: BIG_TAGS,
+      projects: BIG_PROJECTS,
+      onSave,
+    });
+    await generate();
+
+    for (const name of [
+      `Select tag "${BEYOND_1000.name}" for this paper`,
+      `Select tag "${LAST_TAG.name}" for this paper`,
+      `Select project "${LAST_PROJECT.name}" for this paper`,
+    ]) {
+      const button = await screen.findByRole("button", { name });
+      expect(button).toBeEnabled();
+      click(button);
+    }
+    expect(screen.queryByText("No longer in your library.")).not.toBeInTheDocument();
+    await screen.findByText("3 tags selected");
+
+    click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const saved = (onSave.mock.calls[0] as unknown as [{ tagIds: string[]; projectIds: string[] }])[0];
+    expect([...saved.tagIds].sort()).toEqual([ALREADY_ON_PAPER.id, BEYOND_1000.id, LAST_TAG.id].sort());
+    expect(saved.projectIds).toEqual([LAST_PROJECT.id]);
+  });
+
+  it("contrast: against the first 1,000 Tags only, the same suggestion is unselectable", async () => {
+    // What the unpaged read produced: the first 1,000 rows by name, at
+    // Supabase's default `max_rows`.
+    mockSuggest.mockResolvedValue(LARGE);
+    renderDialog({ tags: BIG_TAGS.slice(0, 1_000), projects: BIG_PROJECTS });
+    await generate();
+
+    const button = await screen.findByRole("button", {
+      name: `Select tag "${BEYOND_1000.name}" for this paper`,
+    });
+    expect(button).toBeDisabled();
+    expect(screen.getAllByText("No longer in your library.").length).toBeGreaterThan(0);
+  });
+});
+
 // ── New entities — explicit creation ───────────────────────────────────
 
 describe("EditPaperDialog — Create & select", () => {

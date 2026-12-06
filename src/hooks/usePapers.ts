@@ -18,6 +18,40 @@ import { useBulkMutations } from "./papers/useBulkMutations";
 
 const PAGE_SIZE = 100;
 
+/**
+ * Every Project or Tag the user owns, read in 1,000-row pages.
+ *
+ * A single `select()` stops at the Data API's `max_rows` (1,000 by Supabase's
+ * default), and AI Organization suggestions can name any of up to 2,000 Tags
+ * and 500 Projects (AI-ORGANIZATION-LIMITS-001A). A Tag missing from this list
+ * shows in the suggestion panel as "No longer in your library", cannot be
+ * selected, and is absent from the Tag picker the paper is saved from. `id` breaks name ties,
+ * so the page boundaries are deterministic.
+ *
+ * Like every `fetchAllPages` read, this ends on the first page shorter than
+ * 1,000 rows, so it is complete only while the server's `max_rows` is at least
+ * 1,000 (Supabase's default). Unlike the Edge Function's keyset read, a lower
+ * ceiling would shorten this list without an error.
+ *
+ * Offset pages are not a snapshot. A Project or Tag created or deleted while the
+ * pages are read can shift a later page by one row, so a row may be read twice
+ * (kept once here, by id) or, rarely, missed until this query is next fetched.
+ */
+async function fetchOwnedTaxonomy<T extends { id: string }>(
+  table: "projects" | "tags",
+  userId: string,
+): Promise<T[]> {
+  const rows = await fetchAllPages<T>(() =>
+    supabase.from(table).select("*").eq("user_id", userId).order("name").order("id"),
+  );
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    if (seen.has(row.id)) return false;
+    seen.add(row.id);
+    return true;
+  });
+}
+
 /** Raw database row shape at the query boundary: identical to `Paper` except
  *  `statistical_methods`, which can still be a transitional JSON value (null,
  *  string, or array) until the C20 reconciliation migration reaches production. */
@@ -146,38 +180,22 @@ export function usePapers(
     placeholderData: (prev) => prev,
   });
 
-  // ── Projects (single query, not per-page) ──
+  // ── Projects (one cached list, not per paper page; read in full by fetchOwnedTaxonomy) ──
   // `isError` is surfaced alongside `isLoading` for the same reason the pools
   // surface theirs: `data` falls back to `[]`, so a failed read is otherwise
   // indistinguishable from a user who owns no projects. A surface that offers
   // taxonomy as import context has to be able to tell those apart.
   const { data: projectsData, isLoading: projectsLoading, isError: projectsError } = useQuery({
     queryKey: queryKeys.projects.all(userId!),
-    queryFn: timedQueryFn("projects", async () => {
-      const { data, error } = await supabase
-        .from("projects")
-        .select("*")
-        .eq("user_id", userId!)
-        .order("name");
-      if (error) throw error;
-      return (data as Project[]) || [];
-    }),
+    queryFn: timedQueryFn("projects", () => fetchOwnedTaxonomy<Project>("projects", userId!)),
     enabled: !!userId,
     staleTime: 60_000,
   });
 
-  // ── Tags (single query, not per-page) ──
+  // ── Tags (one cached list, not per paper page; read in full by fetchOwnedTaxonomy) ──
   const { data: tagsData, isLoading: tagsLoading, isError: tagsError } = useQuery({
     queryKey: queryKeys.tags.all(userId!),
-    queryFn: timedQueryFn("tags", async () => {
-      const { data, error } = await supabase
-        .from("tags")
-        .select("*")
-        .eq("user_id", userId!)
-        .order("name");
-      if (error) throw error;
-      return (data as Tag[]) || [];
-    }),
+    queryFn: timedQueryFn("tags", () => fetchOwnedTaxonomy<Tag>("tags", userId!)),
     enabled: !!userId,
     staleTime: 60_000,
   });
