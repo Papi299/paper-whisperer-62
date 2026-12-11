@@ -807,33 +807,49 @@ describe("EditPaperDialog — a 28-item answer (5 + 15 + 3 + 5)", () => {
     await screen.findByText("Tag reason 15.");
     expect(mockSuggest).toHaveBeenCalledTimes(1);
 
-    for (let n = 1; n <= 5; n += 1) {
-      expect(
-        screen.getByRole("button", { name: `Select project "Capacity project ${n}" for this paper` }),
-      ).toBeEnabled();
-      expect(screen.getByText(`Project reason ${n}.`)).toBeInTheDocument();
-    }
-    for (let n = 1; n <= 15; n += 1) {
-      const name = `Capacity tag ${String(n).padStart(2, "0")}`;
-      expect(screen.getByRole("button", { name: `Select tag "${name}" for this paper` })).toBeEnabled();
-      expect(screen.getByText(`Tag reason ${n}.`)).toBeInTheDocument();
-    }
-    for (let n = 1; n <= 3; n += 1) {
-      expect(
-        screen.getByRole("button", { name: `Create project "Proposed project ${n}" and select it for this paper` }),
-      ).toBeEnabled();
-      expect(screen.getByText(`New project reason ${n}.`)).toBeInTheDocument();
-    }
-    for (let n = 1; n <= 5; n += 1) {
-      expect(
-        screen.getByRole("button", { name: `Create tag "proposed-tag-${n}" and select it for this paper` }),
-      ).toBeEnabled();
-      expect(screen.getByText(`New tag reason ${n}.`)).toBeInTheDocument();
-    }
-    expect(screen.getAllByRole("button", { name: /^Dismiss project suggestion / })).toHaveLength(5);
-    expect(screen.getAllByRole("button", { name: /^Dismiss tag suggestion / })).toHaveLength(15);
-    expect(screen.getAllByRole("button", { name: /^Dismiss new project suggestion / })).toHaveLength(3);
-    expect(screen.getAllByRole("button", { name: /^Dismiss new tag suggestion / })).toHaveLength(5);
+    // One row per suggestion, in the answer's order, each with its own name,
+    // reason and actions. The checks are scoped to each row: with every query
+    // run over the whole document, this test took about 3.4 s locally and ran
+    // past Vitest's 5 s limit on CI.
+    const upTo = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+    const expected = [
+      ...upTo(5).map((n) => ({
+        name: `Capacity project ${n}`,
+        reason: `Project reason ${n}.`,
+        action: `Select project "Capacity project ${n}" for this paper`,
+        dismiss: `Dismiss project suggestion "Capacity project ${n}"`,
+      })),
+      ...upTo(15).map((n) => {
+        const name = `Capacity tag ${String(n).padStart(2, "0")}`;
+        return {
+          name,
+          reason: `Tag reason ${n}.`,
+          action: `Select tag "${name}" for this paper`,
+          dismiss: `Dismiss tag suggestion "${name}"`,
+        };
+      }),
+      ...upTo(3).map((n) => ({
+        name: `Proposed project ${n}`,
+        reason: `New project reason ${n}.`,
+        action: `Create project "Proposed project ${n}" and select it for this paper`,
+        dismiss: `Dismiss new project suggestion "Proposed project ${n}"`,
+      })),
+      ...upTo(5).map((n) => ({
+        name: `proposed-tag-${n}`,
+        reason: `New tag reason ${n}.`,
+        action: `Create tag "proposed-tag-${n}" and select it for this paper`,
+        dismiss: `Dismiss new tag suggestion "proposed-tag-${n}"`,
+      })),
+    ];
+    const rows = within(screen.getByTestId("ai-organization-suggestions")).getAllByRole("listitem");
+    expect(rows).toHaveLength(28);
+    rows.forEach((row, i) => {
+      const inRow = within(row);
+      expect(inRow.getByText(expected[i].name)).toBeInTheDocument();
+      expect(inRow.getByText(expected[i].reason)).toBeInTheDocument();
+      expect(inRow.getByRole("button", { name: expected[i].action })).toBeEnabled();
+      expect(inRow.getByRole("button", { name: expected[i].dismiss })).toBeEnabled();
+    });
 
     // Rendering 28 suggestions accepted, created and saved nothing.
     expect(onCreateProject).not.toHaveBeenCalled();
