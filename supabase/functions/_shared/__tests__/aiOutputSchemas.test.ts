@@ -333,13 +333,15 @@ describe("the suggest schema mirrors the existing product contract", () => {
 // ── The schema is NOT the parser, and the parser is the authority ─────────
 
 describe("the caps stay where they are enforced: in the parser", () => {
-  it("keeps the CURRENT caps, not the proposed future ones", () => {
-    // 001B is not the suggestion-cap quality experiment. 5/10/2/5 is a separate
-    // product decision and must not arrive by accident with a schema.
-    expect(MAX_EXISTING_PROJECT_SUGGESTIONS).toBe(3);
-    expect(MAX_EXISTING_TAG_SUGGESTIONS).toBe(5);
-    expect(MAX_NEW_PROJECT_SUGGESTIONS).toBe(2);
-    expect(MAX_NEW_TAG_SUGGESTIONS).toBe(3);
+  it("keeps the approved caps, which only a product decision moves", () => {
+    // The caps are a product decision, never a side effect of a schema edit.
+    // They moved once, from 3/5/2/3 to 5/15/3/5, by owner decision
+    // (AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A), and the schema did not
+    // move with them.
+    expect(MAX_EXISTING_PROJECT_SUGGESTIONS).toBe(5);
+    expect(MAX_EXISTING_TAG_SUGGESTIONS).toBe(15);
+    expect(MAX_NEW_PROJECT_SUGGESTIONS).toBe(3);
+    expect(MAX_NEW_TAG_SUGGESTIONS).toBe(5);
     expect(MAX_REASON_LENGTH).toBe(400);
   });
 
@@ -355,29 +357,31 @@ describe("the caps stay where they are enforced: in the parser", () => {
   it("a schema-VALID response that breaks the caps is still capped by the parser", () => {
     // The point of the whole section: a provider can return this and claim
     // schema compliance, and PaperLume still returns the contracted maximum.
+    // 20 per category: over every cap (5/15/3/5) and under the parser's
+    // per-array ceiling of 25, so this is truncation, not refusal.
     const refMap: TaxonomyRefMap = {
       projects: new Map(
-        Array.from({ length: 8 }, (_, i) => [
+        Array.from({ length: 20 }, (_, i) => [
           `P${i + 1}`,
           { id: `id-p-${i}`, name: `Project ${i}`, description: null },
         ]),
       ),
       tags: new Map(
-        Array.from({ length: 8 }, (_, i) => [`T${i + 1}`, { id: `id-t-${i}`, name: `Tag ${i}` }]),
+        Array.from({ length: 20 }, (_, i) => [`T${i + 1}`, { id: `id-t-${i}`, name: `Tag ${i}` }]),
       ),
     };
     const overCap = {
-      existingProjects: Array.from({ length: 8 }, (_, i) => ({
+      existingProjects: Array.from({ length: 20 }, (_, i) => ({
         ref: `P${i + 1}`,
         reason: "a reason",
       })),
-      existingTags: Array.from({ length: 8 }, (_, i) => ({ ref: `T${i + 1}`, reason: "a reason" })),
-      newProjects: Array.from({ length: 8 }, (_, i) => ({
+      existingTags: Array.from({ length: 20 }, (_, i) => ({ ref: `T${i + 1}`, reason: "a reason" })),
+      newProjects: Array.from({ length: 20 }, (_, i) => ({
         name: `New project ${i}`,
         description: null,
         reason: "a reason",
       })),
-      newTags: Array.from({ length: 8 }, (_, i) => ({ name: `newtag${i}`, reason: "a reason" })),
+      newTags: Array.from({ length: 20 }, (_, i) => ({ name: `newtag${i}`, reason: "a reason" })),
     };
 
     // Schema-valid …

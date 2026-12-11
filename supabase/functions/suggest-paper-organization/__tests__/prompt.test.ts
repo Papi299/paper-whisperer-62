@@ -6,6 +6,7 @@ import {
   MAX_PROJECT_NAME_LENGTH,
   MAX_PROJECTS,
   MAX_PROVIDER_INPUT_CHARS,
+  MAX_REASON_LENGTH,
   MAX_TAG_NAME_LENGTH,
   MAX_TAGS,
   type OwnedProject,
@@ -378,6 +379,89 @@ describe("SYSTEM_INSTRUCTION", () => {
 });
 
 /**
+ * AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A — what the model is asked to
+ * return now that a generation may carry up to 28 suggestions.
+ *
+ * The numbers are written out, so this block fails at the former 3/5/2/3. The
+ * relevance order is an instruction to the model: nothing on the server
+ * verifies relevance (see `outputCaps.test.ts`, which shows the parser keeps
+ * the answer's order as given).
+ */
+describe("SYSTEM_INSTRUCTION — output capacity", () => {
+  it("states the approved maxima as literal numbers", () => {
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "Use at most 5 existingProjects, 15 existingTags, 3 newProjects and 5 newTags.",
+    );
+  });
+
+  it("states them as maxima, with no mandatory or minimum count anywhere", () => {
+    expect(SYSTEM_INSTRUCTION).toContain("Each number is a limit, not a target.");
+    expect(SYSTEM_INSTRUCTION).toContain("Do not fill the lists to reach a limit.");
+    expect(SYSTEM_INSTRUCTION).toContain("Returning nothing is a good answer when nothing fits");
+    expect(SYSTEM_INSTRUCTION).toContain("a short list is a good answer when only a few entries fit");
+    expect(SYSTEM_INSTRUCTION).not.toMatch(
+      /\bexactly\s+(\d+|one|two|three|four|five|fifteen)\s+(existing|new|project|tag)/i,
+    );
+    expect(SYSTEM_INSTRUCTION).not.toMatch(/\b(at least|minimum|no fewer than)\b/i);
+  });
+
+  it("never spells the reasoning level a sibling suite looks for in the whole request", () => {
+    // `_shared/__tests__/manualReasoningActivation.test.ts` asserts that a whole
+    // Suggest request body sent to Google never contains "max", so the
+    // instruction must not either: "maximum" would. It says "limit" instead.
+    expect(SYSTEM_INSTRUCTION).not.toMatch(/max/i);
+  });
+
+  it("asks for every materially relevant existing entry, from the whole taxonomy", () => {
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "Compare the paper against every existing Project and Tag you were given.",
+    );
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "Include every existing Project and Tag that is materially relevant to the paper, up to the limit for its list.",
+    );
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "Do not stop at an arbitrary smaller number when more entries genuinely fit.",
+    );
+  });
+
+  it("asks for each list in decreasing relevance", () => {
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "Order each list from the most relevant entry to the least relevant.",
+    );
+  });
+
+  it("asks it to leave out weak, marginal and redundant entries", () => {
+    expect(SYSTEM_INSTRUCTION).toContain("Leave out weak, marginal, or redundant suggestions.");
+  });
+
+  it("keeps new entities conservative and free of near-duplicates", () => {
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "Strongly prefer an existing Project or Tag whenever it is a reasonable semantic fit.",
+    );
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "Propose something new only when no existing entry is a reasonable home for the paper.",
+    );
+    expect(SYSTEM_INSTRUCTION).toContain(
+      "a synonym, plural, abbreviation, or near-duplicate of an existing one or of another name you propose",
+    );
+  });
+
+  it("still prefers entries that are not already selected", () => {
+    expect(SYSTEM_INSTRUCTION).toContain("only if it is genuinely among the best fits");
+    expect(SYSTEM_INSTRUCTION).toContain("prefer suggesting entries that are not already selected");
+  });
+
+  it("asks for no new field: the same four keys, one short reason each, no scores", () => {
+    expect(SYSTEM_INSTRUCTION).toContain("Return ONLY a JSON object with exactly these four keys:");
+    expect(SYSTEM_INSTRUCTION).toContain("Do not output any other key.");
+    expect(SYSTEM_INSTRUCTION).toContain("confidence scores, or percentages");
+    expect(SYSTEM_INSTRUCTION).toContain(`at most ${MAX_REASON_LENGTH} characters`);
+    const described = [...SYSTEM_INSTRUCTION.matchAll(/^ {2}"(\w+)":/gm)].map((match) => match[1]);
+    expect(described).toEqual(["existingProjects", "existingTags", "newProjects", "newTags"]);
+  });
+});
+
+/**
  * AI-PROVIDER-REQUEST-CONTRACT-001A + AI-MULTI-PROVIDER-001A — the request
  * contract, now in two halves.
  *
@@ -426,25 +510,39 @@ describe("buildSuggestGenerationRequest — the operation's half", () => {
 describe("the exact request suggest-paper-organization sends to Google", () => {
   // Golden values captured from the pre-001A implementation for these exact
   // fixtures. A failure here means the bytes on the wire moved.
+  //
+  // AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A rewrote the system
+  // instruction, so the instruction pin and the two body pins were captured
+  // again; the input pin did not move, and
+  // `GOLDEN_BODY_WITHOUT_INSTRUCTION_SHA256` below shows nothing else did. The
+  // values they replaced: instruction 69065f45…, provider-default body
+  // 667b4e29… (3,530 bytes), ordinary body 877315fa… (3,574 bytes).
   const GOLDEN_SERIALIZED_INPUT_SHA256 =
     "4b02f46b2498386797be894e96d6d16f21d42af8d21724929974e7a5a2efb110";
   const GOLDEN_SYSTEM_INSTRUCTION_SHA256 =
-    "69065f45bff1fce57cc2e53b01a186da4902587b693ac0efca01758726c3bf15";
+    "222206815a38ecdc3b0d2226c9753f0a443e6454a2b6dbc117c0b6c831643052";
   // The PRE-001C bytes. AI-MULTI-PROVIDER-001C adds exactly one field —
   // `generationConfig.thinkingConfig.thinkingLevel` — so these pins keep
   // describing the provider-default fallback path, and the 001C pins below
   // describe the ordinary one. Keeping both is what makes "the fail-open path
   // degrades to the request that shipped" a tested claim.
-  const GOLDEN_BODY_SHA256 = "667b4e296d7bd071fc377128d0dbfd14dda6408bb6fe81994f79eff95198c38e";
-  const GOLDEN_BODY_BYTES = 3530;
+  const GOLDEN_BODY_SHA256 = "06f4e49206544726b3b0e6976e6f1a8a0f968bbfc6be672a558c602fda330510";
+  const GOLDEN_BODY_BYTES = 3979;
 
   // Organization suggestions take `medium` under PaperLume's approved Automatic
   // matrix on every current model — the HIGHER of the two operations, because
   // this one weighs a whole library rather than extracting three fields from an
   // abstract.
   const GOLDEN_SUGGEST_BODY_SHA256 =
-    "877315fa31471b03ab22f7e06cb7f2053bac5640d85a18f6309bb13c8aae6263";
-  const GOLDEN_SUGGEST_BODY_BYTES = 3574;
+    "aa31970f09a26aa6cfa9150d3ec519661eaab6ab088d4ba477353e10d5d69903";
+  const GOLDEN_SUGGEST_BODY_BYTES = 4023;
+  // The same ordinary body with the system instruction cut out, captured from
+  // `main` eb858c3c (the source of the deployed v19) before
+  // AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A. That change rewrote the
+  // instruction and nothing else on the wire: envelope, key order, serialized
+  // input and generationConfig all still hash to this value.
+  const GOLDEN_BODY_WITHOUT_INSTRUCTION_SHA256 =
+    "51b72e97251903914cf64a911142837f4b0c23180bd7bd84e8514df282a292c9";
 
   const SUGGEST_POLICY: AiCallPolicy<GoogleReasoningLevel> = {
     reasoning: { kind: "level", level: "medium" },
@@ -525,6 +623,15 @@ describe("the exact request suggest-paper-organization sends to Google", () => {
     expect(parsed.contents).toEqual([{ parts: [{ text: serialized }] }]);
     expect(sha256(SYSTEM_INSTRUCTION)).toBe(GOLDEN_SYSTEM_INSTRUCTION_SHA256);
     expect(sha256(serialized)).toBe(GOLDEN_SERIALIZED_INPUT_SHA256);
+  });
+
+  it("moves no byte outside the system instruction", async () => {
+    const { body } = await capture();
+    const instruction = JSON.stringify(SYSTEM_INSTRUCTION);
+    expect(body.split(instruction)).toHaveLength(2);
+    expect(sha256(body.replace(instruction, '"<SYSTEM_INSTRUCTION>"'))).toBe(
+      GOLDEN_BODY_WITHOUT_INSTRUCTION_SHA256,
+    );
   });
 
   it("keeps JSON response mode and no sampling override of any kind", async () => {

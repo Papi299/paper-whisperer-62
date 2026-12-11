@@ -334,34 +334,42 @@ describe("parseSuggestionsResponse — deduplication", () => {
 
 describe("parseSuggestionsResponse — caps", () => {
   it("caps each category deterministically, keeping provider order", () => {
+    // Three more than each cap, whatever the caps are, so every category is
+    // truncated. The literal-count boundaries are in `outputCaps.test.ts`.
+    const projectCount = MAX_EXISTING_PROJECT_SUGGESTIONS + 3;
+    const tagCount = MAX_EXISTING_TAG_SUGGESTIONS + 3;
+    const id = (prefix: number, i: number) =>
+      `${(prefix + i).toString(16).padStart(8, "0")}-1111-4111-8111-111111111111`;
     const map: TaxonomyRefMap = {
       projects: new Map(
-        Array.from({ length: 6 }, (_, i) => [
+        Array.from({ length: projectCount }, (_, i) => [
           `P${i + 1}`,
-          { id: `0000000${i}-1111-4111-8111-111111111111`, name: `Project ${i + 1}`, description: null },
+          { id: id(0x0, i), name: `Project ${i + 1}`, description: null },
         ]),
       ),
       tags: new Map(
-        Array.from({ length: 8 }, (_, i) => [
-          `T${i + 1}`,
-          { id: `1000000${i}-1111-4111-8111-111111111111`, name: `tag ${i + 1}` },
-        ]),
+        Array.from({ length: tagCount }, (_, i) => [`T${i + 1}`, { id: id(0x10000000, i), name: `tag ${i + 1}` }]),
       ),
     };
     const suggestions = expectValid(
       parse(
         {
-          existingProjects: Array.from({ length: 6 }, (_, i) => ({ ref: `P${i + 1}`, reason: "r" })),
-          existingTags: Array.from({ length: 8 }, (_, i) => ({ ref: `T${i + 1}`, reason: "r" })),
-          newProjects: Array.from({ length: 5 }, (_, i) => ({ name: `New P${i}`, reason: "r" })),
-          newTags: Array.from({ length: 6 }, (_, i) => ({ name: `new-t${i}`, reason: "r" })),
+          existingProjects: Array.from({ length: projectCount }, (_, i) => ({ ref: `P${i + 1}`, reason: "r" })),
+          existingTags: Array.from({ length: tagCount }, (_, i) => ({ ref: `T${i + 1}`, reason: "r" })),
+          newProjects: Array.from({ length: MAX_NEW_PROJECT_SUGGESTIONS + 3 }, (_, i) => ({
+            name: `New P${i}`,
+            reason: "r",
+          })),
+          newTags: Array.from({ length: MAX_NEW_TAG_SUGGESTIONS + 3 }, (_, i) => ({ name: `new-t${i}`, reason: "r" })),
         },
         map,
       ),
     );
     expect(suggestions.existingProjects).toHaveLength(MAX_EXISTING_PROJECT_SUGGESTIONS);
     expect(suggestions.existingProjects[0].name).toBe("Project 1");
+    expect(suggestions.existingProjects.at(-1)?.name).toBe(`Project ${MAX_EXISTING_PROJECT_SUGGESTIONS}`);
     expect(suggestions.existingTags).toHaveLength(MAX_EXISTING_TAG_SUGGESTIONS);
+    expect(suggestions.existingTags.at(-1)?.name).toBe(`tag ${MAX_EXISTING_TAG_SUGGESTIONS}`);
     expect(suggestions.newProjects).toHaveLength(MAX_NEW_PROJECT_SUGGESTIONS);
     expect(suggestions.newProjects[0].name).toBe("New P0");
     expect(suggestions.newTags).toHaveLength(MAX_NEW_TAG_SUGGESTIONS);
@@ -407,30 +415,30 @@ describe("parseSuggestionsResponse — new-name collisions with the existing tax
   });
 
   it("never lets a promotion push the existing-entity list past its cap", () => {
+    // The cap is filled by ref, and one more Project is then proposed as "new"
+    // under its existing name: its promotion has no slot left.
+    const cap = MAX_EXISTING_PROJECT_SUGGESTIONS;
     const map: TaxonomyRefMap = {
-      projects: new Map([
-        ["P1", { id: "1", name: "Alpha", description: null }],
-        ["P2", { id: "2", name: "Beta", description: null }],
-        ["P3", { id: "3", name: "Gamma", description: null }],
-        ["P4", { id: "4", name: "Delta", description: null }],
-      ]),
+      projects: new Map(
+        Array.from({ length: cap + 1 }, (_, i) => [
+          `P${i + 1}`,
+          { id: String(i + 1), name: `Project ${i + 1}`, description: null },
+        ]),
+      ),
       tags: new Map(),
     };
     const suggestions = expectValid(
       parse(
         {
           ...EMPTY,
-          existingProjects: [
-            { ref: "P1", reason: "r" },
-            { ref: "P2", reason: "r" },
-            { ref: "P3", reason: "r" },
-          ],
-          newProjects: [{ name: "delta", reason: "r" }],
+          existingProjects: Array.from({ length: cap }, (_, i) => ({ ref: `P${i + 1}`, reason: "r" })),
+          newProjects: [{ name: `project ${cap + 1}`, reason: "r" }],
         },
         map,
       ),
     );
     expect(suggestions.existingProjects).toHaveLength(MAX_EXISTING_PROJECT_SUGGESTIONS);
+    expect(suggestions.existingProjects.map((p) => p.id)).not.toContain(String(cap + 1));
     expect(suggestions.newProjects).toEqual([]);
   });
 
