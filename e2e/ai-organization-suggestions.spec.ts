@@ -51,6 +51,11 @@ import {
  * Tags with the user's own client and removes them, by name prefix, in a
  * `finally`; `afterAll` sweeps the same prefix again in case the test timed
  * out. That delete cascades the one assignment it saves.
+ *
+ * The output-capacity test (AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A)
+ * works the same way under its own prefix: it seeds 5 Projects and 15 Tags,
+ * creates one more of each through the feature, and removes all of them, with
+ * the assignments it saves, in a `finally` that `afterAll` repeats.
  */
 
 const SUGGEST_FUNCTION_PATH = "/functions/v1/suggest-paper-organization";
@@ -81,6 +86,18 @@ const BULK_TAG_PREFIX = "e2e-aiorg-bulk-";
 const BULK_TAG_COUNT = 1_100;
 const bulkTagName = (i: number) => `${BULK_TAG_PREFIX}${STAMP}-${String(i).padStart(4, "0")}`;
 const CLIENT_MODULE_PATH = "/src/integrations/supabase/client.ts";
+
+/**
+ * AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A: the Projects and Tags a
+ * 28-item answer names, and the two the test creates through the feature. All
+ * share this prefix, which has no `_` or `%`, so the LIKE that removes them
+ * matches nothing else.
+ */
+const CAP_PREFIX = "e2e-aiorg-cap-";
+const capProjectName = (n: number) => `${CAP_PREFIX}${STAMP}-project-${n}`;
+const capTagName = (n: number) => `${CAP_PREFIX}${STAMP}-tag-${String(n).padStart(2, "0")}`;
+const capNewProjectName = (n: number) => `${CAP_PREFIX}${STAMP}-new-project-${n}`;
+const capNewTagName = (n: number) => `${CAP_PREFIX}${STAMP}-new-tag-${n}`;
 
 /**
  * CORS headers for the stand-in response. The app (loopback Vite) and the local
@@ -358,6 +375,56 @@ async function seedBulkTags(page: Page): Promise<number> {
   );
 }
 
+/** Insert 5 Projects and 15 Tags with the signed-in user's own client; returns both row counts. */
+async function seedCapacityTaxonomy(page: Page): Promise<[number, number]> {
+  const projects = Array.from({ length: 5 }, (_, i) => capProjectName(i + 1));
+  const tags = Array.from({ length: 15 }, (_, i) => capTagName(i + 1));
+  return page.evaluate(
+    async ({ modPath, projects, tags }) => {
+      const { supabase } = await import(modPath);
+      const { data: auth } = await supabase.auth.getUser();
+      const userId = auth.user?.id;
+      if (!userId) throw new Error("seed: no signed-in user");
+      const p = await supabase
+        .from("projects")
+        .insert(
+          projects.map((name: string) => ({ user_id: userId, name })),
+          { count: "exact" },
+        );
+      if (p.error) throw new Error(`seed capacity projects: ${p.error.message}`);
+      const t = await supabase
+        .from("tags")
+        .insert(
+          tags.map((name: string) => ({ user_id: userId, name })),
+          { count: "exact" },
+        );
+      if (t.error) throw new Error(`seed capacity tags: ${t.error.message}`);
+      return [(p.count as number | null) ?? -1, (t.count as number | null) ?? -1] as [number, number];
+    },
+    { modPath: CLIENT_MODULE_PATH, projects, tags },
+  );
+}
+
+/** Remove every capacity Project and Tag (this run's and any residue); deleting cascades their assignments. */
+async function removeCapacityTaxonomy(page: Page): Promise<number> {
+  return page.evaluate(
+    async ({ modPath, prefix }) => {
+      const { supabase } = await import(modPath);
+      let removed = 0;
+      for (const table of ["projects", "tags"]) {
+        const { error, count } = await supabase
+          .from(table)
+          .delete({ count: "exact" })
+          .like("name", `${prefix}%`);
+        if (error) throw new Error(`remove capacity ${table}: ${error.message}`);
+        removed += (count as number | null) ?? 0;
+      }
+      return removed;
+    },
+    { modPath: CLIENT_MODULE_PATH, prefix: CAP_PREFIX },
+  );
+}
+
 /** Remove every bulk Tag (this run's and any residue); deleting cascades their assignments. */
 async function removeBulkTags(page: Page): Promise<number> {
   return page.evaluate(
@@ -414,8 +481,9 @@ test.describe("AI organization suggestions in Edit Paper", () => {
       // that runs on the test's page, which is already closed if the test hit
       // its timeout. Sweep the prefix again from this fresh page — last, so a
       // failure here cannot skip the named-fixture deletions above. Normally
-      // it deletes nothing.
+      // it deletes nothing. The output-capacity fixtures get the same sweep.
       await removeBulkTags(page);
+      await removeCapacityTaxonomy(page);
     } finally {
       await context.close();
     }
@@ -757,6 +825,184 @@ test.describe("AI organization suggestions in Edit Paper", () => {
     } finally {
       // Deleting the Tags cascades the paper's new assignment away with them.
       await removeBulkTags(page);
+    }
+  });
+
+  test("a 28-item answer renders whole, and picks past the former caps persist (AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A)", async ({
+    page,
+  }) => {
+    const recorder = newRecorder();
+    watchTaxonomyIds(page, recorder);
+    watchProviderHosts(page, recorder);
+    watchDataApiWrites(page, recorder);
+    // The bodies of the Save's two setter calls.
+    const saved: { projectIds: string[] | null; tagIds: string[] | null } = {
+      projectIds: null,
+      tagIds: null,
+    };
+    page.on("request", (request) => {
+      if (request.method() !== "POST") return;
+      let pathname: string;
+      try {
+        pathname = new URL(request.url()).pathname;
+      } catch {
+        return;
+      }
+      if (pathname === "/rest/v1/rpc/set_paper_projects") {
+        const body = (request.postDataJSON() ?? {}) as { p_project_ids?: unknown };
+        saved.projectIds = Array.isArray(body.p_project_ids) ? (body.p_project_ids as string[]) : [];
+      }
+      if (pathname === "/rest/v1/rpc/set_paper_tags") {
+        const body = (request.postDataJSON() ?? {}) as { p_tag_ids?: unknown };
+        saved.tagIds = Array.isArray(body.p_tag_ids) ? (body.p_tag_ids as string[]) : [];
+      }
+    });
+    // The ids of the Project and Tag this test creates. `createProject` and
+    // `createTag` insert with `.select().single()` and add the row to the
+    // cache themselves, so no list read carries it: read the insert's answer.
+    const created = new Map<string, string>();
+    page.on("response", (response) => {
+      if (response.request().method() !== "POST" || !response.ok()) return;
+      let pathname: string;
+      try {
+        pathname = new URL(response.url()).pathname;
+      } catch {
+        return;
+      }
+      if (pathname !== "/rest/v1/projects" && pathname !== "/rest/v1/tags") return;
+      void response
+        .json()
+        .then((body: unknown) => {
+          const row = body as { id?: unknown; name?: unknown } | null;
+          if (row && typeof row.id === "string" && typeof row.name === "string") {
+            created.set(row.name, row.id);
+          }
+        })
+        .catch(() => {
+          /* A body that is not one row is not an insert's answer. */
+        });
+    });
+
+    await openDashboard(page);
+    await removeCapacityTaxonomy(page); // residue from an `E2E_KEEP_LOCAL_STACK=1` debug run
+    try {
+      expect(await seedCapacityTaxonomy(page)).toEqual([5, 15]);
+
+      // Reload so the new rows are read afresh, and learn their real ids.
+      await openDashboard(page);
+      for (let n = 1; n <= 5; n += 1) {
+        await expect.poll(() => recorder.projectIds.get(capProjectName(n)), { timeout: 30_000 }).toBeTruthy();
+      }
+      for (let n = 1; n <= 15; n += 1) {
+        await expect.poll(() => recorder.tagIds.get(capTagName(n)), { timeout: 30_000 }).toBeTruthy();
+      }
+      const projectId = (n: number) => recorder.projectIds.get(capProjectName(n))!;
+      const tagId = (n: number) => recorder.tagIds.get(capTagName(n))!;
+      // From here on, record only what the feature itself writes.
+      recorder.dataApiWrites.length = 0;
+
+      await routeSuggestions(page, recorder, () => ({
+        existingProjects: Array.from({ length: 5 }, (_, i) => ({
+          id: projectId(i + 1),
+          name: capProjectName(i + 1),
+          reason: `Project reason ${i + 1}.`,
+        })),
+        existingTags: Array.from({ length: 15 }, (_, i) => ({
+          id: tagId(i + 1),
+          name: capTagName(i + 1),
+          reason: `Tag reason ${i + 1}.`,
+        })),
+        newProjects: Array.from({ length: 3 }, (_, i) => ({
+          name: capNewProjectName(i + 1),
+          description: null,
+          reason: `New project reason ${i + 1}.`,
+        })),
+        newTags: Array.from({ length: 5 }, (_, i) => ({
+          name: capNewTagName(i + 1),
+          reason: `New tag reason ${i + 1}.`,
+        })),
+      }));
+
+      await openEditPaperDialog(page, PAPER_TITLE);
+      await waitForDraftHydrated(page);
+      await generateSuggestions(page, recorder);
+      const previous = recorder.invocations.at(-1)!;
+
+      // All 28 are on screen, each with its own actions.
+      const section = suggestionSection(page);
+      await expect(section.getByText("Tag reason 15.", { exact: true })).toBeVisible();
+      await expect(section.getByRole("button", { name: /^Select project ".+" for this paper$/ })).toHaveCount(5);
+      await expect(section.getByRole("button", { name: /^Select tag ".+" for this paper$/ })).toHaveCount(15);
+      await expect(
+        section.getByRole("button", { name: /^Create project ".+" and select it for this paper$/ }),
+      ).toHaveCount(3);
+      await expect(
+        section.getByRole("button", { name: /^Create tag ".+" and select it for this paper$/ }),
+      ).toHaveCount(5);
+      await expect(section.getByRole("button", { name: /^Dismiss (new )?(project|tag) suggestion / })).toHaveCount(28);
+      await expect(section.getByText("No longer in your library.")).toHaveCount(0);
+
+      // Accept Tags 6 and 15 and Projects 4 and 5: each sits past the former cap.
+      for (const name of [
+        `Select tag "${capTagName(6)}" for this paper`,
+        `Select tag "${capTagName(15)}" for this paper`,
+        `Select project "${capProjectName(4)}" for this paper`,
+        `Select project "${capProjectName(5)}" for this paper`,
+      ]) {
+        await section.getByRole("button", { name }).click();
+      }
+      // Create new Project 3 and new Tag 5, one at a time: a pending creation
+      // holds the surface's interlock.
+      await section
+        .getByRole("button", { name: `Create project "${capNewProjectName(3)}" and select it for this paper` })
+        .click();
+      await expect(projectsTrigger(page)).toHaveText(
+        new RegExp(`${previous.currentProjectIds.length + 3} projects selected`),
+      );
+      await section
+        .getByRole("button", { name: `Create tag "${capNewTagName(5)}" and select it for this paper` })
+        .click();
+      await expect(tagsTrigger(page)).toHaveText(new RegExp(`${previous.currentTagIds.length + 3} tags selected`));
+
+      await saveDialog(page);
+      await expect.poll(() => saved.projectIds).not.toBeNull();
+      await expect.poll(() => saved.tagIds).not.toBeNull();
+      await expect.poll(() => created.get(capNewProjectName(3))).toBeTruthy();
+      await expect.poll(() => created.get(capNewTagName(5))).toBeTruthy();
+      const createdProjectId = created.get(capNewProjectName(3))!;
+      const createdTagId = created.get(capNewTagName(5))!;
+      expect([...(saved.projectIds ?? [])].sort()).toEqual(
+        [...previous.currentProjectIds, projectId(4), projectId(5), createdProjectId].sort(),
+      );
+      expect([...(saved.tagIds ?? [])].sort()).toEqual(
+        [...previous.currentTagIds, tagId(6), tagId(15), createdTagId].sort(),
+      );
+      // One entity created per click, the assignment through the setters, no junction write.
+      expect(recorder.dataApiWrites.filter((w) => w === "POST /rest/v1/projects")).toHaveLength(1);
+      expect(recorder.dataApiWrites.filter((w) => w === "POST /rest/v1/tags")).toHaveLength(1);
+      expect(recorder.dataApiWrites).toContain("POST /rest/v1/rpc/set_paper_projects");
+      expect(recorder.dataApiWrites).toContain("POST /rest/v1/rpc/set_paper_tags");
+      expect(recorder.dataApiWrites.filter((w) => JUNCTION_WRITE.test(w))).toEqual([]);
+
+      // Reopen: exactly the picks are on the paper, and nothing only suggested.
+      await openEditPaperDialog(page, PAPER_TITLE);
+      const dialog = page.getByRole("dialog");
+      for (const name of [capProjectName(4), capProjectName(5), capNewProjectName(3)]) {
+        await expect(dialog.getByRole("button", { name: `Remove project "${name}"` })).toBeVisible();
+      }
+      for (const name of [capTagName(6), capTagName(15), capNewTagName(5)]) {
+        await expect(dialog.getByRole("button", { name: `Remove tag "${name}"` })).toBeVisible();
+      }
+      await expect(dialog.getByRole("button", { name: `Remove project "${capProjectName(1)}"` })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: `Remove tag "${capTagName(14)}"` })).toHaveCount(0);
+      await closeDialogWithCancel(page);
+
+      // One generation answered all of it, and no provider host was reached.
+      expect(recorder.invocations).toHaveLength(1);
+      expect(recorder.providerRequests).toEqual([]);
+    } finally {
+      // Deleting the Projects and Tags cascades the saved assignments away.
+      await removeCapacityTaxonomy(page);
     }
   });
 });

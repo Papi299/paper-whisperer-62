@@ -19,6 +19,7 @@ import {
   NEUTRAL_SUGGESTIONS_UNAVAILABLE_MESSAGE,
   MAX_PROJECT_DESCRIPTION_LENGTH,
   MAX_PROJECTS,
+  MAX_REASON_LENGTH,
 } from "../contract.ts";
 import {
   ACADEMIC_DRAFT,
@@ -1292,6 +1293,214 @@ describe("taxonomy retrieval — keyset pages, read to an empty page", () => {
       "suggest-organization taxonomy_load_failed entity=projects reason=query_failed",
     );
     expectNothingSpent(harness);
+  });
+});
+
+// ── 5c. Output capacity — AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A ──
+//
+// One generation may return up to 5 existing Projects, 15 existing Tags, 3 new
+// Projects and 5 new Tags. These run the real handler, the real Google adapter
+// and the real parser over the representative 2,000-Tag / 500-Project library,
+// against a mocked provider that names the refs this request assigned. No real
+// provider is called. The counts are literal, so this block fails at the
+// former 3/5/2/3.
+
+/** 26 Tags and 26 Projects spread across the library: one past the per-array ceiling. */
+const SPREAD_TAGS = Array.from({ length: 26 }, (_, k) => LIBRARY.tags[7 + 76 * k]);
+const SPREAD_PROJECTS = Array.from({ length: 26 }, (_, k) => LIBRARY.projects[3 + 19 * k]);
+
+const proposedProjects = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({
+    name: `Output-capacity proposed project ${i + 1}`,
+    description: `Synthetic description ${i + 1}.`,
+    reason: `New project reason ${i + 1}.`,
+  }));
+const proposedTags = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({
+    name: `Output-capacity proposed tag ${i + 1}`,
+    reason: `New tag reason ${i + 1}.`,
+  }));
+
+/** The name → ref maps THIS request assigned, read once from what it sent. */
+function refsSent(serializedInput: string) {
+  const input = JSON.parse(serializedInput) as { existingProjects: SentEntity[]; existingTags: SentEntity[] };
+  return {
+    project: new Map(input.existingProjects.map((p) => [p.name, p.ref])),
+    tag: new Map(input.existingTags.map((t) => [t.name, t.ref])),
+  };
+}
+
+/** A provider answer naming the first `projects` / `tags` spread entries by their refs. */
+function answerWith(counts: { projects: number; tags: number; newProjects: number; newTags: number }) {
+  return (serializedInput: string) => {
+    const refs = refsSent(serializedInput);
+    return {
+      existingProjects: SPREAD_PROJECTS.slice(0, counts.projects).map((p, i) => ({
+        ref: refs.project.get(p.name),
+        reason: `Project reason ${i + 1}.`,
+      })),
+      existingTags: SPREAD_TAGS.slice(0, counts.tags).map((t, i) => ({
+        ref: refs.tag.get(t.name),
+        reason: `Tag reason ${i + 1}.`,
+      })),
+      newProjects: proposedProjects(counts.newProjects),
+      newTags: proposedTags(counts.newTags),
+    };
+  };
+}
+
+const generateFor = (harness: Harness) =>
+  handleSuggestOrganizationRequest(request(validBody({ draft: ACADEMIC_DRAFT })), harness.deps);
+
+const expectedExistingProjects = (count: number) =>
+  SPREAD_PROJECTS.slice(0, count).map((p, i) => ({ id: p.id, name: p.name, reason: `Project reason ${i + 1}.` }));
+const expectedExistingTags = (count: number) =>
+  SPREAD_TAGS.slice(0, count).map((t, i) => ({ id: t.id, name: t.name, reason: `Tag reason ${i + 1}.` }));
+
+describe("output capacity — up to 28 suggestions from one generation", () => {
+  it("fixes 26 distinct spread entries per kind, with names no proposal collides with", () => {
+    expect(new Set(SPREAD_TAGS.map((t) => t.id)).size).toBe(26);
+    expect(new Set(SPREAD_PROJECTS.map((p) => p.id)).size).toBe(26);
+    const taken = new Set([...LIBRARY.tags, ...LIBRARY.projects].map((e) => e.name.trim().toLowerCase()));
+    for (const proposal of [...proposedProjects(25), ...proposedTags(25)]) {
+      expect(taken.has(proposal.name.toLowerCase())).toBe(false);
+    }
+  });
+
+  it("returns a 28-item answer whole, for one provider call and one quota unit", async () => {
+    const harness = makeHarness({
+      ...LIBRARY,
+      providerResponder: answerWith({ projects: 5, tags: 15, newProjects: 3, newTags: 5 }),
+    });
+    const response = await generateFor(harness);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+
+    expect(Object.keys(body)).toEqual(["existingProjects", "existingTags", "newProjects", "newTags"]);
+    expect(body.existingProjects).toEqual(expectedExistingProjects(5));
+    expect(body.existingTags).toEqual(expectedExistingTags(15));
+    expect(body.newProjects).toEqual(proposedProjects(3));
+    expect(body.newTags).toEqual(proposedTags(5));
+    // No request-local ref leaves the function.
+    expect(JSON.stringify(body)).not.toMatch(/"[PT][0-9]+"/);
+
+    // One logical request: one provider call, no backoff, one unit, no refund.
+    expectOneUnitOneCall(harness);
+    expect(harness.sleeps).toEqual([]);
+    expect(allRpcs(harness)).toEqual(["get_current_user_access", "consume_ai_quota"]);
+    expect(harness.refund.calls).toEqual([]);
+    // Advisory only: no write was even attempted.
+    expect(harness.forbidden).toEqual([]);
+    // One telemetry event, for the one call.
+    expect(harness.usage.inserts).toHaveLength(1);
+    expect(harness.usage.inserts[0].row).toMatchObject({
+      operation: "suggest",
+      provider_attempts: 1,
+      operation_outcome: "succeeded",
+    });
+    expect(harness.logs.join("\n")).toContain(
+      "outcome=ok provider_attempts=1 projects_in=500 tags_in=2000 " +
+        "existing_projects=5 existing_tags=15 new_projects=3 new_tags=5",
+    );
+    // The instruction on the wire carries the same maxima.
+    expect(JSON.parse(sentBody(harness)).system_instruction.parts[0].text).toContain(
+      "Use at most 5 existingProjects, 15 existingTags, 3 newProjects and 5 newTags.",
+    );
+  });
+
+  it("keeps the first 5, 15, 3 and 5 of an answer with 25 in every list, still for one unit", async () => {
+    const harness = makeHarness({
+      ...LIBRARY,
+      providerResponder: answerWith({ projects: 25, tags: 25, newProjects: 25, newTags: 25 }),
+    });
+    const response = await generateFor(harness);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.existingProjects).toEqual(expectedExistingProjects(5));
+    expect(body.existingTags).toEqual(expectedExistingTags(15));
+    expect(body.newProjects).toEqual(proposedProjects(3));
+    expect(body.newTags).toEqual(proposedTags(5));
+    expectOneUnitOneCall(harness);
+    expect(harness.refund.calls).toEqual([]);
+    expect(harness.logs.join("\n")).toContain("existing_projects=5 existing_tags=15 new_projects=3 new_tags=5");
+  });
+
+  it("returns a short answer as it is: a maximum is not a quota to fill", async () => {
+    const harness = makeHarness({
+      ...LIBRARY,
+      providerResponder: answerWith({ projects: 1, tags: 2, newProjects: 0, newTags: 0 }),
+    });
+    const response = await generateFor(harness);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.existingProjects).toEqual(expectedExistingProjects(1));
+    expect(body.existingTags).toEqual(expectedExistingTags(2));
+    expect(body.newProjects).toEqual([]);
+    expect(body.newTags).toEqual([]);
+    expectOneUnitOneCall(harness);
+  });
+});
+
+describe("output capacity — an unusable larger answer is refused whole and refunded", () => {
+  const full = answerWith({ projects: 5, tags: 15, newProjects: 3, newTags: 5 });
+
+  const cases: Array<[string, (input: string) => unknown, string]> = [
+    [
+      "an unknown Tag ref in position 16, the first past the cap",
+      (input) => {
+        const answer = full(input);
+        return { ...answer, existingTags: [...answer.existingTags, { ref: "T2001", reason: "Invented." }] };
+      },
+      "existing_item_unknown_ref",
+    ],
+    [
+      "a 26th Tag",
+      answerWith({ projects: 5, tags: 26, newProjects: 3, newTags: 5 }),
+      "existingTags_over_ceiling",
+    ],
+    [
+      "an over-length reason on the 5th new Tag",
+      (input) => {
+        const answer = full(input);
+        answer.newTags[4] = { ...answer.newTags[4], reason: "r".repeat(MAX_REASON_LENGTH + 1) };
+        return answer;
+      },
+      "new_tag_bad_reason",
+    ],
+    [
+      // What a 28-item Gemini answer cut short would look like to the parser:
+      // the Google adapter passes the text through. Anthropic and OpenAI report
+      // a budget stop as `incomplete_response` before any text is read (see
+      // "the incomplete_response failure kind").
+      "a 28-item answer whose text stops before its last new Tag",
+      (input) => {
+        const text = JSON.stringify(full(input));
+        return text.slice(0, text.lastIndexOf('{"name":"Output-capacity proposed tag 5"'));
+      },
+      "json_parse_failed",
+    ],
+  ];
+
+  it.each(cases)("refunds after %s, with one provider call", async (_label, responder, detail) => {
+    const harness = makeHarness({ ...LIBRARY, providerResponder: responder });
+    const response = await generateFor(harness);
+    expect(response.status).toBe(500);
+    const payload = await response.json();
+    expect(payload).toEqual({
+      error: "suggestions_unavailable",
+      message: NEUTRAL_SUGGESTIONS_UNAVAILABLE_MESSAGE,
+      code: "malformed_response",
+    });
+    expect(quotaRpcs(harness)).toEqual(["consume_ai_quota", "refund_ai_quota"]);
+    expect(rpcArgs(harness, "refund_ai_quota")).toEqual({ p_user_id: USER_ID });
+    expect(harness.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(harness.sleeps).toEqual([]);
+    expect(harness.forbidden).toEqual([]);
+    expect(harness.usage.inserts).toHaveLength(1);
+    expect(harness.usage.inserts[0].row).toMatchObject({ operation_outcome: "failed" });
+    expect(harness.errors.join("\n")).toContain(
+      `outcome=provider_failure class=malformed_response detail=${detail} provider_attempts=1 refund=attempted`,
+    );
   });
 });
 

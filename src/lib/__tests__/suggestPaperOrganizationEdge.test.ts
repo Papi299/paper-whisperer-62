@@ -286,6 +286,40 @@ describe("suggestPaperOrganization — success parsing", () => {
     expect(result.newProjects[0].description).toBeNull();
   });
 
+  // AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A: one generation may now
+  // return 5 + 15 + 3 + 5 = 28 suggestions. The client applies no count limit
+  // of its own, so every valid entry arrives, in the server's order.
+  it("keeps every entry of a 28-item response, in order, from one invoke", async () => {
+    const id = (prefix: string, n: number) =>
+      `${prefix}${String(n).padStart(7, "0")}-1111-4111-8111-111111111111`;
+    const response = {
+      existingProjects: Array.from({ length: 5 }, (_, i) => ({
+        id: id("a", i + 1),
+        name: `Project ${i + 1}`,
+        reason: `Project reason ${i + 1}.`,
+      })),
+      existingTags: Array.from({ length: 15 }, (_, i) => ({
+        id: id("b", i + 1),
+        name: `Tag ${i + 1}`,
+        reason: `Tag reason ${i + 1}.`,
+      })),
+      newProjects: Array.from({ length: 3 }, (_, i) => ({
+        name: `New project ${i + 1}`,
+        description: i === 0 ? null : `Description ${i + 1}.`,
+        reason: `New project reason ${i + 1}.`,
+      })),
+      newTags: Array.from({ length: 5 }, (_, i) => ({
+        name: `new tag ${i + 1}`,
+        reason: `New tag reason ${i + 1}.`,
+      })),
+    };
+    mockInvoke.mockResolvedValue({ data: response, error: null });
+
+    const result = await suggestPaperOrganization(INPUT);
+    expect(result).toEqual(response);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects a response missing a whole category rather than guessing", async () => {
     mockInvoke.mockResolvedValue({
       data: { existingProjects: [], existingTags: [], newProjects: [] },

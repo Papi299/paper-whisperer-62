@@ -4,15 +4,11 @@ import {
   MAX_ABSTRACT_LENGTH,
   MAX_CURRENT_PROJECT_IDS,
   MAX_CURRENT_TAG_IDS,
-  MAX_EXISTING_PROJECT_SUGGESTIONS,
-  MAX_EXISTING_TAG_SUGGESTIONS,
   MAX_KEYWORD_LENGTH,
   MAX_KEYWORDS,
   MAX_NEW_PROJECT_DESCRIPTION_LENGTH,
   MAX_NEW_PROJECT_NAME_LENGTH,
-  MAX_NEW_PROJECT_SUGGESTIONS,
   MAX_NEW_TAG_NAME_LENGTH,
-  MAX_NEW_TAG_SUGGESTIONS,
   MAX_PROJECT_DESCRIPTION_LENGTH,
   MAX_PROJECT_NAME_LENGTH,
   MAX_PROJECTS,
@@ -97,7 +93,11 @@ describe("the approved capacity, pinned", () => {
     expect(Number.isFinite(MAX_PROVIDER_INPUT_CHARS)).toBe(true);
   });
 
-  it("keeps every per-field bound, every output bound and every output cap exactly as it was", () => {
+  // The four per-category output caps are not in this pin: they moved once, by
+  // owner decision, from 3/5/2/3 to 5/15/3/5
+  // (AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A), and `outputCaps.test.ts`
+  // pins them. Every bound below stayed where it was.
+  it("keeps every per-field bound, every per-item output bound and the per-array ceiling as they were", () => {
     expect({
       MAX_TITLE_LENGTH,
       MAX_ABSTRACT_LENGTH,
@@ -107,10 +107,6 @@ describe("the approved capacity, pinned", () => {
       MAX_PROJECT_NAME_LENGTH,
       MAX_PROJECT_DESCRIPTION_LENGTH,
       MAX_TAG_NAME_LENGTH,
-      MAX_EXISTING_PROJECT_SUGGESTIONS,
-      MAX_EXISTING_TAG_SUGGESTIONS,
-      MAX_NEW_PROJECT_SUGGESTIONS,
-      MAX_NEW_TAG_SUGGESTIONS,
       MAX_REASON_LENGTH,
       MAX_NEW_PROJECT_NAME_LENGTH,
       MAX_NEW_PROJECT_DESCRIPTION_LENGTH,
@@ -125,10 +121,6 @@ describe("the approved capacity, pinned", () => {
       MAX_PROJECT_NAME_LENGTH: 200,
       MAX_PROJECT_DESCRIPTION_LENGTH: 500,
       MAX_TAG_NAME_LENGTH: 200,
-      MAX_EXISTING_PROJECT_SUGGESTIONS: 3,
-      MAX_EXISTING_TAG_SUGGESTIONS: 5,
-      MAX_NEW_PROJECT_SUGGESTIONS: 2,
-      MAX_NEW_TAG_SUGGESTIONS: 3,
       MAX_REASON_LENGTH: 400,
       MAX_NEW_PROJECT_NAME_LENGTH: 100,
       MAX_NEW_PROJECT_DESCRIPTION_LENGTH: 300,

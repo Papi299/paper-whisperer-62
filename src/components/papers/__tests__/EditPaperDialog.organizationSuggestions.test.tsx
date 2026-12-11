@@ -762,6 +762,142 @@ describe("EditPaperDialog — suggestions across a 2,000-Tag / 500-Project libra
   });
 });
 
+// ── Output capacity — AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A ─────
+
+describe("EditPaperDialog — a 28-item answer (5 + 15 + 3 + 5)", () => {
+  const CAP_PROJECTS: Project[] = Array.from({ length: 8 }, (_, i) => ({
+    ...PROJECT_A,
+    id: `cap-proj-${i + 1}`,
+    name: `Capacity project ${i + 1}`,
+  }));
+  const CAP_TAGS: Tag[] = Array.from({ length: 20 }, (_, i) => ({
+    ...TAG_A,
+    id: `cap-tag-${i + 1}`,
+    name: `Capacity tag ${String(i + 1).padStart(2, "0")}`,
+  }));
+  const MAXIMAL = suggestions({
+    existingProjects: CAP_PROJECTS.slice(0, 5).map((p, i) => ({
+      id: p.id,
+      name: p.name,
+      reason: `Project reason ${i + 1}.`,
+    })),
+    existingTags: CAP_TAGS.slice(0, 15).map((t, i) => ({
+      id: t.id,
+      name: t.name,
+      reason: `Tag reason ${i + 1}.`,
+    })),
+    newProjects: Array.from({ length: 3 }, (_, i) => ({
+      name: `Proposed project ${i + 1}`,
+      description: null,
+      reason: `New project reason ${i + 1}.`,
+    })),
+    newTags: Array.from({ length: 5 }, (_, i) => ({
+      name: `proposed-tag-${i + 1}`,
+      reason: `New tag reason ${i + 1}.`,
+    })),
+  });
+
+  it("renders all 28 suggestions, each with its own reason and its own actions, from one request", async () => {
+    mockSuggest.mockResolvedValue(MAXIMAL);
+    const onSave = vi.fn(async () => true);
+    const onCreateProject = vi.fn(async () => null);
+    const onCreateTag = vi.fn(async () => null);
+    renderDialog({ projects: CAP_PROJECTS, tags: CAP_TAGS, onSave, onCreateProject, onCreateTag });
+    await generate();
+    await screen.findByText("Tag reason 15.");
+    expect(mockSuggest).toHaveBeenCalledTimes(1);
+
+    // One row per suggestion, in the answer's order, each with its own name,
+    // reason and actions. The checks are scoped to each row: with every query
+    // run over the whole document, this test took about 3.4 s locally and ran
+    // past Vitest's 5 s limit on CI.
+    const upTo = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+    const expected = [
+      ...upTo(5).map((n) => ({
+        name: `Capacity project ${n}`,
+        reason: `Project reason ${n}.`,
+        action: `Select project "Capacity project ${n}" for this paper`,
+        dismiss: `Dismiss project suggestion "Capacity project ${n}"`,
+      })),
+      ...upTo(15).map((n) => {
+        const name = `Capacity tag ${String(n).padStart(2, "0")}`;
+        return {
+          name,
+          reason: `Tag reason ${n}.`,
+          action: `Select tag "${name}" for this paper`,
+          dismiss: `Dismiss tag suggestion "${name}"`,
+        };
+      }),
+      ...upTo(3).map((n) => ({
+        name: `Proposed project ${n}`,
+        reason: `New project reason ${n}.`,
+        action: `Create project "Proposed project ${n}" and select it for this paper`,
+        dismiss: `Dismiss new project suggestion "Proposed project ${n}"`,
+      })),
+      ...upTo(5).map((n) => ({
+        name: `proposed-tag-${n}`,
+        reason: `New tag reason ${n}.`,
+        action: `Create tag "proposed-tag-${n}" and select it for this paper`,
+        dismiss: `Dismiss new tag suggestion "proposed-tag-${n}"`,
+      })),
+    ];
+    const rows = within(screen.getByTestId("ai-organization-suggestions")).getAllByRole("listitem");
+    expect(rows).toHaveLength(28);
+    rows.forEach((row, i) => {
+      const inRow = within(row);
+      expect(inRow.getByText(expected[i].name)).toBeInTheDocument();
+      expect(inRow.getByText(expected[i].reason)).toBeInTheDocument();
+      expect(inRow.getByRole("button", { name: expected[i].action })).toBeEnabled();
+      expect(inRow.getByRole("button", { name: expected[i].dismiss })).toBeEnabled();
+    });
+
+    // Rendering 28 suggestions accepted, created and saved nothing.
+    expect(onCreateProject).not.toHaveBeenCalled();
+    expect(onCreateTag).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("accepts Tags 6 and 15 and Projects 4 and 5, creates new Project 3 and new Tag 5, and saves only those", async () => {
+    mockSuggest.mockResolvedValue(MAXIMAL);
+    const onSave = vi.fn(async () => true);
+    const createdProject: Project = { ...PROJECT_A, id: "created-proj-3", name: "Proposed project 3" };
+    const createdTag: Tag = { ...TAG_A, id: "created-tag-5", name: "proposed-tag-5" };
+    const onCreateProject = vi.fn(async () => createdProject);
+    const onCreateTag = vi.fn(async () => createdTag);
+    renderDialog({ projects: CAP_PROJECTS, tags: CAP_TAGS, onSave, onCreateProject, onCreateTag });
+    await generate();
+
+    click(await screen.findByRole("button", { name: 'Select tag "Capacity tag 06" for this paper' }));
+    click(screen.getByRole("button", { name: 'Select tag "Capacity tag 15" for this paper' }));
+    click(screen.getByRole("button", { name: 'Select project "Capacity project 4" for this paper' }));
+    click(screen.getByRole("button", { name: 'Select project "Capacity project 5" for this paper' }));
+
+    // Each creation is awaited before the next click: a pending creation holds
+    // the surface's interlock. The notice renders twice (live region and
+    // visible line), hence findAll.
+    click(screen.getByRole("button", { name: 'Create project "Proposed project 3" and select it for this paper' }));
+    await screen.findAllByText('Created project "Proposed project 3" and selected it for this paper. Save to assign it.');
+    click(screen.getByRole("button", { name: 'Create tag "proposed-tag-5" and select it for this paper' }));
+    await screen.findAllByText('Created tag "proposed-tag-5" and selected it for this paper. Save to assign it.');
+
+    expect(onCreateProject).toHaveBeenCalledTimes(1);
+    expect(onCreateProject).toHaveBeenCalledWith("Proposed project 3", null);
+    expect(onCreateTag).toHaveBeenCalledTimes(1);
+    expect(onCreateTag).toHaveBeenCalledWith("proposed-tag-5");
+    await screen.findByText("3 tags selected");
+    await screen.findByText("3 projects selected");
+    // Accepting is local: nothing is assigned until Save.
+    expect(onSave).not.toHaveBeenCalled();
+
+    click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const saved = (onSave.mock.calls[0] as unknown as [{ tagIds: string[]; projectIds: string[] }])[0];
+    expect([...saved.tagIds].sort()).toEqual(["cap-tag-15", "cap-tag-6", "created-tag-5"]);
+    expect([...saved.projectIds].sort()).toEqual(["cap-proj-4", "cap-proj-5", "created-proj-3"]);
+    expect(mockSuggest).toHaveBeenCalledTimes(1);
+  });
+});
+
 // ── New entities — explicit creation ───────────────────────────────────
 
 describe("EditPaperDialog — Create & select", () => {

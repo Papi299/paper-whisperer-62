@@ -128,10 +128,18 @@ export function taxonomyPageBudget(max: number): number {
 
 // ── Output bounds: what may come back ─────────────────────────────────────
 
-export const MAX_EXISTING_PROJECT_SUGGESTIONS = 3;
-export const MAX_EXISTING_TAG_SUGGESTIONS = 5;
-export const MAX_NEW_PROJECT_SUGGESTIONS = 2;
-export const MAX_NEW_TAG_SUGGESTIONS = 3;
+/**
+ * How many suggestions one generation may return, per category: 28 in all.
+ * Maxima, not targets: an empty or short list is a valid answer, and the prompt
+ * says so. Raised from 3/5/2/3 by owner decision
+ * (AI-ORGANIZATION-SUGGESTION-OUTPUT-LIMITS-001A), so that one generation can
+ * carry every genuinely relevant entry. This is output capacity, separate from
+ * the taxonomy capacity above (`MAX_PROJECTS`, `MAX_TAGS`).
+ */
+export const MAX_EXISTING_PROJECT_SUGGESTIONS = 5;
+export const MAX_EXISTING_TAG_SUGGESTIONS = 15;
+export const MAX_NEW_PROJECT_SUGGESTIONS = 3;
+export const MAX_NEW_TAG_SUGGESTIONS = 5;
 
 export const MAX_REASON_LENGTH = 400;
 export const MAX_NEW_PROJECT_NAME_LENGTH = 100;
