@@ -2755,6 +2755,93 @@ The 001A report numbers its findings F1–F7. Their state now:
 - **A reload before the delete is sent (F2).** A reload between the click and the request leaves the paper stored, and it is shown again on the next load. Here that window was about 40–53 ms at normal CPU speed, and about 180–255 ms with the CPU slowed four times. Closing the tab was not tested. No page can guarantee that a request completes once the browser is closed. Whether to warn before unloading while a delete is pending is a product decision; nothing here changes it.
 - **The cause in CI (F7).** Not proven, and no trace or server log was kept. Two mechanisms fit the symptom. A delete may not have been sent, or not delivered, before C1-R1's reload. Or the server may have refused it, which the old test could not tell from success. The corrected test reports either at test 10. If the post-run check fails while test 10 passes, the cause lies elsewhere.
 
+## Patched dependency
+
+**Status: in the repository, NOT deployed (`PAPERLUME-E2E-ESCAPE-DISMISSAL-RELIABILITY-001A`, 2026-12-11).** One installed package is changed after installation: `@radix-ui/react-dismissable-layer` **1.1.10**. Every Radix overlay in the app stacks on it: Dialog (and AlertDialog and the Sheet built on it), Popover, Select, Tooltip, HoverCard, NavigationMenu, and the DropdownMenu, ContextMenu and Menubar menus. The change is one line in each of the package's two builds. Merging to `main` starts the automatic Vercel Production build, which runs the install script below. Until a release is recorded here, treat Production as running the unmodified package.
+
+### The defect (patched dependency)
+
+- **How a layer decides.** Each open layer adds itself to a shared set (`context.layers`) in an effect after it renders, and removes itself when it closes. On Escape, every open layer's `keydown` listener runs. A layer acts only if it believes it is the top one.
+- **1.1.10 decides from a stale value.** It compares an index computed during the layer's last render with the set's current size (`index === context.layers.size - 1`). When the set changes, the re-render that refreshes every index is only scheduled. An Escape that arrives before it runs is judged against old indices.
+- **Two outcomes, both shown deterministically in jsdom with the real package.** In the first, the **Escape is ignored**. A layer that opened in the same task still has index −1, its parent's index no longer equals size − 1, and nothing closes. In the second, the **wrong layer closes**. With three layers open, when the lowest one closes, the middle layer's old index equals the new size − 1, so the middle layer closes instead of the top one. The second outcome was shown only in jsdom.
+- **The correction** makes the decision when the key is pressed, from the live set. A layer acts only if it is the last member of `context.layers`, which is the order the original index came from:
+
+  ```js
+  const isHighestLayer = node !== null && Array.from(context.layers).pop() === node;
+  ```
+
+  Everything else in both files is byte-identical. That includes listener registration and phase, the order of callbacks, `onEscapeKeyDown`, `preventDefault` handling, `onDismiss`, the pointer-down-outside and focus-outside paths, and the update scheduling.
+
+### Attribution (patched dependency)
+
+The investigation `PAPERLUME-E2E-ESCAPE-DISMISSAL-RELIABILITY-001` ended in a **partial diagnosis**. It showed that an Escape placed in this window is ignored in the real app in Chromium. That gives the failure signature of the `e2e/touch-tablet-ux.spec.ts:664` flake: a popover still visible after Escape. It did **not** show that the window caused any CI failure:
+- CI kept no first-attempt trace of any of those failures.
+- 24 natural local runs produced no failure.
+- The Escape failures in `e2e/mobile-selectors.spec.ts` (line 965) and `e2e/bulk-actions.spec.ts` (line 684) were not reproduced at all.
+
+The patch removes the one mechanism that was shown. It does not claim that every historical Escape failure had this cause.
+
+Upstream reports describe the same render-time decision: [radix-ui/primitives#4253](https://github.com/radix-ui/primitives/issues/4253) and [#4143](https://github.com/radix-ui/primitives/issues/4143), both open on 2026-12-11. Pull request [#4147](https://github.com/radix-ui/primitives/pull/4147) is open and unmerged. These reports corroborate the mechanism; they do not prove it. On that date, none of the releases inspected decided at event time:
+- 1.1.11's `dist/index.mjs` is byte-identical to 1.1.10's.
+- 1.1.20, 1.2.3 and 1.2.4 (npm's `latest`) still decide from a render-time value, in a different structure.
+
+No upgrade was therefore available as an alternative; this is not a finding about releases that were not inspected.
+
+### The patch and its identities (patched dependency)
+
+| File | Build | Line | SHA-256 as installed | SHA-256 patched |
+|---|---|---|---|---|
+| `dist/index.mjs` | ESM (`exports.import`; Vite, the app bundle, Vitest's ESM imports) | 60 | `d2d3dd4b6aa52fa4c72e8ba1eecc01f098e312faf3590ad4660d6a5909e1e92d` | `7a92d427ae5cb97db0a36ec31f73c31159071f1085990d8cfc0734d77a1c1635` |
+| `dist/index.js` | CommonJS (`exports.require`) | 98 | `013b2b2519cd9d46a00a494a25e5d3bd7589708623a8fa563dd30e8bec7cf91d` | `a50cceac5ff249757f77353c058ee8985e5cade0be3cacb69f18e6000e1fe6e8` |
+
+The replaced line ends with a comment that names the script. Line counts do not change, so the package's source maps still match every other line.
+
+`package-lock.json` keeps the registry's integrity for the package (`sha512-IM1zzRV4W3HtVgftdQiiOmA0AdJlCtMLe00FXaHwgt3rAnNsIyDqshvkIW3hj/iu5hu8ERP7KIYki6NkqDxAwQ==`). That hash covers the downloaded tarball, which npm verifies before extracting, and it says nothing about the files after extraction. The SHA-256 values above cover the two extracted files and are what the script checks. One instance is installed, at `node_modules/@radix-ui/react-dismissable-layer`. The seven Radix packages that depend on it directly (`react-dialog`, `react-hover-card`, `react-menu`, `react-navigation-menu`, `react-popover`, `react-select` and `react-tooltip`) all declare exactly `1.1.10`.
+
+### Install and verification (patched dependency)
+
+- **When it runs.** `package.json`'s `postinstall` runs `node scripts/patch-radix-dismissable-layer.mjs` after every `npm ci` and `npm install`. That covers local development, `Validate`, `DB Tests`, `E2E (local)`, `Extension` and Vercel. No workflow needs a step of its own.
+- **What the script may touch.** It uses Node built-ins only. It makes no network request and reads no environment variable. It writes only the package's two `dist` files, each through a temporary file beside it.
+- **What it checks before writing.** It checks the package's name and version, that exactly one copy is installed, and the exact SHA-256 of both files. Only then does it write either file. Each file is written atomically and verified against its patched hash.
+- **What it does in each state:**
+  - both files as installed: patches them;
+  - both already patched: writes nothing;
+  - one patched and one not: completes the other;
+  - anything else (another version, a second copy, a missing file, unknown contents): **exits 1 and writes nothing**, with the reason.
+
+  Nothing is matched by pattern.
+- **`node scripts/patch-radix-dismissable-layer.mjs --check`** writes nothing. It exits 0 when patched, 2 when not yet patched, and 1 when it refuses.
+- **`vite.config.ts` refuses to serve or build** unless the patched files are installed. So an install with scripts disabled (`npm ci --ignore-scripts`) cannot produce an unpatched dev server or bundle; the error names the command that applies the patch.
+- **Vite's pre-bundle cache.** The guard's plugin name carries a digest of the installed files. Vite then re-optimizes its dependency cache in `node_modules/.vite` whenever they change. Without this, a dev server whose cache predates the patch keeps serving the old code.
+- **The lockfile.** It gains only `"hasInstallScript": true` on the root entry, which npm writes for a project with an install script.
+- **npm's script policy.** It governs dependencies' scripts, not the project's own. Under npm 11.17, `npm ci --strict-allow-scripts` objected only to `@swc/core`, `esbuild` and `fsevents`; with those approved, the root `postinstall` ran.
+
+### Regression contract (patched dependency)
+
+- **[`src/components/ui/__tests__/dismissableLayerEscape.test.tsx`](../src/components/ui/__tests__/dismissableLayerEscape.test.tsx), 19 tests.** They run against the installed package, in both builds (ESM through the app's imports, CommonJS through `require`). They are **deterministic controlled regressions, not reproductions of the CI failures**. The window tests open or close a layer and send Escape before any macrotask runs, so before the layers' scheduled re-render. For one Escape, they assert that:
+  - only the intended top layer closes, and its parent stays open;
+  - dismissal is reported once;
+  - focus returns to the trigger;
+  - the next Escape closes the parent.
+
+  They also check that `onEscapeKeyDown` and `preventDefault` still cancel, that a synchronous close does not pass the Escape down, and that other keys do nothing. They cover the app's own stacks too: Add Papers (its Projects popover, its phone sheet and a three-layer stack), Edit Paper's delete confirmation, and Manage Projects. **With the patch removed, 13 of the 19 fail.** The 6 that still pass are a sanity check and steady-state cases the patch must not change.
+- **[`scripts/lib/__tests__/radix-dismissable-layer-patch.test.mjs`](../scripts/lib/__tests__/radix-dismissable-layer-patch.test.mjs), 11 tests.** They run the script on scratch copies, never on `node_modules`: apply, re-run, check, another version, other contents, a missing file, a second copy, not installed, partial application and an unknown argument. They also check that the installed copy is patched.
+- **`e2e/touch-tablet-ux.spec.ts`.** It asserts that, after the nested Escape, the dialog is still open and focus is back on the nested trigger. This covers the Filters and Add Papers test and the Edit Paper selectors test.
+
+### Upgrading and retiring the patch (patched dependency)
+
+- **Any change to the installed package stops the install, by design.** Its dependents pin it exactly, so it moves only when one of them is bumped. Any of these stops it: a Radix update that brings another version, a second copy, or different file contents. `npm ci` then fails in the `postinstall` and names the reason. This also applies to Dependabot pull requests.
+- **To move to another version,** read the Escape path in its `dist/index.mjs` and `dist/index.js`.
+  - If it still decides from a render-time value, carry the patch forward as a reviewed change with new exact hashes, and keep both suites green. Do not loosen the checks.
+  - If it decides at event time, retire the patch.
+- **Retire it when** an upstream release passes `dismissableLayerEscape.test.tsx` and the overlay E2E specs without it. Then remove:
+  - the `postinstall` entry;
+  - `scripts/patch-radix-dismissable-layer.mjs`;
+  - `scripts/lib/radix-dismissable-layer-patch.mjs` and `.d.mts`, and the patch test;
+  - the guard plugin in `vite.config.ts`.
+
+  Keep the regression suite.
+
 ## NanoID finding — REMEDIATED
 
 **Status: REMEDIATED.** It postdates Clusters 1–4 and was handled as a standalone bounded dependency-advisory task rather than as a cluster. The advisory is absent from **both** the full and the production audit graph.
@@ -3010,7 +3097,8 @@ Revisit this document when any of the following occurs. By 2026-11-23 the first 
 - any baseline version in [Current resolved security baseline](#current-resolved-security-baseline) regresses;
 - a Zod schema starts parsing an array that comes from outside the bundle without a `.max()` bound, or `zod` resolves below 4.6.6 again. Zod's size checks protect only bounded schemas (see [Zod 4 migration](#zod-4-migration));
 - the toolchain moves to a new major (Vite, Vitest, or Node engine), which can re-open transitive ranges;
-- a package's own repository publishes an advisory that covers an installed version before GitHub's Advisory Database lists it.
+- a package's own repository publishes an advisory that covers an installed version before GitHub's Advisory Database lists it;
+- `npm ci` fails in the `postinstall`, or a new `@radix-ui/react-dismissable-layer` release is published. See [Patched dependency](#patched-dependency) for how to move or retire the patch.
 
 ## Deployment note
 
