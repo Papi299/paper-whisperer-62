@@ -1,8 +1,7 @@
 /**
  * Tiny fail-fast validator for required Vite-client environment variables.
  *
- * Used at the top of `src/integrations/supabase/client.ts` (and any future
- * client-side module that consumes a required `VITE_` variable) so a
+ * Used at the top of `src/integrations/supabase/client.ts` so a
  * missing / empty value crashes at module load with an **actionable**
  * project-specific error message instead of an opaque upstream error from
  * `@supabase/supabase-js` (`supabaseUrl is required.` etc.).
@@ -15,17 +14,25 @@
  * `.env.example` → `.env.local` copy step, and references the README so a
  * fresh contributor knows exactly what to do without reading source.
  *
- * Split into two exports so the pure value-checking logic
- * (`requireClientEnvValue`) can be unit-tested without mutating
- * `import.meta.env` — which is awkward to stub in Vitest. The
- * `requireClientEnv` wrapper is the production entry point and reads the
- * Vite env one-shot at module load.
+ * Split into two exports: `requireClientEnvValue` holds the pure
+ * value-checking logic, and `requireClientEnv` is the production entry
+ * point, which reads one supported variable and routes it through the
+ * checker.
  */
 
 /**
+ * The custom client environment variables browser code may read. Both are
+ * public by design (the project URL and the publishable key) and are
+ * inlined into the bundle at build time.
+ *
+ * A new name needs its own static read in `requireClientEnv`, a test in
+ * `__tests__/clientEnv.test.ts`, and a row in `docs/deployment.md` §3.1.
+ */
+export type RequiredClientEnvName = "VITE_SUPABASE_URL" | "VITE_SUPABASE_PUBLISHABLE_KEY";
+
+/**
  * Pure value-checker. Throws an actionable error if `value` is not a
- * non-empty string (after `.trim()`). Exported solely so the test file
- * can exercise the validation logic without touching `import.meta.env`.
+ * non-empty string (after `.trim()`); otherwise returns `value` unchanged.
  */
 export function requireClientEnvValue(name: string, value: unknown): string {
   if (typeof value !== "string" || value.trim() === "") {
@@ -39,15 +46,44 @@ export function requireClientEnvValue(name: string, value: unknown): string {
 }
 
 /**
- * Production entry point. Reads `import.meta.env[name]` once and routes
- * the value through `requireClientEnvValue`. Call at module top-level
- * (not lazily inside a function) so the fail-fast happens as early as
- * possible — ideally before the React tree mounts.
+ * Production entry point. Reads the named variable with a static
+ * `import.meta.env.<NAME>` property access and routes the value through
+ * `requireClientEnvValue`. Call at module top-level (not lazily inside a
+ * function) so the fail-fast happens as early as possible — ideally before
+ * the React tree mounts.
+ *
+ * Why one static read per name: in a production build Vite replaces
+ * `import.meta.env.VITE_SUPABASE_URL` with that single value. Any use of
+ * the whole `import.meta.env` object, including a computed
+ * `import.meta.env[name]`, makes Vite inline an object holding every
+ * `VITE_`-prefixed variable present at build time instead: Vercel's
+ * `VITE_VERCEL_*` deployment metadata and variables no code reads.
+ * `__tests__/clientEnv.bundle.test.ts` builds this module with Vite and
+ * fails if any unread variable reaches the output.
+ *
+ * A name outside `RequiredClientEnvName` is refused; it never reaches
+ * `import.meta.env`.
  */
-export function requireClientEnv(name: string): string {
-  // `import.meta.env` is the Vite build-time / dev-server env. Vite
-  // inlines `VITE_`-prefixed values at build; anything else is undefined
-  // in the client bundle by design.
-  const env = import.meta.env as Record<string, unknown>;
-  return requireClientEnvValue(name, env[name]);
+export function requireClientEnv(name: RequiredClientEnvName): string {
+  switch (name) {
+    case "VITE_SUPABASE_URL":
+      return requireClientEnvValue(name, import.meta.env.VITE_SUPABASE_URL);
+    case "VITE_SUPABASE_PUBLISHABLE_KEY":
+      return requireClientEnvValue(name, import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY);
+    default:
+      return refuseUnsupportedClientEnv(name);
+  }
+}
+
+/**
+ * The `never` parameter makes the switch above exhaustive at compile time:
+ * a name added to `RequiredClientEnvName` without its own case is a type
+ * error. At run time it is the refusal for a name that bypassed the type.
+ */
+function refuseUnsupportedClientEnv(name: never): never {
+  throw new Error(
+    `Unsupported client environment variable: ${String(name)}. ` +
+      `requireClientEnv reads only VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY; ` +
+      `a new variable needs its own static read in src/lib/clientEnv.ts.`,
+  );
 }
