@@ -2933,7 +2933,7 @@ The replaced line ends with a comment that names the script. Line counts do not 
 - **Classification: unnecessary exposure, corrected for data minimization.** It is not an established credential disclosure, and nothing indicates exploitation or compromise. The key names and the shapes of the values were classified without printing any value:
   - `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` are the two values the client needs, public by design ([deployment.md](deployment.md) §3.1).
   - `VITE_SUPABASE_ANON_KEY` held the same value as the publishable key. `VITE_SUPABASE_PROJECT_ID` held a 20-character identifier shaped like a project ref, which is not a credential and is not the current project's ref. No application code reads either.
-  - No value had the form of a Supabase secret key or of a JWT whose role is not `anon`.
+  - No elevated Supabase credential format was identified: no value had the form of a Supabase secret key or of a JWT whose role is not `anon`.
 
 ### The correction (frontend environment)
 
@@ -2954,7 +2954,11 @@ The replaced line ends with a comment that names the script. Line counts do not 
   - changing only unread variables leaves the output byte-identical;
   - without either required value, the build still succeeds and the module throws the actionable error when it loads.
 
-  A source scan also fails on any non-static `import.meta.env` use in `src/` or `extension/src/`, test files aside. Run against the old `clientEnv.ts`, 8 of the 25 tests in the two files fail: two unit tests, four of the five build checks and both scan checks.
+  Each fixture build sees only the test's synthetic variables (`PAPERLUME-FRONTEND-ENV-DATA-MINIMIZATION-001A1`). Vite copies every `VITE_` variable from `process.env` even with `envDir: false`, and Vitest copies the `VITE_` entries of the project's `.env` files into `process.env`. So the test removes the inherited `VITE_` variables for each build and restores `process.env` afterwards, also when the build throws. One test checks this with a probe build that inlines the whole object; another throws inside the fixture and checks the restore. Failure messages name the failed check and never print the compiled output.
+
+  A source scan also fails on any non-static `import.meta.env` use in `src/` or `extension/src/`, test files aside. It is a focused regression check of direct `import.meta.env` uses in TypeScript source, not a complete analysis of environment access. Probed on Vite 7.3.8, `import.meta["env"]`, an alias of `import.meta` and the whole `import.meta` inlined nothing; other syntax and later Vite versions are not covered.
+
+  Run against the old `clientEnv.ts`, 8 of the 27 tests in the two files fail: two unit tests, four of the five build checks and both scan checks. The two environment checks pass there, because they test the fixture rather than `clientEnv.ts`.
 - **Whole-application builds** (local, synthetic values only, 22 unread `VITE_` sentinels):
   - The old code's entry chunk held a 29-key environment object carrying all 22. The new build's 17 output files hold none of them and no environment object.
   - Changing all 23 values the app does not read left the new build's 17 files byte-identical, while the old build's entry chunk changed.
@@ -2964,7 +2968,8 @@ The replaced line ends with a comment that names the script. Line counts do not 
 ### What remains (frontend environment)
 
 - **Bundles already served keep the metadata.** The correction changes builds made after it is deployed. Production and Preview deployments built earlier keep the object in their entry chunks, readable by whoever can still reach them, and copies already fetched or cached are beyond reach. Nothing here purges or rotates anything, or claims to remove what was served.
-- **No credential is rotated.** The only credentials in the object were the publishable key, public by design, and its duplicate. The correction is frontend-only. It changes no key, Row Level Security policy, Edge Function or Vercel setting, so backend authorization is as it was.
+- **Production builds only.** The correction and its checks cover `vite build`. The dev server still adds the whole environment object to each module that uses `import.meta.env`, so a local `npm run dev` session's browser receives all of the developer's `VITE_` variables, as before.
+- **No credential is rotated.** No elevated Supabase credential format was identified in the object. The one credential identified was the publishable key, public by design, held under two names. The correction is frontend-only. It changes no key, Row Level Security policy, Edge Function or Vercel setting, so backend authorization is as it was.
 - **Release.** Merging to `main` starts the automatic Vercel Production build. Checking that Production's entry chunk holds no environment object belongs to that release.
 
 ## NanoID finding — REMEDIATED
