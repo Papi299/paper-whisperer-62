@@ -2917,6 +2917,56 @@ The replaced line ends with a comment that names the script. Line counts do not 
 - **The attribution boundary stands.** The release removes the one mechanism that was shown; see [Attribution](#attribution-patched-dependency). It does not show what caused each historical CI failure, the unreproduced `mobile-selectors` and `bulk-actions` ones included. Nor does it show that Escape flakes will not recur, or that the flake rate has fallen. The patch changes nothing in pointer-event handling.
 - **A passive look at the next five scheduled E2E runs.** Read the first five scheduled `E2E (local)` runs on `main` after the release. If the daily 02:17 UTC schedule runs normally, they fall on 2026-12-13 to 2026-12-17. Record each run's id and the commit it tested, which need not be the same for all five, and every test that failed or passed only on retry, above all the Escape failures named under [Attribution](#attribution-patched-dependency). Nothing is dispatched or re-run for it. Five clean runs would be consistent with the patch, not proof that the flakes are gone.
 
+## Frontend environment data minimization
+
+**Status: in the repository, NOT deployed (`PAPERLUME-FRONTEND-ENV-DATA-MINIMIZATION-001A`, 2026-12-12).** Until a release is recorded here, treat Production as serving the bundle described below. This is a first-party finding, not a dependency advisory.
+
+### What the bundle held (frontend environment)
+
+- **Every `VITE_` variable reached the browser.** `requireClientEnv` in `src/lib/clientEnv.ts` read `import.meta.env[name]`. In a production build, Vite turns any use of the whole `import.meta.env` object into an object literal. That object holds Vite's five built-in values and every `VITE_`-prefixed variable in the build environment, whether or not any code reads it.
+- **Production on 2026-12-12.** The public entry chunk `index-Bnq65I0v.js` (2,006,693 bytes) held one such object with 28 keys: the 5 built-ins, 4 `VITE_SUPABASE_*` and 19 `VITE_VERCEL_*`. The 19 are Vercel deployment metadata, such as:
+  - the deployment ID and URLs;
+  - the commit SHA, message and branch, and the commit author's name and login;
+  - repository and project identifiers;
+  - the observability configuration.
+- **The entry chunk changed with every deployment.** The two Production deployments before and after the docs-only `21b01927` were built from the same application code. Their entry chunks differed only in four of these values: the deployment ID, the commit message, the commit SHA and the URL.
+- **Classification: unnecessary exposure, corrected for data minimization.** It is not an established credential disclosure, and nothing indicates exploitation or compromise. The key names and the shapes of the values were classified without printing any value:
+  - `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` are the two values the client needs, public by design ([deployment.md](deployment.md) §3.1).
+  - `VITE_SUPABASE_ANON_KEY` held the same value as the publishable key. `VITE_SUPABASE_PROJECT_ID` held a 20-character identifier shaped like a project ref, which is not a credential and is not the current project's ref. No application code reads either.
+  - No value had the form of a Supabase secret key or of a JWT whose role is not `anon`.
+
+### The correction (frontend environment)
+
+`requireClientEnv` now accepts only `"VITE_SUPABASE_URL" | "VITE_SUPABASE_PUBLISHABLE_KEY"` and reads each with a static `import.meta.env.<NAME>`, so Vite inlines those two values and nothing else. Another name is a compile-time error, and at run time it is refused without any environment read. The checks, the error message, the fail-fast at module load and `src/integrations/supabase/client.ts` are as before. The rule for new code is in [deployment.md](deployment.md) §3.1.
+
+### Evidence (frontend environment)
+
+- **Unit tests.** `src/lib/__tests__/clientEnv.test.ts` gains 14 tests of `requireClientEnv` itself:
+  - each name resolves to its own value;
+  - a missing, empty or whitespace-only value fails with the actionable error;
+  - a valid value is returned untrimmed;
+  - other names are refused.
+
+  Its two `@ts-expect-error` lines are checked by `npm run typecheck`, not by Vitest.
+- **Compiled-bundle regression.** `src/lib/__tests__/clientEnv.bundle.test.ts` builds `clientEnv.ts` with Vite in production mode. Its sentinel values cover the two variables, three unread `VITE_` variables (one `VITE_VERCEL_*`, one `VITE_SUPABASE_*`, one new name) and one unprefixed variable. It checks four things:
+  - the output holds the two values, no other sentinel's value or name, and no environment object;
+  - the compiled module returns each value;
+  - changing only unread variables leaves the output byte-identical;
+  - without either required value, the build still succeeds and the module throws the actionable error when it loads.
+
+  A source scan also fails on any non-static `import.meta.env` use in `src/` or `extension/src/`, test files aside. Run against the old `clientEnv.ts`, 8 of the 25 tests in the two files fail: two unit tests, four of the five build checks and both scan checks.
+- **Whole-application builds** (local, synthetic values only, 22 unread `VITE_` sentinels):
+  - The old code's entry chunk held a 29-key environment object carrying all 22. The new build's 17 output files hold none of them and no environment object.
+  - Changing all 23 values the app does not read left the new build's 17 files byte-identical, while the old build's entry chunk changed.
+  - Compared with the old build, only the entry chunk and `index.html`, which names it, differ. The other 15 files are byte-identical: the normalization Worker, the CSS, the lazy chunk, the static images and text files, and the 8 extension files.
+  - The entry chunks differ in two places, token by token: the removed object and `requireClientEnv`'s new body.
+
+### What remains (frontend environment)
+
+- **Bundles already served keep the metadata.** The correction changes builds made after it is deployed. Production and Preview deployments built earlier keep the object in their entry chunks, readable by whoever can still reach them, and copies already fetched or cached are beyond reach. Nothing here purges or rotates anything, or claims to remove what was served.
+- **No credential is rotated.** The only credentials in the object were the publishable key, public by design, and its duplicate. The correction is frontend-only. It changes no key, Row Level Security policy, Edge Function or Vercel setting, so backend authorization is as it was.
+- **Release.** Merging to `main` starts the automatic Vercel Production build. Checking that Production's entry chunk holds no environment object belongs to that release.
+
 ## NanoID finding — REMEDIATED
 
 **Status: REMEDIATED.** It postdates Clusters 1–4 and was handled as a standalone bounded dependency-advisory task rather than as a cluster. The advisory is absent from **both** the full and the production audit graph.

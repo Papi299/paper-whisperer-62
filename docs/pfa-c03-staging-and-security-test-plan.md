@@ -43,7 +43,7 @@ The C03A0 audit reconfirmed all items on branch `docs/pfa-c03-staging-contract` 
 
 ### 2.3 Frontend env contract
 
-- `src/lib/clientEnv.ts`: `requireClientEnv(name)` reads `import.meta.env[name]` and throws an actionable error if empty/blank. `src/integrations/supabase/client.ts` calls it for `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` at module load and constructs the Supabase client. `[FACT]`
+- `src/lib/clientEnv.ts`: `requireClientEnv(name)` accepts only `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. It reads each by its static name (`import.meta.env.VITE_SUPABASE_URL`, never `import.meta.env[name]`), so Vite inlines only those two values ([deployment.md](deployment.md) §3.1). It throws an actionable error if the value is missing or blank. `src/integrations/supabase/client.ts` calls it for both at module load and constructs the Supabase client. `[FACT]`
 - `vite.config.ts` is minimal (React SWC, `@` alias, dev server on port 8080); it does **not** customize env-file loading, so Vite's default dotenv resolution applies. `[FACT]`
 - Tracked env examples: `.env.example` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`) and `.env.test.example` (`TEST_USER_EMAIL`, `TEST_USER_PASSWORD`, optional `BASE_URL`). `.gitignore` ignores `.env` and `.env.*` except those two examples, and ignores `e2e/.auth/user.json`. `[FACT]`
 
