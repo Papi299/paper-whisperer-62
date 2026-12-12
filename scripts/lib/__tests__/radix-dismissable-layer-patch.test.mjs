@@ -9,14 +9,37 @@
  * nothing. The scratch packages are built from the installed reviewed bytes and
  * hash-checked, so they are exact rather than approximate; the repository's own
  * `node_modules` is only read.
+ *
+ * The filesystem-boundary tests add symbolic links, an unreadable folder, a file
+ * where a folder belongs and a failing write. Files that stand for something
+ * outside the repository live in a separate scratch folder, and both folders
+ * are compared entry by entry, without following links, before and after. The
+ * read and write failures are injected into the CLI process by a preload
+ * module, not produced with file permissions, which root ignores.
  */
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -53,13 +76,18 @@ afterEach(() => {
   for (const root of scratchRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+function scratchFolder(prefix) {
+  const folder = mkdtempSync(path.join(os.tmpdir(), prefix));
+  scratchRoots.push(folder);
+  return folder;
+}
+
 /**
  * A throwaway repository root: the real CLI and library, and one copy of the
  * package with each target in the requested state ("original" or "patched").
  */
 function scratchRepository({ version = PACKAGE_VERSION, states = {} } = {}) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "radix-dl-patch-"));
-  scratchRoots.push(root);
+  const root = scratchFolder("radix-dl-patch-");
   for (const relative of [CLI, LIB]) {
     mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
     copyFileSync(path.join(REPO_ROOT, relative), path.join(root, relative));
@@ -78,6 +106,53 @@ function scratchRepository({ version = PACKAGE_VERSION, states = {} } = {}) {
 function runCli(root, ...args) {
   const result = spawnSync(process.execPath, [path.join(root, CLI), ...args], { cwd: root, encoding: "utf8" });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/** Runs the CLI with one `fs` call failing for one exact path, arranged by a preload module. */
+function runCliWithFault(root, { call, target, code }, ...args) {
+  const preload = path.join(scratchFolder("radix-dl-fault-"), "fault.mjs");
+  writeFileSync(
+    preload,
+    [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      `const call = ${JSON.stringify(call)}, target = ${JSON.stringify(target)}, code = ${JSON.stringify(code)};`,
+      "const real = fs[call];",
+      "fs[call] = function (...args) {",
+      '  if (path.resolve(String(call === "renameSync" ? args[1] : args[0])) === target) {',
+      "    throw Object.assign(new Error(`${code}: injected by the test`), { code });",
+      "  }",
+      "  return real.apply(this, args);",
+      "};",
+      "syncBuiltinESMExports();",
+      "",
+    ].join("\n"),
+  );
+  const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, path.join(root, CLI), ...args], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/** Every entry under `dir`, without following links: a link's text; a file's digest, mode and mtime. */
+function tree(dir) {
+  const entries = {};
+  const walk = (folder) => {
+    for (const name of readdirSync(folder).sort()) {
+      const file = path.join(folder, name);
+      const stats = lstatSync(file);
+      const key = path.relative(dir, file);
+      if (stats.isSymbolicLink()) entries[key] = { link: readlinkSync(file) };
+      else if (stats.isDirectory()) {
+        entries[key] = { folder: true };
+        walk(file);
+      } else entries[key] = { sha256: sha256(readFileSync(file)), mode: stats.mode & 0o777, mtimeMs: stats.mtimeMs };
+    }
+  };
+  walk(dir);
+  return entries;
 }
 
 function snapshot(packageDir) {
@@ -125,6 +200,7 @@ describe("the reviewed change", () => {
 describe("scripts/patch-radix-dismissable-layer.mjs", () => {
   it("patches a pristine copy, then accepts it unchanged on every later run", () => {
     const { root, packageDir } = scratchRepository();
+    const distBefore = readdirSync(path.join(packageDir, "dist")).sort();
 
     const first = runCli(root);
     expect(first).toMatchObject({ code: 0, stderr: "" });
@@ -132,7 +208,9 @@ describe("scripts/patch-radix-dismissable-layer.mjs", () => {
       `radix-dismissable-layer patch: applied to ${PACKAGE_NAME}@${PACKAGE_VERSION} (dist/index.mjs, dist/index.js)\n`,
     );
     expect(states(packageDir)).toEqual(["patched", "patched"]);
-    expect(TARGETS.some((target) => existsSync(path.join(packageDir, `${target.file}.paperlume-patch.tmp`)))).toBe(false);
+    // Replaced in place: still regular files, and no temporary file is left behind.
+    for (const target of TARGETS) expect(lstatSync(path.join(packageDir, target.file)).isFile()).toBe(true);
+    expect(readdirSync(path.join(packageDir, "dist")).sort()).toEqual(distBefore);
 
     const patched = snapshot(packageDir);
     const second = runCli(root);
@@ -228,5 +306,134 @@ describe("scripts/patch-radix-dismissable-layer.mjs", () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("unknown arguments: --force");
     expect(snapshot(packageDir)).toEqual(before);
+  });
+});
+
+describe("the patch script's filesystem boundary", () => {
+  it("a link planted at the old fixed temporary name cannot redirect a write outside the package", () => {
+    const { root, packageDir } = scratchRepository();
+    const outside = scratchFolder("radix-dl-outside-");
+    for (const target of TARGETS) {
+      const sentinel = path.join(outside, `${path.basename(target.file)}.sentinel`);
+      writeFileSync(sentinel, `an unrelated file, not ${target.file}\n`);
+      symlinkSync(sentinel, path.join(packageDir, `${target.file}.paperlume-patch.tmp`));
+    }
+    const outsideBefore = tree(outside);
+    const distBefore = tree(path.join(packageDir, "dist"));
+
+    const result = runCli(root);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("applied to");
+    expect(tree(outside)).toEqual(outsideBefore);
+    const distAfter = tree(path.join(packageDir, "dist"));
+    // Nothing added or left behind; both targets are patched regular files; the planted links are untouched.
+    expect(Object.keys(distAfter)).toEqual(Object.keys(distBefore));
+    for (const target of TARGETS) {
+      const name = path.basename(target.file);
+      expect(distAfter[name]).toMatchObject({ sha256: target.patchedSha256 });
+      expect(distAfter[`${name}.paperlume-patch.tmp`]).toEqual(distBefore[`${name}.paperlume-patch.tmp`]);
+    }
+  });
+
+  it.each([
+    ["node_modules", "node_modules"],
+    ["the package folder", PACKAGE_PATH],
+    ["the package's dist folder", path.join(PACKAGE_PATH, "dist")],
+  ])("refuses when %s is a link to a folder outside the repository, and writes nothing there", (_, relative) => {
+    const { root } = scratchRepository();
+    const outside = scratchFolder("radix-dl-outside-");
+    const moved = path.join(outside, path.basename(relative));
+    renameSync(path.join(root, relative), moved);
+    symlinkSync(moved, path.join(root, relative));
+    const before = { inside: tree(root), outside: tree(outside) };
+
+    const result = runCli(root);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("REFUSED");
+    expect(result.stderr).toContain(`${relative} is a symbolic link`);
+    expect({ inside: tree(root), outside: tree(outside) }).toEqual(before);
+  });
+
+  it("refuses when a distribution file is a link, and leaves the link, the file it points to and the other file as they were", () => {
+    const { root, packageDir } = scratchRepository();
+    const outside = scratchFolder("radix-dl-outside-");
+    renameSync(path.join(packageDir, "dist/index.mjs"), path.join(outside, "index.mjs"));
+    symlinkSync(path.join(outside, "index.mjs"), path.join(packageDir, "dist/index.mjs"));
+    const before = { inside: tree(root), outside: tree(outside) };
+
+    const result = runCli(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`${PACKAGE_PATH}/dist/index.mjs is a symbolic link`);
+    expect({ inside: tree(root), outside: tree(outside) }).toEqual(before);
+  });
+
+  it("refuses a linked package folder instead of skipping it, since it could hide a second copy", () => {
+    const { root } = scratchRepository();
+    const outside = scratchFolder("radix-dl-outside-");
+    const hidden = path.join(outside, "react-dialog", "node_modules", "@radix-ui", "react-dismissable-layer");
+    mkdirSync(hidden, { recursive: true });
+    writeFileSync(path.join(hidden, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "1.2.4" }));
+    const linked = path.join("node_modules", "@radix-ui", "react-dialog");
+    symlinkSync(path.join(outside, "react-dialog"), path.join(root, linked));
+    const before = { inside: tree(root), outside: tree(outside) };
+
+    const result = runCli(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`${linked} is a symbolic link`);
+    expect({ inside: tree(root), outside: tree(outside) }).toEqual(before);
+    expect(inspectPatch(root)).toMatchObject({ status: "refused" }); // what the Vite guard reads
+  });
+
+  it.each([
+    ["cannot be read (EACCES, injected)", "EACCES"],
+    ["is a file, not a folder", null],
+  ])("refuses when a nested node_modules %s, instead of treating it as absent", (_, injected) => {
+    const { root } = scratchRepository();
+    const nested = path.join("node_modules", "@radix-ui", "react-dialog", "node_modules");
+    mkdirSync(path.join(root, path.dirname(nested)), { recursive: true });
+    if (injected) {
+      // A second copy, which the walk would miss if the failure counted as "no node_modules".
+      const hidden = path.join(root, nested, "@radix-ui", "react-dismissable-layer");
+      mkdirSync(hidden, { recursive: true });
+      writeFileSync(path.join(hidden, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "1.2.4" }));
+    } else {
+      writeFileSync(path.join(root, nested), "not a folder\n");
+    }
+    const before = tree(root);
+
+    const result = injected
+      ? runCliWithFault(root, { call: "readdirSync", target: path.join(realpathSync(root), nested), code: injected })
+      : runCli(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(injected ? `cannot read ${nested} (EACCES)` : `${nested} is a file, not a folder`);
+    expect(tree(root)).toEqual(before);
+  });
+
+  it("a failed write removes only its own temporary file and leaves a partial state that is reported, then completed", () => {
+    const { root, packageDir } = scratchRepository();
+    const dist = path.join(packageDir, "dist");
+    // A file this run did not create, at the name the previous version always used.
+    writeFileSync(path.join(dist, "index.js.paperlume-patch.tmp"), "not this run's file\n");
+    const before = tree(dist);
+
+    const result = runCliWithFault(root, {
+      call: "renameSync",
+      target: path.join(realpathSync(root), PACKAGE_PATH, "dist", "index.js"),
+      code: "EXDEV",
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`writing ${PACKAGE_PATH}/dist/index.js failed (EXDEV)`);
+    expect(result.stderr).toContain("installed state now: partial (dist/index.mjs patched, dist/index.js original)");
+    const after = tree(dist);
+    expect(Object.keys(after)).toEqual(Object.keys(before));
+    expect(after["index.js.paperlume-patch.tmp"]).toEqual(before["index.js.paperlume-patch.tmp"]);
+    expect(states(packageDir)).toEqual(["patched", "original"]);
+
+    expect(runCli(root, "--check").code).toBe(2);
+    const retry = runCli(root);
+    expect(retry).toMatchObject({ code: 0, stderr: "" });
+    expect(retry.stdout).toContain("completed a partial application on");
+    expect(Object.keys(tree(dist))).toEqual(Object.keys(before));
   });
 });

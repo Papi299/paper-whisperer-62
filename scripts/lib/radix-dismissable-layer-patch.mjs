@@ -41,6 +41,34 @@
  * installed bytes are therefore NOT the registry tarball's bytes; the lockfile
  * integrity still describes the tarball as downloaded.
  *
+ * ## The filesystem boundary
+ *
+ * The script writes only the two distribution files of the one installed copy,
+ * and only in an ordinary npm layout. It checks all of the following before
+ * the first write:
+ *
+ * - The repository root is resolved to its real path, so a link above it (such
+ *   as macOS's `/var` or `/tmp`) is fine. Below it, `node_modules`,
+ *   `@radix-ui`, the package folder and `dist` must be real folders, and
+ *   `package.json` and both targets regular files. A symbolic link on that path
+ *   is refused, never followed.
+ * - Discovery fails closed. A package without a nested `node_modules` is the
+ *   normal case. A folder that cannot be read, something other than a folder
+ *   where a nested `node_modules` belongs, or a symbolic link anywhere in
+ *   `node_modules` outside dot-folders such as `.bin` is refused, because it
+ *   could hide a copy. npm creates such links only for workspaces, `file:`
+ *   folder dependencies and `npm link`, none of which this repository uses.
+ *   pnpm and Yarn layouts are not supported.
+ * - Each file is replaced through a new temporary file beside it, with a random
+ *   name, created exclusively (`O_CREAT | O_EXCL`). If anything, a link
+ *   included, already has that name, the write fails; nothing is followed or
+ *   truncated. The temporary file gets the target's permission bits and is then
+ *   renamed over the target. That is atomic on one file system and replaces the
+ *   regular file itself. If a step fails, only that temporary file is removed.
+ *
+ * This guards against an unexpected local installation layout. It does not
+ * guard against another process changing these folders while the script runs.
+ *
  * ## Who calls this
  *
  * - `scripts/patch-radix-dismissable-layer.mjs`, run by npm as `postinstall`.
@@ -55,10 +83,22 @@
  * E2E specs unpatched; see docs/dependency-security.md, "Patched dependency".
  *
  * Node built-ins only: no network access, no timestamps, no environment input.
+ * Temporary file names are random.
  */
 
-import { createHash } from "node:crypto";
-import { chmodSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  fchmodSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 export const PACKAGE_NAME = "@radix-ui/react-dismissable-layer";
@@ -90,81 +130,193 @@ export const TARGETS = Object.freeze([
 ]);
 
 const TEMP_SUFFIX = ".paperlume-patch.tmp";
+const REINSTALL = "Reinstall the dependencies: rm -rf node_modules && npm ci";
+
+/**
+ * The reviewed copy's path below the repository root, and what each entry on it
+ * must be: a real folder or a regular file, as `lstat` sees it.
+ */
+const LAYOUT = Object.freeze([
+  { path: "node_modules", kind: "folder" },
+  { path: path.dirname(PACKAGE_PATH), kind: "folder" },
+  { path: PACKAGE_PATH, kind: "folder" },
+  { path: path.join(PACKAGE_PATH, "package.json"), kind: "file" },
+  { path: path.join(PACKAGE_PATH, "dist"), kind: "folder" },
+  ...TARGETS.map((target) => ({ path: path.join(PACKAGE_PATH, target.file), kind: "file" })),
+]);
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
 /**
- * Every installed copy of the package, as repository-relative paths.
+ * What is at `file`, without following a symbolic link there: "folder", "file",
+ * "symbolic link", "special file", "missing", or "error CODE" when it cannot be
+ * inspected.
+ */
+function kindOf(file) {
+  try {
+    const stats = lstatSync(file);
+    if (stats.isSymbolicLink()) return "symbolic link";
+    if (stats.isDirectory()) return "folder";
+    if (stats.isFile()) return "file";
+    return "special file";
+  } catch (error) {
+    return error.code === "ENOENT" ? "missing" : `error ${error.code ?? error.name}`;
+  }
+}
+
+function linkProblem(relative) {
+  return (
+    `${relative} is a symbolic link. This script follows no links: an ordinary npm install creates none outside ` +
+    `dot-folders such as .bin (npm links only workspaces, file: dependencies and npm link, which this repository ` +
+    `does not use), and a linked entry could hide a copy of ${PACKAGE_NAME} from this check or lead its writes ` +
+    `outside the package. ${REINSTALL}`
+  );
+}
+
+/** "X is missing", "X is a file, not a folder" and so on; links have `linkProblem`. */
+function mismatch(relative, kind, expected) {
+  if (kind === "missing") return `${relative} is missing`;
+  if (kind.startsWith("error ")) return `cannot inspect ${relative} (${kind.slice("error ".length)})`;
+  return `${relative} is a ${kind}, not ${expected === "folder" ? "a folder" : "a regular file"}`;
+}
+
+/**
+ * The entries of one folder of the walk. Only a nested `node_modules` may be
+ * absent. Anything else that is not a readable, real folder is a problem, never
+ * an empty folder.
+ */
+function listFolder(root, relative, problems, mayBeAbsent) {
+  const kind = kindOf(path.join(root, relative));
+  if (kind === "missing" && mayBeAbsent) return [];
+  if (kind !== "folder") {
+    problems.push(
+      kind === "symbolic link"
+        ? linkProblem(relative)
+        : `${mismatch(relative, kind, "folder")}, so a copy of ${PACKAGE_NAME} in it cannot be ruled out.`,
+    );
+    return [];
+  }
+  try {
+    return readdirSync(path.join(root, relative), { withFileTypes: true });
+  } catch (error) {
+    problems.push(
+      `cannot read ${relative} (${error.code ?? error.name}), so a copy of ${PACKAGE_NAME} in it cannot be ruled out.`,
+    );
+    return [];
+  }
+}
+
+/**
+ * Every installed copy of the package, as paths relative to the repository root.
  *
- * Walks `node_modules` the way npm lays it out (scoped folders, nested
- * `node_modules`), skipping dot-folders such as `.bin` and Vite's `.vite`. A
+ * Walks `node_modules` the way npm lays it out: package folders, scope folders
+ * (`@scope/name`) and the `node_modules` nested in any package. Entries whose
+ * names start with a dot, such as `.bin` and Vite's `.vite`, are skipped. A
  * second copy would be a revision this script never reviewed, left unpatched;
  * reporting it is what makes partial coverage visible.
+ *
+ * Fails closed: instead of returning a list that might be incomplete, it throws
+ * an Error whose `problems` names every folder it could not read and every
+ * symbolic link it met (see "The filesystem boundary" above).
  */
 export function findInstances(root) {
+  const canonicalRoot = realpathSync(root);
   const found = [];
-  const pending = [path.join(root, "node_modules")];
+  const problems = [];
+  const pending = ["node_modules"];
   while (pending.length > 0) {
     const nodeModules = pending.pop();
-    let entries;
-    try {
-      entries = readdirSync(nodeModules, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    for (const entry of listFolder(canonicalRoot, nodeModules, problems, true)) {
+      if (entry.name.startsWith(".")) continue;
       const entryPath = path.join(nodeModules, entry.name);
+      if (entry.isSymbolicLink()) {
+        problems.push(linkProblem(entryPath));
+        continue;
+      }
+      if (!entry.isDirectory()) continue;
       if (!entry.name.startsWith("@")) {
         pending.push(path.join(entryPath, "node_modules"));
         continue;
       }
-      for (const scoped of readdirSync(entryPath, { withFileTypes: true })) {
-        if (!scoped.isDirectory()) continue;
+      for (const scoped of listFolder(canonicalRoot, entryPath, problems, false)) {
+        if (scoped.name.startsWith(".")) continue;
         const packageDir = path.join(entryPath, scoped.name);
-        if (`${entry.name}/${scoped.name}` === PACKAGE_NAME) found.push(path.relative(root, packageDir));
+        if (scoped.isSymbolicLink()) {
+          problems.push(linkProblem(packageDir));
+          continue;
+        }
+        if (!scoped.isDirectory()) continue;
+        if (`${entry.name}/${scoped.name}` === PACKAGE_NAME) found.push(packageDir);
         pending.push(path.join(packageDir, "node_modules"));
       }
     }
   }
+  if (problems.length > 0) throw Object.assign(new Error(problems.join("\n")), { problems });
   return found.sort();
 }
 
-function readTarget(packageDir, target) {
-  let bytes = null;
-  try {
-    bytes = readFileSync(path.join(packageDir, target.file));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+/** Problems with the reviewed copy's own path: a link, or a folder or file of the wrong kind. */
+function layoutProblems(canonicalRoot) {
+  const problems = [];
+  for (const entry of LAYOUT) {
+    const kind = kindOf(path.join(canonicalRoot, entry.path));
+    if (kind === entry.kind) continue;
+    problems.push(
+      kind === "symbolic link"
+        ? linkProblem(entry.path)
+        : `${mismatch(entry.path, kind, entry.kind)}; the package layout is not the reviewed one.`,
+    );
+    if (entry.kind === "folder") break; // what lies below it cannot be judged
   }
+  return problems;
+}
+
+function readTarget(packageDir, target) {
+  const file = path.join(packageDir, target.file);
+  const kind = kindOf(file);
+  const bytes = kind === "file" ? readFileSync(file) : null;
   const digest = bytes === null ? null : sha256(bytes);
   let state = "unexpected";
-  if (bytes === null) state = "missing";
+  if (kind === "missing") state = "missing";
   else if (digest === target.originalSha256) state = "original";
   else if (digest === target.patchedSha256) state = "patched";
   return { file: target.file, format: target.format, state, sha256: digest, bytes };
 }
 
 function readState(root) {
+  const canonicalRoot = realpathSync(root);
   const problems = [];
-  const instances = findInstances(root);
-  if (instances.length === 0) {
-    problems.push(
-      `${PACKAGE_NAME} is not installed under node_modules. If it is no longer a dependency, retire this patch ` +
-        `(docs/dependency-security.md, "Patched dependency").`,
-    );
-  } else if (instances.length > 1 || instances[0] !== PACKAGE_PATH) {
-    problems.push(
-      `expected exactly one installed copy of ${PACKAGE_NAME}, at ${PACKAGE_PATH}; found ${instances.length}: ` +
-        `${instances.join(", ")}. A copy this patch has not reviewed would stay unpatched.`,
-    );
+  let instances = [];
+  try {
+    instances = findInstances(canonicalRoot);
+  } catch (error) {
+    if (!Array.isArray(error.problems)) throw error;
+    problems.push(...error.problems);
+  }
+  // After an incomplete walk, neither the count nor the layout can be judged.
+  if (problems.length === 0) {
+    if (instances.length === 0) {
+      problems.push(
+        `${PACKAGE_NAME} is not installed under node_modules. If it is no longer a dependency, retire this patch ` +
+          `(docs/dependency-security.md, "Patched dependency").`,
+      );
+    } else if (instances.length > 1 || instances[0] !== PACKAGE_PATH) {
+      problems.push(
+        `expected exactly one installed copy of ${PACKAGE_NAME}, at ${PACKAGE_PATH}; found ${instances.length}: ` +
+          `${instances.join(", ")}. A copy this patch has not reviewed would stay unpatched.`,
+      );
+    } else {
+      problems.push(...layoutProblems(canonicalRoot));
+    }
   }
 
-  const packageDir = path.join(root, PACKAGE_PATH);
+  const packageDir = path.join(canonicalRoot, PACKAGE_PATH);
+  // Nothing is read from the package until its path is known to hold no link.
+  const layoutSound = problems.length === 0;
   let version = null;
-  if (instances.includes(PACKAGE_PATH)) {
+  if (layoutSound) {
     try {
       const manifest = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8"));
       version = typeof manifest.version === "string" ? manifest.version : null;
@@ -180,13 +332,15 @@ function readState(root) {
     }
   }
 
-  const files = TARGETS.map((target) => readTarget(packageDir, target));
+  const files = TARGETS.map((target) =>
+    layoutSound
+      ? readTarget(packageDir, target)
+      : { file: target.file, format: target.format, state: "unexpected", sha256: null, bytes: null },
+  );
   if (problems.length === 0) {
     for (const file of files) {
       const target = TARGETS.find((candidate) => candidate.file === file.file);
-      if (file.state === "missing") {
-        problems.push(`${PACKAGE_PATH}/${file.file} is missing; the package layout is not the reviewed one.`);
-      } else if (file.state === "unexpected") {
+      if (file.state === "unexpected") {
         problems.push(
           `${PACKAGE_PATH}/${file.file} has sha256 ${file.sha256}, which is neither the reviewed original ` +
             `(${target.originalSha256}) nor the reviewed patched file (${target.patchedSha256}). Reinstall the ` +
@@ -225,26 +379,43 @@ export function inspectPatch(root) {
   return { status, problems, version, instances, files: publicFiles(files), key };
 }
 
-function writeAtomically(file, bytes) {
-  const temp = `${file}${TEMP_SUFFIX}`;
-  const mode = statSync(file).mode & 0o777;
+/**
+ * Replace the regular file `file` with `bytes`, keeping its permission bits.
+ *
+ * The temporary file is new: a random name beside `file`, opened with "wx"
+ * (`O_CREAT | O_EXCL`), which fails if anything, a symbolic link included,
+ * already has that name. Renaming it over `file` is atomic on one file system
+ * and replaces the directory entry itself. On failure, the temporary file this
+ * call created is removed, and nothing else.
+ */
+function replaceFile(file, bytes) {
+  const mode = lstatSync(file).mode & 0o777;
+  const temp = path.join(path.dirname(file), `${path.basename(file)}.${randomBytes(8).toString("hex")}${TEMP_SUFFIX}`);
+  const descriptor = openSync(temp, "wx", mode);
   try {
-    writeFileSync(temp, bytes, { mode });
-    chmodSync(temp, mode);
+    try {
+      writeFileSync(descriptor, bytes);
+      fchmodSync(descriptor, mode); // the mode given to openSync is reduced by the umask
+    } finally {
+      closeSync(descriptor);
+    }
     renameSync(temp, file);
-  } finally {
+  } catch (error) {
     rmSync(temp, { force: true });
+    throw error;
   }
 }
 
 /**
  * Apply the patch, or confirm it is already applied.
  *
- * Every target is read and classified, and every replacement is computed and
- * checked against its reviewed patched hash, before the first write. Each file
- * is then replaced atomically (temporary file + rename), and the result is read
- * back and verified. A run that stopped between the two files leaves a
- * "partial" state of exact, reviewed bytes, which the next run completes.
+ * The layout is checked, every target is read and classified, and every
+ * replacement is computed and checked against its reviewed patched hash, all
+ * before the first write. Each file is then replaced atomically (see
+ * `replaceFile`), and the result is read back and verified, layout included. A
+ * run that stopped between the two files leaves a "partial" state of exact,
+ * reviewed bytes, which `--check` and the Vite guard report and the next run
+ * completes.
  *
  * `status`: "applied", "completed-partial", "already-patched" or "refused".
  */
@@ -271,10 +442,25 @@ export function applyPatch(root) {
         files: publicFiles(before.files),
       };
     }
-    planned.push({ path: path.join(before.packageDir, file.file), next });
+    planned.push({ file: file.file, path: path.join(before.packageDir, file.file), next });
   }
 
-  for (const { path: filePath, next } of planned) writeAtomically(filePath, next);
+  for (const { file, path: filePath, next } of planned) {
+    try {
+      replaceFile(filePath, next);
+    } catch (error) {
+      const now = readState(root);
+      return {
+        status: "refused",
+        problems: [
+          `writing ${PACKAGE_PATH}/${file} failed (${error.code ?? error.name}).`,
+          `installed state now: ${now.status} (${now.files.map((entry) => `${entry.file} ${entry.state}`).join(", ")}). ` +
+            `Remove the cause and run the script again.`,
+        ],
+        files: publicFiles(now.files),
+      };
+    }
+  }
 
   const after = readState(root);
   if (after.status !== "patched") {
