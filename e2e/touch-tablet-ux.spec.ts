@@ -666,19 +666,27 @@ test.describe("REAL-DEVICE-TOUCH-UX-REMEDIATION-001 — fine pointer preserved",
     await page.goto("/", { waitUntil: "networkidle" });
     await waitForDashboard(page);
 
-    await page.getByRole("combobox", { name: /Filter by project/i }).click();
+    const filter = page.getByRole("combobox", { name: /Filter by project/i });
+    await filter.click();
     let popover = page.locator("[data-radix-popper-content-wrapper]").last();
     await expect(popover.getByRole("combobox", { name: "Search projects" })).toBeFocused();
     await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(filter).toBeFocused();
 
     await page.getByRole("button", { name: /^Add Papers$/ }).click();
     const dialog = page.getByRole("dialog").filter({ has: page.getByText("Add Papers", { exact: true }) });
     await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: /Projects/ }).first().click();
+    const projects = dialog.getByRole("button", { name: /Projects/ }).first();
+    await projects.click();
     popover = page.locator("[data-radix-popper-content-wrapper]").last();
     await expect(popover.getByRole("combobox", { name: "Search projects" })).toBeFocused();
     await page.keyboard.press("Escape");
+    // One Escape closes only the nested popover: the dialog under it stays
+    // open, and focus returns to the trigger inside it.
     await expect(popover).toBeHidden();
+    await expect(dialog).toBeVisible();
+    await expect(projects).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   });
@@ -1339,7 +1347,11 @@ test.describe("REAL-DEVICE-TOUCH-UX-REMEDIATION-002 — fine pointer preserved",
       const popover = page.locator("[data-radix-popper-content-wrapper]").last();
       await expect(popover.getByRole("combobox", { name: search })).toBeFocused();
       await page.keyboard.press("Escape");
+      // One Escape closes only the selector: Edit Paper stays open, and focus
+      // returns to the selector's trigger.
       await expect(popover).toBeHidden();
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole("button", { name: trigger }).first()).toBeFocused();
     }
 
     // The desktop two-column composition and its scroll owner are unchanged.
