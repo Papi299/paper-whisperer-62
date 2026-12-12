@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,8 +22,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
  * `src/lib/clientEnv.ts` the way `src/integrations/supabase/client.ts`
  * does, with Vite in production mode and synthetic values only, then runs
  * the output in a separate Node process with an empty environment. The
- * second suite checks the rest of the browser source for any use of
- * `import.meta.env` other than a static `.NAME` read.
+ * second suite checks that each fixture build receives only the fixture's
+ * own variables. The third checks the rest of the browser source for any use
+ * of `import.meta.env` other than a static `.NAME` read.
+ *
+ * No failure message prints the compiled output, and from a child process's
+ * stderr only the `Error:` lines: Node also prints the failing source line
+ * there, which for a minified bundle is the whole bundle.
  */
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -41,36 +47,75 @@ const UNREAD = {
 } as const;
 // C: an unprefixed variable, which Vite never exposes to client code.
 const SERVER_ONLY = { PAPERLUME_SERVER_ONLY_FIXTURE: "bundle-fixture-sentinel-server-only" } as const;
+// Set outside the fixture, as a CI job's variable or a developer's .env.local would be.
+const AMBIENT = { name: "VITE_BUNDLE_FIXTURE_AMBIENT", value: "bundle-fixture-sentinel-ambient" } as const;
+
+const FIXTURE_NAMES = [...Object.keys(REQUIRED), ...Object.keys(UNREAD), ...Object.keys(SERVER_ONLY)];
+const VITE_PREFIX = "VITE_"; // Vite's default envPrefix; the fixture sets no other
 
 const ENTRY_ID = "\0client-env-bundle-fixture";
-const ENTRY_SOURCE = [
+const CLIENT_ENV_ENTRY = [
   `import { requireClientEnv } from ${JSON.stringify(CLIENT_ENV)};`,
   `const supabaseUrl = requireClientEnv("VITE_SUPABASE_URL");`,
   `const supabasePublishableKey = requireClientEnv("VITE_SUPABASE_PUBLISHABLE_KEY");`,
   `console.log(JSON.stringify({ supabaseUrl, supabasePublishableKey }));`,
 ].join("\n");
+// Reads the whole object, as requireClientEnv did before it read each name
+// statically, so the build inlines every variable Vite received.
+const WHOLE_ENV_PROBE_ENTRY = "console.log(JSON.stringify(import.meta.env));";
 
-const fixtureEntry: Plugin = {
-  name: "client-env-bundle-fixture",
-  resolveId: (id) => (id === ENTRY_ID ? id : null),
-  load: (id) => (id === ENTRY_ID ? ENTRY_SOURCE : null),
-};
+function fixtureEntry(source: string): Plugin {
+  return {
+    name: "client-env-bundle-fixture",
+    resolveId: (id) => (id === ENTRY_ID ? id : null),
+    load: (id) => (id === ENTRY_ID ? source : null),
+  };
+}
 
-/** Production-mode Vite build of the fixture with each sentinel variable set as in `env` (absent means unset); returns all emitted text. */
-async function buildWith(env: Record<string, string>): Promise<string> {
-  vi.stubEnv("NODE_ENV", "production");
-  for (const name of [...Object.keys(REQUIRED), ...Object.keys(UNREAD), ...Object.keys(SERVER_ONLY)]) {
-    vi.stubEnv(name, env[name]);
-  }
+/**
+ * Runs `operation` with every inherited VITE_ variable removed, NODE_ENV set
+ * to production, and each name in `env` set to its value (undefined: unset).
+ * Vite's loadEnv copies every VITE_ variable in process.env even with
+ * envDir: false, and Vitest copies the VITE_ entries of the project's .env
+ * files into process.env. Without this, a CI job's variables or a
+ * developer's .env.local would reach the build. Afterwards process.env is put
+ * back exactly as it was, whether `operation` resolves or throws. Tests in a
+ * file run one at a time, so no other test sees the temporary state.
+ */
+async function withFixtureEnv<T>(env: Record<string, string | undefined>, operation: () => Promise<T>): Promise<T> {
+  const original = new Map(Object.entries(process.env));
   try {
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith(VITE_PREFIX)) delete process.env[name];
+    }
+    process.env.NODE_ENV = "production";
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    return await operation();
+  } finally {
+    for (const name of Object.keys(process.env)) {
+      if (!original.has(name)) delete process.env[name];
+    }
+    for (const [name, value] of original) {
+      if (value !== undefined && process.env[name] !== value) process.env[name] = value;
+    }
+  }
+}
+
+/** Production-mode Vite build of `source` with each fixture variable set as in `env` (absent means unset); returns all emitted text. */
+async function buildWith(env: Record<string, string>, source = CLIENT_ENV_ENTRY): Promise<string> {
+  const fixtureEnv = Object.fromEntries(FIXTURE_NAMES.map((name) => [name, env[name]]));
+  return withFixtureEnv(fixtureEnv, async () => {
     const result = await build({
       configFile: false,
       root: ROOT,
-      envDir: false, // no .env file is read: a developer's real .env.local stays out of the fixture
+      envDir: false, // no .env file is read; inherited VITE_ variables are removed by withFixtureEnv
       publicDir: false,
       mode: "production",
       logLevel: "silent",
-      plugins: [fixtureEntry],
+      plugins: [fixtureEntry(source)],
       build: { write: false, modulePreload: false, rollupOptions: { input: ENTRY_ID } },
     });
     const outputs = (Array.isArray(result) ? result : [result]) as Rollup.RollupOutput[];
@@ -78,9 +123,7 @@ async function buildWith(env: Record<string, string>): Promise<string> {
       .flatMap((o) => o.output)
       .map((file) => (file.type === "chunk" ? file.code : String(file.source)))
       .join("\n");
-  } finally {
-    vi.unstubAllEnvs();
-  }
+  });
 }
 
 /** Run the emitted module in a fresh Node process whose environment is empty. */
@@ -89,17 +132,40 @@ function run(code: string): { status: number | null; stdout: string; stderr: str
   return { status: child.status, stdout: child.stdout, stderr: child.stderr };
 }
 
+/** The `Error:` lines of a child's stderr, for a failure message without the bundle line Node prints above them. */
+function errorLines(stderr: string): string {
+  return stderr
+    .split("\n")
+    .filter((line) => /^\w*Error\b/.test(line))
+    .map((line) => line.slice(0, 300))
+    .join(" | ");
+}
+
+/** Size and SHA-256 prefix: names a build output in a failure message without printing it. */
+function digest(text: string): string {
+  return `${Buffer.byteLength(text)} B, sha256 ${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+}
+
+/** Names whose value in process.env differs from `before`; values are never reported. */
+function changedNames(before: ReadonlyMap<string, string | undefined>): string[] {
+  const names = new Set([...before.keys(), ...Object.keys(process.env)]);
+  return [...names].filter((name) => before.get(name) !== process.env[name]).sort();
+}
+
 /** Assertions every build must pass, whatever its required values. */
 function expectNoUnreadEnvironment(output: string): void {
   for (const [name, value] of Object.entries({ ...UNREAD, ...SERVER_ONLY })) {
-    expect(output, `value of ${name}`).not.toContain(value);
-    expect(output, `name of ${name}`).not.toContain(name);
+    expect(output.includes(value), `compiled output contains the value of ${name}`).toBe(false);
+    expect(output.includes(name), `compiled output contains the name ${name}`).toBe(false);
   }
   // Vite's whole-object form: a `const __vite_import_meta_env__ = {…}` object
   // literal with the built-in keys next to the VITE_ ones. (A bare "BASE_URL"
   // would also match inside "VITE_SUPABASE_URL", so match it as a key.)
-  expect(output).not.toContain("__vite_import_meta_env__");
-  expect(output).not.toMatch(/(?<![\w$])["']?(?:BASE_URL|MODE)["']?\s*:/);
+  expect(output.includes("__vite_import_meta_env__"), "compiled output contains __vite_import_meta_env__").toBe(false);
+  expect(
+    /(?<![\w$])["']?(?:BASE_URL|MODE)["']?\s*:/.test(output),
+    "compiled output has a BASE_URL or MODE object key",
+  ).toBe(false);
 }
 
 describe("Vite production build of clientEnv.ts", () => {
@@ -109,19 +175,16 @@ describe("Vite production build of clientEnv.ts", () => {
     output = await buildWith({ ...REQUIRED, ...UNREAD, ...SERVER_ONLY });
   }, 60_000);
 
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it("inlines the two required values and no other environment value or name", () => {
-    expect(output).toContain(REQUIRED.VITE_SUPABASE_URL);
-    expect(output).toContain(REQUIRED.VITE_SUPABASE_PUBLISHABLE_KEY);
+    for (const [name, value] of Object.entries(REQUIRED)) {
+      expect(output.includes(value), `compiled output contains the value of ${name}`).toBe(true);
+    }
     expectNoUnreadEnvironment(output);
   });
 
   it("resolves each required name to its own value when the compiled module runs", () => {
     const result = run(output);
-    expect(result.stderr).toBe("");
+    expect(result.stderr === "", `compiled module wrote to stderr: ${errorLines(result.stderr)}`).toBe(true);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
       supabaseUrl: REQUIRED.VITE_SUPABASE_URL,
@@ -132,7 +195,7 @@ describe("Vite production build of clientEnv.ts", () => {
   it("emits byte-identical output when only unread variables change", async () => {
     const changed = Object.fromEntries(Object.entries(UNREAD).map(([name, value]) => [name, `${value}-changed`]));
     const again = await buildWith({ ...REQUIRED, ...changed, ...SERVER_ONLY });
-    expect(again).toBe(output);
+    expect(again === output, `rebuilt output differs: ${digest(output)} before, ${digest(again)} after`).toBe(true);
   }, 60_000);
 
   it.each(Object.keys(REQUIRED) as (keyof typeof REQUIRED)[])(
@@ -146,14 +209,55 @@ describe("Vite production build of clientEnv.ts", () => {
       const result = run(partial);
       expect(result.status).not.toBe(0);
       expect(result.stdout).toBe("");
-      expect(result.stderr).toContain(
+      const expected =
         `Error: Missing required environment variable: ${missing}. ` +
-          `Copy .env.example to .env.local and set ${missing}. ` +
-          `See README.md → Local development.`,
-      );
+        `Copy .env.example to .env.local and set ${missing}. ` +
+        `See README.md → Local development.`;
+      expect(result.stderr.includes(expected), `stderr error lines: ${errorLines(result.stderr)}`).toBe(true);
     },
     60_000,
   );
+});
+
+describe("the fixture build's environment", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("holds the fixture's VITE_ variables and no other, and is restored afterwards", async () => {
+    vi.stubEnv(AMBIENT.name, AMBIENT.value);
+    const before = new Map(Object.entries(process.env));
+    const probe = await buildWith({ ...REQUIRED, ...UNREAD, ...SERVER_ONLY }, WHOLE_ENV_PROBE_ENTRY);
+    const changed = changedNames(before);
+
+    const result = run(probe);
+    expect(result.status, `probe failed: ${errorLines(result.stderr)}`).toBe(0);
+    const received = JSON.parse(result.stdout) as Record<string, unknown>;
+    expect(
+      Object.keys(received).filter((name) => name.startsWith(VITE_PREFIX)).sort(),
+      "VITE_ names the build received",
+    ).toEqual([...Object.keys(REQUIRED), ...Object.keys(UNREAD)].sort());
+    for (const [name, value] of Object.entries({ ...REQUIRED, ...UNREAD })) {
+      expect(received[name] === value, `the build received the synthetic value of ${name}`).toBe(true);
+    }
+    expect(probe.includes(AMBIENT.value), `compiled probe contains the value of ${AMBIENT.name}`).toBe(false);
+    expect(changed, "variables left changed after the build").toEqual([]);
+  }, 60_000);
+
+  it("is restored when an operation inside it throws", async () => {
+    vi.stubEnv(AMBIENT.name, AMBIENT.value);
+    const before = new Map(Object.entries(process.env));
+    const failure = new Error("controlled fixture failure");
+    let inside: string[] = [];
+    await expect(
+      withFixtureEnv({ VITE_SUPABASE_URL: REQUIRED.VITE_SUPABASE_URL }, async () => {
+        inside = Object.keys(process.env).filter((name) => name.startsWith(VITE_PREFIX));
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+    expect(inside, "VITE_ names inside the fixture").toEqual(["VITE_SUPABASE_URL"]);
+    expect(changedNames(before), "variables left changed after the failure").toEqual([]);
+  });
 });
 
 /**
