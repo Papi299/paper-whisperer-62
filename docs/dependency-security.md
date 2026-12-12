@@ -2801,15 +2801,21 @@ The replaced line ends with a comment that names the script. Line counts do not 
 ### Install and verification (patched dependency)
 
 - **When it runs.** `package.json`'s `postinstall` runs `node scripts/patch-radix-dismissable-layer.mjs` after every `npm ci` and `npm install`. That covers local development, `Validate`, `DB Tests`, `E2E (local)`, `Extension` and Vercel. No workflow needs a step of its own.
-- **What the script may touch.** It uses Node built-ins only. It makes no network request and reads no environment variable. It writes only the package's two `dist` files, each through a temporary file beside it.
-- **What it checks before writing.** It checks the package's name and version, that exactly one copy is installed, and the exact SHA-256 of both files. Only then does it write either file. Each file is written atomically and verified against its patched hash.
+- **Supported layout.** An ordinary npm installation (`npm ci` or `npm install`) into the repository's own `node_modules`. In such a layout, the only symbolic links are in dot-folders such as `.bin`. npm creates other links only for workspaces, `file:` folder dependencies and `npm link`, and this repository uses none of them. The script refuses any other layout instead of resolving it: a symbolic link anywhere in `node_modules` outside dot-folders is refused. pnpm and Yarn layouts are not supported. A symbolic link above the repository root, such as macOS's `/tmp`, is fine, because the root is resolved to its real path first.
+- **What the script may touch.** It uses Node built-ins only. It makes no network request and reads no environment variable. It writes only the package's two `dist` files.
+- **What it checks before writing.** It writes neither file until all of these hold:
+  - **Discovery.** It walks `node_modules`, skipping dot-folders such as `.bin` and `.vite`, and requires exactly one copy of the package. The walk fails closed. A package without a nested `node_modules` is normal. A folder it cannot read, something other than a folder where a nested `node_modules` belongs, or a symbolic link is a refusal, because any of them could hide a copy.
+  - **The package's path.** Below the repository root, `node_modules`, `@radix-ui`, the package folder and `dist` must be real folders, and `package.json` and both targets regular files. A link on that path is refused, not followed, so every write stays inside the package as installed.
+  - **The bytes.** The package's name and version, and the exact SHA-256 of both files.
+- **How it writes.** Each file is replaced through a new temporary file beside it. The file has a random name and is created exclusively (`O_CREAT | O_EXCL`). If anything, a link included, already has that name, the write fails; nothing is followed or truncated. The temporary file gets the target's permission bits and is renamed over the target, which is atomic on one file system. If a step fails, only that temporary file is removed, and the script exits 1 and names the state left behind. The result is read back and verified: both files must have their patched hashes and still be regular files.
 - **What it does in each state:**
   - both files as installed: patches them;
   - both already patched: writes nothing;
   - one patched and one not: completes the other;
-  - anything else (another version, a second copy, a missing file, unknown contents): **exits 1 and writes nothing**, with the reason.
+  - anything else (another version, a second copy, a missing file, unknown contents, an unsupported layout): **exits 1 and writes nothing**, with the reason.
 
-  Nothing is matched by pattern.
+  Nothing is matched by pattern. A write that fails between the two files leaves one patched and one not. `--check` reports that state, the Vite guard refuses it, and the next run completes it.
+- **What the checks do not cover.** They guard against an unexpected installation layout. They do not guard against another process changing these folders while the script runs.
 - **`node scripts/patch-radix-dismissable-layer.mjs --check`** writes nothing. It exits 0 when patched, 2 when not yet patched, and 1 when it refuses.
 - **`vite.config.ts` refuses to serve or build** unless the patched files are installed. So an install with scripts disabled (`npm ci --ignore-scripts`) cannot produce an unpatched dev server or bundle; the error names the command that applies the patch.
 - **Vite's pre-bundle cache.** The guard's plugin name carries a digest of the installed files. Vite then re-optimizes its dependency cache in `node_modules/.vite` whenever they change. Without this, a dev server whose cache predates the patch keeps serving the old code.
@@ -2825,7 +2831,14 @@ The replaced line ends with a comment that names the script. Line counts do not 
   - the next Escape closes the parent.
 
   They also check that `onEscapeKeyDown` and `preventDefault` still cancel, that a synchronous close does not pass the Escape down, and that other keys do nothing. They cover the app's own stacks too: Add Papers (its Projects popover, its phone sheet and a three-layer stack), Edit Paper's delete confirmation, and Manage Projects. **With the patch removed, 13 of the 19 fail.** The 6 that still pass are a sanity check and steady-state cases the patch must not change.
-- **[`scripts/lib/__tests__/radix-dismissable-layer-patch.test.mjs`](../scripts/lib/__tests__/radix-dismissable-layer-patch.test.mjs), 11 tests.** They run the script on scratch copies, never on `node_modules`: apply, re-run, check, another version, other contents, a missing file, a second copy, not installed, partial application and an unknown argument. They also check that the installed copy is patched.
+- **[`scripts/lib/__tests__/radix-dismissable-layer-patch.test.mjs`](../scripts/lib/__tests__/radix-dismissable-layer-patch.test.mjs), 20 tests.** They run the script on scratch copies, never on `node_modules`: apply, re-run, check, another version, other contents, a missing file, a second copy, not installed, partial application and an unknown argument. They also check that the installed copy is patched. Nine of them cover the filesystem boundary:
+  - a link planted at the fixed temporary name the earlier version used;
+  - a linked `node_modules`, package folder, `dist` folder or target file;
+  - a linked package folder that hides a second copy;
+  - a nested `node_modules` that cannot be read, or is a file;
+  - a write that fails between the two files.
+
+  They compare every entry inside the scratch repository and in a separate folder standing for the outside, without following links, before and after. The unreadable folder and the failing write are injected into the script's process, not produced with file permissions, which root ignores. Run against the previous version of the script, all nine fail.
 - **`e2e/touch-tablet-ux.spec.ts`.** It asserts that, after the nested Escape, the dialog is still open and focus is back on the nested trigger. This covers the Filters and Add Papers test and the Edit Paper selectors test.
 
 ### Upgrading and retiring the patch (patched dependency)
