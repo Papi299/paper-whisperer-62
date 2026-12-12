@@ -2757,7 +2757,7 @@ The 001A report numbers its findings F1–F7. Their state now:
 
 ## Patched dependency
 
-**Status: in the repository, NOT deployed (`PAPERLUME-E2E-ESCAPE-DISMISSAL-RELIABILITY-001A`, 2026-12-11).** One installed package is changed after installation: `@radix-ui/react-dismissable-layer` **1.1.10**. Every Radix overlay in the app stacks on it: Dialog (and AlertDialog and the Sheet built on it), Popover, Select, Tooltip, HoverCard, NavigationMenu, and the DropdownMenu, ContextMenu and Menubar menus. The change is one line in each of the package's two builds. Merging to `main` starts the automatic Vercel Production build, which runs the install script below. Until a release is recorded here, treat Production as running the unmodified package.
+**Status: in Production since 2026-12-12 (`PAPERLUME-E2E-ESCAPE-DISMISSAL-RELIABILITY-001A`, revised by `001A1`; PR #391).** See [Release](#release-patched-dependency). One installed package is changed after installation: `@radix-ui/react-dismissable-layer` **1.1.10**. Every Radix overlay in the app stacks on it: Dialog (and AlertDialog and the Sheet built on it), Popover, Select, Tooltip, HoverCard, NavigationMenu, and the DropdownMenu, ContextMenu and Menubar menus. The change is one line in each of the package's two builds. The registry's tarball is not modified: npm verifies and extracts it, and the install script below then patches the two extracted files. Vercel's Production build runs it like any other install.
 
 ### The defect (patched dependency)
 
@@ -2854,6 +2854,20 @@ The replaced line ends with a comment that names the script. Line counts do not 
   - the guard plugin in `vite.config.ts`.
 
   Keep the regression suite.
+
+### Release (patched dependency)
+
+- **Merge.** PR #391 merged on 2026-12-12 at 08:21:06 UTC as `6ac419cc` (parents `baed7225` and `23da0bb1`), keeping the approved head's tree.
+- **Production.** Deployment `dpl_8jbtqSBYFTRZrK9d7zDiz86dYgkq` was READY at 08:22:02 UTC. Vercel had no previous build cache to restore, so `npm install` started from an empty `node_modules`. The `postinstall` then patched `dist/index.mjs` and `dist/index.js` of `@radix-ui/react-dismissable-layer` 1.1.10 ("applied"), and the guarded Vite build succeeded. The release was frontend-only: no Edge Function was deployed and no migration applied, and all seven hosted Edge Functions read back unchanged. The previous Production deployment, `dpl_DB3gsnpj1uXtyWZRPrpXq86DNZeM` (`baed7225`), stayed READY as the recovery candidate.
+- **Served code.** The public entry chunk makes the Escape decision from the live set, and the render-time comparison is gone. Compared token by token with the previous Production entry chunk, with the per-deployment `VITE_VERCEL_*` values set aside, it differs only in that decision. The normalization Worker and the other static assets are byte-identical, and `index.html` differs only in the entry chunk's name.
+- **Smoke.** The signed-out Production smoke passed 11 of 11. It reached no overlay, so it did not exercise Escape. No signed-in overlay was tested in Production for the release, and its runtime logs were not read.
+- **PR checks.** On both patched heads, `95aed4bd` (E2E (local) run `48868520608`) and the final `23da0bb1` (run `48946476399`), `e2e-local` passed 303 tests and `e2e-evidence` 51, all on the first attempt.
+- **`main` CI on `6ac419cc`**, every run on attempt 1: Validate `48951759450` (Vitest 307 files, 10,874 tests; lint 0 errors, 18 warnings), DB Tests `48951759454` (34 files, 4,151 tests), Extension `48951759423` (30 tests; the packaged archive matches `dist-extension/`) and CodeQL `48951759915` (all three analyses succeeded).
+
+### What remains (patched dependency)
+
+- **The attribution boundary stands.** The release removes the one mechanism that was shown; see [Attribution](#attribution-patched-dependency). It does not show what caused each historical CI failure, the unreproduced `mobile-selectors` and `bulk-actions` ones included. Nor does it show that Escape flakes will not recur, or that the flake rate has fallen. The patch changes nothing in pointer-event handling.
+- **A passive look at the next five scheduled E2E runs.** Read the first five scheduled `E2E (local)` runs on `main` after the release. If the daily 02:17 UTC schedule runs normally, they fall on 2026-12-13 to 2026-12-17. Record each run's id and the commit it tested, which need not be the same for all five, and every test that failed or passed only on retry, above all the Escape failures named under [Attribution](#attribution-patched-dependency). Nothing is dispatched or re-run for it. Five clean runs would be consistent with the patch, not proof that the flakes are gone.
 
 ## NanoID finding — REMEDIATED
 
