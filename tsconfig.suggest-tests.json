@@ -1,0 +1,67 @@
+{
+  /*
+   * Static TypeScript check of the Suggest Paper Organization test family:
+   * `npm run typecheck:suggest-tests`, run by the required `validate` job right
+   * after `npm run typecheck`.
+   *
+   * Vitest runs these suites but only transpiles them, so it reports no type
+   * error, and none of the three projects behind `npm run typecheck` reaches
+   * this directory. This project checks it in the environment the suites run
+   * in: Node and Vitest.
+   *
+   * The roots are every `.ts` file under the function's `__tests__/`
+   * directory, so a new suite or fixture there is checked without editing this
+   * file. TypeScript follows their imports, so the function's own modules and
+   * the `_shared/` modules they import are checked too, under these options.
+   *
+   * This is not a Deno check and not a check of every Edge Function. The
+   * deployed entrypoint `index.ts` (remote `https://esm.sh/...` imports, the
+   * `Deno` global) is imported by no suite and is not in the program; Deno
+   * still checks the deployed code at `supabase functions deploy`. No other
+   * function's test directory is a root.
+   */
+  "compilerOptions": {
+    /*
+     * The suites run under Vitest on Node. `node` types their `node:fs`,
+     * `node:url` and `node:crypto` imports; `vitest/globals` matches
+     * `globals: true` in `vitest.config.ts`. Listing `types` also keeps every
+     * other installed `@types/*` package out of the program.
+     */
+    "types": ["vitest/globals", "node"],
+    "target": "ES2022",
+    /*
+     * The function modules target Deno and use web-platform APIs (`fetch`,
+     * `Request`, `Response`, `Headers`, `AbortSignal`), which `DOM` declares.
+     */
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    /* Skips declaration files (`.d.ts`) only; every `.ts` file is checked. */
+    "skipLibCheck": true,
+
+    /*
+     * Bundler mode, as in the other projects. The Edge code imports with
+     * explicit `.ts` extensions, which `allowImportingTsExtensions` permits
+     * and which requires `noEmit`: this project never writes output.
+     */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+
+    /*
+     * Full `strict`, unlike `tsconfig.app.json`, which enables only
+     * `strictNullChecks` from the `strict` family.
+     */
+    "strict": true,
+
+    /*
+     * The `@` alias from `vitest.config.ts`. No `baseUrl`, so any other bare
+     * specifier resolves only to a package, as it does under Vitest.
+     */
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["supabase/functions/suggest-paper-organization/__tests__/**/*.ts"]
+}

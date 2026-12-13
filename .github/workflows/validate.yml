@@ -7,6 +7,10 @@ name: Validate
 # access, no Playwright — the web build uses inert public placeholders for the
 # two required VITE_ variables so it never touches a real project, and the
 # extension build reads no configuration at all.
+#
+# TypeScript runs as two steps: `npm run typecheck` (the application, Node and
+# extension projects), then `npm run typecheck:suggest-tests` (the Suggest
+# Paper Organization Edge Function's test suites, under `strict`).
 
 on:
   pull_request:
@@ -66,6 +70,15 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Suggest test typecheck
+        # Vitest runs the Suggest Paper Organization suites but does not
+        # type-check them, and the projects in the step above do not reach them.
+        # This compiles every `.ts` file under that function's `__tests__/`, and
+        # the function and `_shared/` modules they import, under `strict`
+        # (`tsconfig.suggest-tests.json`). It is not a Deno check and does not
+        # cover any other Edge Function's tests.
+        run: npm run typecheck:suggest-tests
 
       - name: Unit and integration tests
         run: npm test
