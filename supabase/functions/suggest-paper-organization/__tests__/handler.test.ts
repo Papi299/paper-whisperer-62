@@ -14,12 +14,15 @@ import {
   handleSuggestOrganizationRequest,
   type CallerClient,
   type SuggestOrganizationDeps,
+  type TableQuery,
 } from "../handler.ts";
 import {
   NEUTRAL_SUGGESTIONS_UNAVAILABLE_MESSAGE,
   MAX_PROJECT_DESCRIPTION_LENGTH,
   MAX_PROJECTS,
   MAX_REASON_LENGTH,
+  type OwnedProject,
+  type OwnedTag,
 } from "../contract.ts";
 import {
   ACADEMIC_DRAFT,
@@ -178,6 +181,19 @@ interface TaxonomyPageContext {
   honest: Array<Record<string, unknown>>;
 }
 
+/**
+ * TEST-HARNESS-TYPESCRIPT-DEBT-001A. One row of the fake `projects` or `tags`
+ * table: `T`'s own fields, as a mapped type. The mapping is the point. An
+ * interface such as `OwnedProject` has no implicit index signature, so
+ * TypeScript does not accept it as one of the `Record<string, unknown>` rows
+ * the fake filters and orders by column name and hands to the handler. The
+ * same fields as a mapped type are accepted, with no assertion and no copy.
+ */
+type TableRow<T> = { [K in keyof T]: T[K] };
+
+/** A page as the handler's own `TableQuery.limit()` declares it. */
+type DeclaredPage = Awaited<ReturnType<TableQuery["limit"]>>;
+
 interface Harness {
   /** Every environment-variable NAME the handler asked for, in order. */
   credentialReads: string[];
@@ -216,8 +232,15 @@ interface HarnessOptions {
   authError?: unknown;
   paper?: Record<string, unknown> | null;
   paperError?: unknown;
-  projects?: Array<Record<string, unknown>>;
-  tags?: Array<Record<string, unknown>>;
+  /**
+   * The caller's taxonomy as the fake tables hold it; two of each by default.
+   * TEST-HARNESS-TYPESCRIPT-DEBT-001A: each row is typed as an `OwnedProject`
+   * or `OwnedTag`, so a domain fixture such as `academicLibrary()` goes in as
+   * it is, and a row with a missing field or a field of the wrong type does
+   * not compile. Malformed pages and rows are `taxonomyPage`'s job.
+   */
+  projects?: Array<TableRow<OwnedProject>>;
+  tags?: Array<TableRow<OwnedTag>>;
   projectsError?: unknown;
   tagsError?: unknown;
   quota?: unknown;
@@ -375,7 +398,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
 
                   // PostgREST, honestly: the keyset filter, then the order,
                   // then the smaller of `limit` and the server's `max_rows`.
-                  const source = (isProjects ? projects : tags) as Array<Record<string, unknown>>;
+                  const source: ReadonlyArray<Record<string, unknown>> = isProjects ? projects : tags;
                   let rows = [...source];
                   if (record.gt) {
                     const [column, value] = record.gt;
@@ -398,7 +421,15 @@ function makeHarness(options: HarnessOptions = {}): Harness {
                     cursor: record.gt?.[1] ?? null,
                     honest,
                   });
-                  const answer = override ?? { data: honest, error: null };
+                  // An injected answer is whatever page the test supplies,
+                  // including one `TableQuery` says cannot happen: that is how
+                  // the malformed-page tests reach the handler's own checks.
+                  // So it is passed on as the declared type, unexamined, as
+                  // `index.ts` passes on the real client's pages
+                  // (`as unknown as CallerClient`). The honest answer needs
+                  // no assertion.
+                  const answer: DeclaredPage =
+                    (override as DeclaredPage | undefined) ?? { data: honest, error: null };
                   record.returned = Array.isArray(answer.data) ? answer.data.length : undefined;
                   return Promise.resolve(answer);
                 },
