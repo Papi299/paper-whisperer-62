@@ -1387,7 +1387,8 @@ test("a long linked-mention list is capped until the user asks for it", async ({
 // ── A name that kept a character reference ──────────────────────────────────
 
 /**
- * PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003A — one reading, wherever it is used.
+ * PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003A/003B — one reading, wherever
+ * it is used, and a preferred name compared as the label it is.
  *
  * One reading of the stored author `Quill &amp;lt; Zephyrine` leaves a
  * character reference in it, so the text shown is `Quill &lt; Zephyrine`.
@@ -1397,8 +1398,13 @@ test("a long linked-mention list is capped until the user asks for it", async ({
  * identity manager all show the one reading; that grouping, search and
  * suggestions compare mentions by it, never by a second reading of a mention's
  * text; and that creating and linking still send the exact stored spelling the
- * server checks. The person is named explicitly: a name copied from the
- * display text is the preferred-name case the documentation leaves for review.
+ * server checks.
+ *
+ * The person is created with the Create form's default name, which is the text
+ * shown, and keeps it. A preferred name is a literal label, compared as it is
+ * shown (003B), so the person is suggested for the stored spelling again and
+ * never for the plain one, and is found by the name it shows. The test ends by
+ * reading back the rows it owns.
  *
  * Three synthetic papers whose titles start with `E2E Representation` are
  * inserted through the app's own client (as the signed-in user, under RLS) and
@@ -1414,15 +1420,27 @@ const REPRESENTATION_PAPERS = {
 };
 /** The stored spelling. One reading leaves a character reference in it. */
 const STORED_SPELLING = "Quill &amp;lt; Zephyrine";
-/** What that one reading gives, and so what every surface shows. */
+/** What that one reading gives: what every surface shows, and the default name. */
 const SHOWN_SPELLING = "Quill &lt; Zephyrine";
 /** Another author's spelling: what only a second reading would make of the shown text. */
 const PLAIN_SPELLING = "Quill < Zephyrine";
-const REPRESENTATION_PERSON = "Quill Zephyrine";
 const CLIENT_MODULE_PATH = "/src/integrations/supabase/client.ts";
 
-/** Sweep every `E2E Representation` paper; then, if `create`, insert the three fixtures. */
-async function resetRepresentationPapers(page: Page, create: boolean) {
+/** The ids of the three fixture papers, by role. */
+interface RepresentationPaperIds {
+  stored: string;
+  plain: string;
+  storedAgain: string;
+}
+
+/**
+ * Sweep every `E2E Representation` paper; then, if `create`, insert the three
+ * fixtures and return their ids, which the read-back below is bounded to.
+ */
+async function resetRepresentationPapers(
+  page: Page,
+  create: boolean,
+): Promise<RepresentationPaperIds | null> {
   const rows = create
     ? [
         { title: REPRESENTATION_PAPERS.stored, authors: [STORED_SPELLING] },
@@ -1430,7 +1448,7 @@ async function resetRepresentationPapers(page: Page, create: boolean) {
         { title: REPRESENTATION_PAPERS.storedAgain, authors: [STORED_SPELLING] },
       ]
     : [];
-  await page.evaluate(
+  const inserted = await page.evaluate(
     async ({ modPath, prefix, rows }) => {
       const { supabase } = (await import(modPath)) as {
         supabase: {
@@ -1442,7 +1460,11 @@ async function resetRepresentationPapers(page: Page, create: boolean) {
                 pattern: string,
               ) => Promise<{ data: { id: string }[] | null; error: unknown }>;
             };
-            insert: (rows: unknown[]) => Promise<{ error: unknown }>;
+            insert: (rows: unknown[]) => {
+              select: (
+                columns: string,
+              ) => Promise<{ data: { id: string; title: string }[] | null; error: unknown }>;
+            };
           };
           rpc: (name: string, args: unknown) => Promise<{ error: unknown }>;
         };
@@ -1457,24 +1479,88 @@ async function resetRepresentationPapers(page: Page, create: boolean) {
         });
         if (error) throw new Error(`fixture sweep failed: ${JSON.stringify(error)}`);
       }
-      if (rows.length === 0) return;
+      if (rows.length === 0) return [];
       const userId = auth.user.id;
-      const { error } = await supabase.from("papers").insert(
-        rows.map((row) => ({
-          ...row,
-          user_id: userId,
-          year: 1988,
-          journal: "Representation Fixtures",
-          keywords: [],
-          raw_keywords: [],
-          mesh_terms: [],
-          substances: [],
-        })),
-      );
+      const { data, error } = await supabase
+        .from("papers")
+        .insert(
+          rows.map((row) => ({
+            ...row,
+            user_id: userId,
+            year: 1988,
+            journal: "Representation Fixtures",
+            keywords: [],
+            raw_keywords: [],
+            mesh_terms: [],
+            substances: [],
+          })),
+        )
+        .select("id, title");
       if (error) throw new Error(`fixture insert failed: ${JSON.stringify(error)}`);
+      return data ?? [];
     },
     { modPath: CLIENT_MODULE_PATH, prefix: REPRESENTATION_PREFIX, rows },
   );
+  if (!create) return null;
+  const idOf = (title: string) => {
+    const match = inserted.filter((row) => row.title === title);
+    if (match.length !== 1) throw new Error(`expected one fixture titled ${title}, got ${match.length}`);
+    return match[0].id;
+  };
+  return {
+    stored: idOf(REPRESENTATION_PAPERS.stored),
+    plain: idOf(REPRESENTATION_PAPERS.plain),
+    storedAgain: idOf(REPRESENTATION_PAPERS.storedAgain),
+  };
+}
+
+/**
+ * Read back, through the app's own client and under RLS, exactly the rows this
+ * test owns: its three papers by id, the identity links at those papers, and
+ * the people those links name. Nothing else is read.
+ */
+async function readRepresentationRows(page: Page, ids: RepresentationPaperIds) {
+  return page.evaluate(
+    async ({ modPath, paperIds }) => {
+      type Rows = Promise<{ data: Record<string, unknown>[] | null; error: unknown }>;
+      const { supabase } = (await import(modPath)) as {
+        supabase: {
+          from: (table: string) => {
+            select: (columns: string) => { in: (column: string, values: string[]) => Rows };
+          };
+        };
+      };
+      const papers = await supabase.from("papers").select("id, authors").in("id", paperIds);
+      if (papers.error) throw new Error(`paper read-back failed: ${JSON.stringify(papers.error)}`);
+      const links = await supabase
+        .from("author_identity_links")
+        .select("paper_id, author_index, identity_id, author_name_snapshot, resolution_basis")
+        .in("paper_id", paperIds);
+      if (links.error) throw new Error(`link read-back failed: ${JSON.stringify(links.error)}`);
+      const identityIds = [...new Set((links.data ?? []).map((row) => String(row.identity_id)))];
+      const identities =
+        identityIds.length === 0
+          ? { data: [], error: null }
+          : await supabase.from("author_identities").select("id, preferred_name").in("id", identityIds);
+      if (identities.error) {
+        throw new Error(`identity read-back failed: ${JSON.stringify(identities.error)}`);
+      }
+      return { papers: papers.data ?? [], links: links.data ?? [], identities: identities.data ?? [] };
+    },
+    { modPath: CLIENT_MODULE_PATH, paperIds: [ids.stored, ids.plain, ids.storedAgain] },
+  );
+}
+
+/** Wait for the next POST to one RPC, and return its request and response. */
+function nextRpc(page: Page, name: string) {
+  const isCall = (url: string, method: string) =>
+    method === "POST" && new URL(url).pathname === `/rest/v1/rpc/${name}`;
+  return {
+    request: page.waitForRequest((request) => isCall(request.url(), request.method())),
+    response: page.waitForResponse((response) =>
+      isCall(response.url(), response.request().method()),
+    ),
+  };
 }
 
 /** Open Analytics unless it is open already (a reload closes it). */
@@ -1514,11 +1600,12 @@ test.describe("a name that kept a character reference", () => {
     await resetRepresentationPapers(page, false);
   });
 
-  test("is shown, grouped, searched and suggested by one reading, and written by its stored spelling", async ({
+  test("is shown, grouped, searched and suggested by one reading, and keeps the name it is shown as", async ({
     page,
   }) => {
     test.setTimeout(90_000);
-    await resetRepresentationPapers(page, true);
+    const ids = await resetRepresentationPapers(page, true);
+    if (!ids) throw new Error("the fixtures were not created");
     // The page loaded before the fixtures existed.
     await page.reload();
     await waitForDashboard(page);
@@ -1558,62 +1645,147 @@ test.describe("a name that kept a character reference", () => {
       "the text shown, typed, finds itself and, read once, the plain spelling",
     );
 
-    // The identity manager shows the same text. Creating a person sends the
-    // exact stored spelling, which the server compares with the paper's author
-    // before it writes anything, so the person appearing is the proof.
-    const dialog = await openManager(page);
+    // The identity manager shows the same text, and the Create form defaults
+    // the person's name to it. The default is submitted as it stands.
+    let dialog = await openManager(page);
     const storedCard = await unresolvedCard(dialog, REPRESENTATION_PAPERS.stored);
     await expect(storedCard.getByText(SHOWN_SPELLING, { exact: true })).toBeVisible();
     await storedCard.getByRole("button", { name: /Create a new person/ }).click();
-    const nameField = storedCard.getByLabel("Name for this person");
-    await expect(nameField).toHaveValue(SHOWN_SPELLING);
-    // A typed name is compared after one reading of its own, as it always has
-    // been; a plain one keeps what follows about the linked spelling alone.
-    await nameField.fill(REPRESENTATION_PERSON);
+    await expect(storedCard.getByLabel("Name for this person")).toHaveValue(SHOWN_SPELLING);
+    // Creating sends the exact stored spelling, which the server compares with
+    // the paper's author before it writes anything, and the untouched default.
+    const create = nextRpc(page, "create_author_identity_from_mention");
     await storedCard.getByRole("button", { name: /^Create person$/ }).click();
+    expect((await create.request).postDataJSON()).toEqual({
+      p_paper_id: ids.stored,
+      p_author_index: 0,
+      p_expected_author: STORED_SPELLING,
+      p_preferred_name: SHOWN_SPELLING,
+      p_replace_stale_existing: false,
+    });
+    const createResponse = await create.response;
+    expect(createResponse.status()).toBe(200);
+    const created = (await createResponse.json()) as {
+      identity_id: string;
+      preferred_name: string;
+      author_name_snapshot: string;
+    };
+    expect([created.preferred_name, created.author_name_snapshot]).toEqual([
+      SHOWN_SPELLING,
+      STORED_SPELLING,
+    ]);
     await expect(storedCard).toBeHidden({ timeout: 15_000 });
 
-    // One state, both answers: R3's identical stored spelling is suggested, and
-    // R2's plain spelling, which only a second reading would match, is not.
+    // One state, all of its answers: R3's identical stored spelling is
+    // suggested under the person's name, and R2's plain spelling, which only a
+    // second reading of that name would match, is not.
     await dialog.getByLabel("Search unresolved author mentions").fill("zephyrine");
-    const storedAgainCards = dialog.locator("li").filter({ hasText: REPRESENTATION_PAPERS.storedAgain });
+    const storedAgainCards = dialog
+      .locator("li")
+      .filter({ hasText: REPRESENTATION_PAPERS.storedAgain });
     const plainCard = dialog.locator("li").filter({ hasText: REPRESENTATION_PAPERS.plain }).first();
     const suggestion = storedAgainCards
       .first()
-      .getByRole("button", { name: new RegExp(`Link to ${REPRESENTATION_PERSON}`) });
+      .getByRole("button", { name: `Link to ${SHOWN_SPELLING}` });
     await expect(suggestion).toContainText("Same normalized name");
     await expect(plainCard.getByText(PLAIN_SPELLING, { exact: true })).toBeVisible();
     await expect(plainCard.getByRole("button", { name: /Link to/ })).toHaveCount(0);
-
-    // Linking sends the stored spelling too, and the server accepts it.
-    await suggestion.click();
-    await expect(storedAgainCards).toHaveCount(0, { timeout: 15_000 });
     await closeManager(page);
 
-    // The person is found by the names they carry, never by a second reading.
+    // Analytics, before R3 is linked: the person and R3's unresolved mention
+    // show the same text and are two options, so the person's data is live
+    // here. The plain spelling still finds only itself.
     await expectAuthorOptions(
       page,
       "Zephyrine",
-      [PLAIN_SPELLING, REPRESENTATION_PERSON],
+      [SHOWN_SPELLING, SHOWN_SPELLING, PLAIN_SPELLING],
+      "the person (R1) and R3's unresolved mention are two options showing one text",
+    );
+    await expectAuthorOptions(
+      page,
+      PLAIN_SPELLING,
+      [PLAIN_SPELLING],
+      "the person is not found by what a second reading of its name gives",
+    );
+
+    // Linking is the user's explicit decision, and sends the stored spelling too.
+    dialog = await openManager(page);
+    await dialog.getByLabel("Search unresolved author mentions").fill("zephyrine");
+    const link = nextRpc(page, "link_author_mention_to_identity");
+    await suggestion.click();
+    expect((await link.request).postDataJSON()).toEqual({
+      p_paper_id: ids.storedAgain,
+      p_author_index: 0,
+      p_expected_author: STORED_SPELLING,
+      p_identity_id: created.identity_id,
+      p_resolution_basis: "name_candidate",
+      p_replace_existing: false,
+    });
+    expect((await link.response).status()).toBe(200);
+    await expect(storedAgainCards).toHaveCount(0, { timeout: 15_000 });
+    // The plain spelling is still unresolved, and still not suggested.
+    await expect(plainCard.getByText(PLAIN_SPELLING, { exact: true })).toBeVisible();
+    await expect(plainCard.getByRole("button", { name: /Link to/ })).toHaveCount(0);
+    await closeManager(page);
+
+    // The person is one author under the name it shows, found by that name and
+    // by the stored spelling read once, never by a second reading of it.
+    await expectAuthorOptions(
+      page,
+      "Zephyrine",
+      [SHOWN_SPELLING, PLAIN_SPELLING],
       "both stored-spelling mentions belong to the person; the plain one is still its own author",
     );
     await expectAuthorOptions(
       page,
       PLAIN_SPELLING,
       [PLAIN_SPELLING],
-      "the person is not found by what a second reading of their linked spelling gives",
+      "the person is not found by what a second reading of its name gives",
     );
     await expectAuthorOptions(
       page,
       STORED_SPELLING,
-      [REPRESENTATION_PERSON],
-      "the person is found by the stored spelling they were linked under",
+      [SHOWN_SPELLING],
+      "read once, the stored spelling is the person's name",
     );
     await expectAuthorOptions(
       page,
       SHOWN_SPELLING,
-      [PLAIN_SPELLING, REPRESENTATION_PERSON],
-      "the text shown, typed, finds the person and, read once, the plain spelling",
+      [SHOWN_SPELLING, PLAIN_SPELLING],
+      "the name shown, typed, finds the person and, read once, the plain spelling",
     );
+
+    // What the database holds now, for this test's rows only.
+    const rows = await readRepresentationRows(page, ids);
+    const byPaper = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+      String(a.paper_id ?? a.id).localeCompare(String(b.paper_id ?? b.id));
+    expect([...rows.papers].sort(byPaper)).toEqual(
+      [
+        { id: ids.stored, authors: [STORED_SPELLING] },
+        { id: ids.plain, authors: [PLAIN_SPELLING] },
+        { id: ids.storedAgain, authors: [STORED_SPELLING] },
+      ].sort(byPaper),
+    );
+    // Two links, both to the person, both under the exact stored spelling; none
+    // for the plain spelling, which nobody linked.
+    expect([...rows.links].sort(byPaper)).toEqual(
+      [
+        {
+          paper_id: ids.stored,
+          author_index: 0,
+          identity_id: created.identity_id,
+          author_name_snapshot: STORED_SPELLING,
+          resolution_basis: "created_from_mention",
+        },
+        {
+          paper_id: ids.storedAgain,
+          author_index: 0,
+          identity_id: created.identity_id,
+          author_name_snapshot: STORED_SPELLING,
+          resolution_basis: "name_candidate",
+        },
+      ].sort(byPaper),
+    );
+    expect(rows.identities).toEqual([{ id: created.identity_id, preferred_name: SHOWN_SPELLING }]);
   });
 });
