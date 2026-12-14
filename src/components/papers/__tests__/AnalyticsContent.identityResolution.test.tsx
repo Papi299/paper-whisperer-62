@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import type { ReactNode } from "react";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import { AnalyticsContent } from "../AnalyticsContent";
@@ -513,5 +513,139 @@ describe("Analytics reports a failed identity read instead of hiding it", () => 
 
     expect(screen.queryByText(/could not be loaded/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/out of date/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("Analytics finds a person by the names it shows for them", () => {
+  it("matches each name on its own key, never on a second reading of it", () => {
+    const papers = [makePaper(["A &amp;lt; B"]), makePaper(["A < B"])];
+    render(
+      <Harness
+        papers={papers}
+        identityDataset={makeDataset({
+          identities: [{ id: "x", preferred_name: "Person X" }],
+          aliases: [{ id: "al", identity_id: "x", alias: "C &amp;lt; D" }],
+          links: [link("x", papers[0].id, 0, "A &amp;lt; B")],
+        })}
+      />,
+    );
+    openAuthors();
+    expect(optionLabels()).toEqual(["A < B", "Person X"]);
+    const search = screen.getByRole("textbox", { name: "Search target authors" });
+
+    // The alias, as the identity manager shows it: `C &lt; D`.
+    fireEvent.change(search, { target: { value: "C &lt; D" } });
+    expect(optionLabels()).toEqual(["Person X"]);
+
+    // Only a second reading of that alias would produce `C < D`.
+    fireEvent.change(search, { target: { value: "C < D" } });
+    expect(screen.getByText("No matches")).toBeInTheDocument();
+
+    // The linked spelling is shown as `A &lt; B`; `A < B` is a different name.
+    fireEvent.change(search, { target: { value: "A < B" } });
+    expect(optionLabels()).toEqual(["A < B"]);
+  });
+});
+
+describe("Analytics finds a person by their preferred name as it is shown", () => {
+  // PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003B. A preferred name is a
+  // literal label: compared exactly as the option shows it, never read again.
+  const DESKTOP_WIDTH = 1024;
+  const MOBILE_WIDTH = 390;
+  afterEach(() => {
+    window.innerWidth = DESKTOP_WIDTH;
+  });
+
+  async function openAt(width: number) {
+    openAuthors();
+    await screen.findByRole("dialog");
+    // Only the mobile sheet has a Done button: proof of which surface is open.
+    const done = screen.queryByRole("button", { name: "Done" });
+    if (width === MOBILE_WIDTH) expect(done).toBeInTheDocument();
+    else expect(done).not.toBeInTheDocument();
+    return screen.getByRole("textbox", { name: "Search target authors" });
+  }
+
+  it.each([
+    ["desktop", DESKTOP_WIDTH],
+    ["mobile", MOBILE_WIDTH],
+  ])("keeps a person named with the Create form's default apart from the plain spelling (%s)", async (_label, width) => {
+    window.innerWidth = width;
+    const papers = [makePaper(["A &amp;lt; B"]), makePaper(["A < B"])];
+    render(
+      <Harness
+        papers={papers}
+        identityDataset={makeDataset({
+          // Created from the first paper with the default name, its display text.
+          identities: [{ id: "z", preferred_name: "A &lt; B" }],
+          links: [link("z", papers[0].id, 0, "A &amp;lt; B")],
+        })}
+      />,
+    );
+    const search = await openAt(width);
+    expect(optionLabels()).toEqual(["A &lt; B", "A < B"]);
+
+    // Only a second reading of the person's name would give `A < B`.
+    fireEvent.change(search, { target: { value: "A < B" } });
+    expect(optionLabels()).toEqual(["A < B"]);
+
+    // Literally the person's name; read once, the plain spelling.
+    fireEvent.change(search, { target: { value: "A &lt; B" } });
+    expect(optionLabels()).toEqual(["A &lt; B", "A < B"]);
+
+    // Read once, the stored spelling is the person's name.
+    fireEvent.change(search, { target: { value: "A &amp;lt; B" } });
+    expect(optionLabels()).toEqual(["A &lt; B"]);
+  });
+
+  it.each([
+    ["desktop", DESKTOP_WIDTH],
+    ["mobile", MOBILE_WIDTH],
+  ])("matches a preferred name that is the only evidence for a query (%s)", async (_label, width) => {
+    window.innerWidth = width;
+    // The one mention linked to y is `Someone Else`, so `Q &lt; R` is known to
+    // the selector through the preferred name alone.
+    const papers = [makePaper(["Someone Else"]), makePaper(["Q < R"])];
+    render(
+      <Harness
+        papers={papers}
+        identityDataset={makeDataset({
+          identities: [{ id: "y", preferred_name: "Q &lt; R" }],
+          links: [link("y", papers[0].id, 0, "Someone Else")],
+        })}
+      />,
+    );
+    const search = await openAt(width);
+    expect(optionLabels()).toEqual(["Q &lt; R", "Q < R"]);
+
+    fireEvent.change(search, { target: { value: "Q < R" } });
+    expect(optionLabels()).toEqual(["Q < R"]);
+
+    fireEvent.change(search, { target: { value: "Q &amp;lt; R" } });
+    expect(optionLabels()).toEqual(["Q &lt; R"]);
+
+    fireEvent.change(search, { target: { value: "someone" } });
+    expect(optionLabels()).toEqual(["Q &lt; R"]);
+  });
+
+  it("charts the person under the name shown, apart from the plain spelling", () => {
+    const papers = [makePaper(["A &amp;lt; B"]), makePaper(["A &amp;lt; B"]), makePaper(["A < B"])];
+    render(
+      <Harness
+        papers={papers}
+        identityDataset={makeDataset({
+          identities: [{ id: "z", preferred_name: "A &lt; B" }],
+          links: [
+            link("z", papers[0].id, 0, "A &amp;lt; B"),
+            link("z", papers[1].id, 0, "A &amp;lt; B"),
+          ],
+        })}
+      />,
+    );
+    openAuthors();
+    fireEvent.click(screen.getByRole("checkbox", { name: "A &lt; B" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "A < B" }));
+    expect(screen.getByText("A &lt; B = 2")).toBeInTheDocument();
+    expect(screen.getByText("A < B = 1")).toBeInTheDocument();
   });
 });

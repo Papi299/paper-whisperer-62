@@ -27,6 +27,31 @@ import { decodeHTMLEntities } from "./decodeHTMLEntities";
  * Deliberately independent of `lexicalTerms.ts`. Keyword matching answers a
  * different question (does a term *occur inside* a text, as a token) with
  * different rules, and the two must be free to evolve apart.
+ *
+ * THREE REPRESENTATIONS, AND ONE READING BETWEEN THEM
+ * ─────────────────────────────────────────────────────────────────────────────
+ * An author name exists here in three forms, and HTML character references are
+ * read exactly once on the way from the first to the second:
+ *
+ *   * **stored text** — `papers.authors[i]` exactly as kept. The identity
+ *     layer's expected-author guards compare it byte for byte, and nothing in
+ *     this module rewrites it. Older rows may still carry a source's escaping.
+ *   * **display text** — `normalizeAuthorDisplay(stored)`: references read once,
+ *     then NFC, whitespace collapse and trim. Already interpreted: a `&lt;` left
+ *     in display text is treated as the four characters it is.
+ *   * **comparison key** — folded from display text WITHOUT reading it again.
+ *     `authorDisplayKey` keys text that is already display text;
+ *     `authorMentionKey` keys stored text, and equals
+ *     `authorDisplayKey(normalizeAuthorDisplay(stored))`.
+ *
+ * A second reading is the defect this contract rules out: `A &amp;lt; B`
+ * displays as `A &lt; B`, and keying that display text through
+ * `authorMentionKey` would read it again into `a < b` — the key of `A < B`, a
+ * name the source wrote differently. `interpretAuthorText` returns display text
+ * and key from one reading, so a caller that needs both cannot mix them up.
+ *
+ * A search query is the user's own text, in a representation nobody can know;
+ * `authorQueryKeys` states how it is read.
  */
 
 /**
@@ -85,13 +110,28 @@ const WHITESPACE_RUN = /\s+/gu;
 const STANDALONE_INITIAL = /^(\p{L})\.$/u;
 
 /**
+ * Canonical composition (NFC), whitespace-run collapse and trim — the part of
+ * display normalization that reads nothing. Idempotent, so applying it to text
+ * that is already display text changes nothing.
+ */
+function normalizeFormatting(text: string): string {
+  return text.normalize("NFC").replace(WHITESPACE_RUN, " ").trim();
+}
+
+/**
  * The presentation form of an author mention: safe to show, safe to compare
  * against, and still recognisably what the source wrote.
  *
- * Decodes HTML entities, applies canonical composition (NFC), collapses
- * whitespace runs and trims. Notably it does NOT title-case, expand initials,
- * reorder components, strip accents or transliterate — every one of those would
- * make the label a claim about the name rather than a rendering of it.
+ * Reads HTML character references ONCE (`decodeHTMLEntities` — single pass, so
+ * `&amp;lt;` becomes the text `&lt;` and stays that), then applies canonical
+ * composition (NFC), collapses whitespace runs and trims. Notably it does NOT
+ * title-case, expand initials, reorder components, strip accents or
+ * transliterate — every one of those would make the label a claim about the
+ * name rather than a rendering of it.
+ *
+ * Takes STORED text. Its result is display text, which must never be passed
+ * back in: that would be a second reading. Key display text with
+ * `authorDisplayKey`.
  *
  * NFC is composition, not accent removal: `Jose` + combining acute and the
  * precomposed `José` become the same string; `Jose Garcia` stays a different
@@ -103,7 +143,7 @@ const STANDALONE_INITIAL = /^(\p{L})\.$/u;
 export function normalizeAuthorDisplay(raw: string | null | undefined): string {
   if (!raw) return "";
   const decoded = decodeHTMLEntities(raw) ?? raw;
-  return decoded.normalize("NFC").replace(WHITESPACE_RUN, " ").trim();
+  return normalizeFormatting(decoded);
 }
 
 /**
@@ -169,17 +209,52 @@ function keyFromDisplay(display: string): string {
 }
 
 /**
- * The canonical comparison key for one author mention.
+ * The canonical comparison key for one author mention, from its STORED text.
  *
  * Two mentions share a key exactly when they are formatting-equivalent. They do
  * NOT share a key when one abbreviates, omits or reorders name components — see
  * the module header for why that is the point rather than a limitation.
+ *
+ * Reads the stored text once, like `normalizeAuthorDisplay`. Never pass it
+ * display text — use `authorDisplayKey` for that.
  *
  * `""` means "no usable author mention" (empty, whitespace-only, or absent) and
  * such mentions are excluded from grouping and counting entirely.
  */
 export function authorMentionKey(raw: string | null | undefined): string {
   return keyFromDisplay(normalizeAuthorDisplay(raw));
+}
+
+/**
+ * The comparison key for text that is ALREADY display text — a label shown on
+ * screen, an alias or linked spelling as displayed, a query read literally.
+ *
+ * Applies the same formatting normalization and fold as `authorMentionKey`, and
+ * never reads character references: the text has had its one reading, so a
+ * `&lt;` in it is compared as the four characters it is. For any stored text
+ * `s`, `authorDisplayKey(normalizeAuthorDisplay(s)) === authorMentionKey(s)`.
+ */
+export function authorDisplayKey(display: string | null | undefined): string {
+  if (!display) return "";
+  return keyFromDisplay(normalizeFormatting(display));
+}
+
+/** Stored author text after its one reading: what to show, and how to compare it. */
+export interface InterpretedAuthorText {
+  /** Display text, as `normalizeAuthorDisplay` returns it. `""` for a blank slot. */
+  display: string;
+  /** Comparison key of `display`, folded without a second reading. */
+  key: string;
+}
+
+/**
+ * Reads stored author text once and returns both representations derived from
+ * that reading. For callers that keep both, so the key can never be derived
+ * from the display text by reading it again.
+ */
+export function interpretAuthorText(raw: string | null | undefined): InterpretedAuthorText {
+  const display = normalizeAuthorDisplay(raw);
+  return { display, key: keyFromDisplay(display) };
 }
 
 /** One canonical author mention, with the source spelling chosen to represent it. */
@@ -217,9 +292,8 @@ export function indexAuthorMentions(
     const seenInDocument = new Set<string>();
 
     for (const mention of mentions) {
-      const label = normalizeAuthorDisplay(mention);
+      const { display: label, key } = interpretAuthorText(mention);
       if (!label) continue;
-      const key = keyFromDisplay(label);
 
       let entry = entries.get(key);
       if (!entry) {
@@ -237,18 +311,69 @@ export function indexAuthorMentions(
 }
 
 /**
- * Whether an author option matches a search query, comparing canonical forms.
+ * The comparison keys one search query is read as. Compute it once per query.
  *
- * Substring semantics, exactly as before — only the normalization changed — so
- * a fragment still narrows the list. What this adds is that a user who types
- * `Stuart M. Phillips` finds the option displayed as `Stuart M Phillips`, and
- * vice versa: the grouped option must be reachable by any spelling that groups
- * into it, or grouping would hide authors from search.
+ * A query is the user's own text, and whether they typed what the screen shows
+ * or a stored, escaped spelling cannot be known — `A &lt; B` may be the literal
+ * text of a label or the escaped form of `A < B`. So a query is read in exactly
+ * two ways:
+ *
+ *   1. **literally**, as display text with no reading (`authorDisplayKey`):
+ *      typing a label exactly as shown always finds it;
+ *   2. **once**, as stored text is read (`authorMentionKey`): pasting a stored
+ *      or escaped spelling such as `Garc&#xED;a` still finds `García`.
+ *
+ * Never more than once, and never repeatedly until the text stops changing.
+ * The second key is omitted when both readings agree, which is the case for
+ * any query without a character reference.
+ *
+ * A blank reading — an empty or whitespace-only query, or one whose single
+ * reading is only whitespace, such as `&nbsp;` — yields the empty key, which
+ * every key contains. An untouched search box therefore matches everything, as
+ * it always has.
+ *
+ * Search only narrows a list. Reading a query two ways can show an extra option
+ * (typing `A &lt; B` lists the option displayed as `A &lt; B` and also the one
+ * displayed as `A < B`); it never changes grouping, counts, candidates or what a
+ * selection means.
+ */
+export function authorQueryKeys(search: string | null | undefined): string[] {
+  const literal = authorDisplayKey(search);
+  const interpreted = authorMentionKey(search);
+  return literal === interpreted ? [literal] : [literal, interpreted];
+}
+
+/**
+ * Whether a comparison key contains any reading of a query — substring
+ * semantics, so a fragment still narrows the list. `queryKeys` comes from
+ * `authorQueryKeys`; `key` is compared as it is and never read.
+ */
+export function authorKeyMatchesQuery(key: string, queryKeys: readonly string[]): boolean {
+  return queryKeys.some((needle) => key.includes(needle));
+}
+
+/**
+ * Search matcher for a selector whose search terms are comparison KEYS, not
+ * text — Analytics' Target Authors, which supplies each option's keys. The keys
+ * were derived once, from the right representation, when the option was built;
+ * only the query is read here.
+ */
+export function authorKeySearchMatches(key: string, search: string): boolean {
+  return authorKeyMatchesQuery(key, authorQueryKeys(search));
+}
+
+/**
+ * Whether an author label matches a search query, comparing canonical forms.
+ *
+ * `label` is DISPLAY text — what the user sees — and is keyed with
+ * `authorDisplayKey`, never read again; the query is read as `authorQueryKeys`
+ * describes. Substring semantics, so a fragment still narrows the list, and a
+ * user who types `Stuart M. Phillips` finds the option displayed as `Stuart M
+ * Phillips`, and vice versa: a grouped option must be reachable by any spelling
+ * that groups into it, or grouping would hide authors from search.
  *
  * A blank query matches everything, which is what an untouched search box means.
  */
 export function authorSearchMatches(label: string, search: string): boolean {
-  const needle = authorMentionKey(search);
-  if (!needle) return true;
-  return authorMentionKey(label).includes(needle);
+  return authorKeyMatchesQuery(authorDisplayKey(label), authorQueryKeys(search));
 }

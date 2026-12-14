@@ -56,9 +56,11 @@
  */
 
 import {
+  authorDisplayKey,
+  authorKeyMatchesQuery,
   authorMentionKey,
-  authorSearchMatches,
-  normalizeAuthorDisplay,
+  authorQueryKeys,
+  interpretAuthorText,
 } from "./authorNames";
 import type { AuthorProvenance } from "./authorProvenance";
 import { normalizeOrcid } from "./orcid";
@@ -219,11 +221,20 @@ export interface AuthorMentionRef {
   journal: string | null;
   /** 0-based, matching `papers.authors` and `author_identity_links.author_index`. */
   authorIndex: number;
-  /** The stored source spelling, display-normalized. Never a canonical person name. */
+  /**
+   * The stored source spelling after its one reading (`normalizeAuthorDisplay`).
+   * Display text: grouping, name terms and search never read it again. It is
+   * also the Create form's default preferred name, and a preferred name is keyed
+   * as it is shown (`AuthorIdentityNameTerm`), so a name kept from it compares
+   * exactly as this text does. Never a canonical person name.
+   */
   displayName: string;
   /** Exact source spelling, as stored. What a link's expected-author guard compares. */
   rawName: string;
-  /** 001A comparison key for this mention. Internal; never shown to the user. */
+  /**
+   * 001A comparison key, from the same reading that produced `displayName` —
+   * never from reading `displayName` a second time. Internal; never shown.
+   */
   mentionKey: string;
   /** What the source stated this author *is*, when it stated anything. */
   provenanceKind: "personal" | "collective" | "unknown" | null;
@@ -268,7 +279,10 @@ export function collectAuthorMentions(
 
     for (let index = 0; index < authors.length; index += 1) {
       const rawName = authors[index];
-      const displayName = normalizeAuthorDisplay(rawName);
+      // One reading of the stored text yields both what is shown and what is
+      // compared. Keying `displayName` instead would read it a second time and
+      // group `A &amp;lt; B` (shown as `A &lt; B`) with a stored `A < B`.
+      const { display: displayName, key: mentionKey } = interpretAuthorText(rawName);
       if (!displayName) continue;
 
       const entry = provenance ? provenance[index] : null;
@@ -281,7 +295,7 @@ export function collectAuthorMentions(
         authorIndex: index,
         displayName,
         rawName,
-        mentionKey: authorMentionKey(displayName),
+        mentionKey,
         provenanceKind: entry ? entry.kind : null,
         provenanceSource: entry ? entry.source : null,
         // Re-derived rather than trusted: the column CHECK already requires a
@@ -325,6 +339,36 @@ export function isResolvableMention(mention: AuthorMentionRef): boolean {
 export interface AuthorIdentityClusterAlias {
   id: string;
   alias: string;
+}
+
+/**
+ * One name a cluster is known by, with the 001A key it is compared on.
+ *
+ * Text and key travel together so that each name is keyed once, from the
+ * representation it arrives in, and nothing downstream keys a shown name again.
+ * Every term ends up keyed as it is shown: its key is `authorDisplayKey(text)`.
+ *
+ *   * A linked spelling's text is display text, already read once, and is keyed
+ *     as it stands.
+ *   * An alias is stored as the user typed it, trimmed, and is read once, like a
+ *     source spelling, before it is shown or keyed.
+ *   * A preferred name is a literal label. It is shown exactly as stored and
+ *     keyed as that text: the formatting fold, and no reading of character
+ *     references. The Create form's default is a mention's display text, so a
+ *     person named `A &lt; B` that way compares as `A &lt; B`, never as `A < B`.
+ *
+ * The stored value cannot say whether a preferred name was typed as display text
+ * or holds a raw stored spelling (a blank name falls back to the stored author),
+ * and nothing here guesses. So a preferred name such as `Garc&#xED;a, Ana` does
+ * not, by itself, match `García, Ana`. The cluster's linked spellings and
+ * aliases are stored text, read once, and still supply that key when they carry
+ * it.
+ */
+export interface AuthorIdentityNameTerm {
+  /** The name as the cluster presents it. Never a comparison key. */
+  text: string;
+  /** 001A comparison key. Internal; never shown. `""` when the name reads as blank. */
+  key: string;
 }
 
 /**
@@ -410,6 +454,14 @@ export interface AuthorIdentityCluster {
   aliases: readonly AuthorIdentityClusterAlias[];
   /** Distinct display spellings of the mentions currently linked to the cluster. */
   linkedSpellings: readonly string[];
+  /**
+   * Every name the cluster is known by — the preferred name, then each alias,
+   * then each linked spelling — with the key each is compared on, deduplicated
+   * by (text, key). The one source for name candidates, the duplicate review and
+   * manual search, so what is suggested and what can be found cannot drift
+   * apart. See `AuthorIdentityNameTerm` for how each kind is keyed.
+   */
+  nameTerms: readonly AuthorIdentityNameTerm[];
   /** Distinct checksum-valid ORCIDs on the cluster's currently linked mentions. */
   orcids: readonly string[];
   /**
@@ -616,7 +668,7 @@ export function buildAuthorIdentityResolution(
     }
   }
 
-  const aliasesByRoot = new Map<string, AuthorIdentityClusterAlias[]>();
+  const aliasesByRoot = new Map<string, { entry: AuthorIdentityClusterAlias; key: string }[]>();
   const aliasRowsByIdentity = new Map<string, string[]>();
   const aliasRowCountByRoot = new Map<string, number>();
   for (const alias of dataset.aliases) {
@@ -626,12 +678,14 @@ export function buildAuthorIdentityResolution(
     if (!identityById.has(alias.identity_id)) continue;
     const root = rootFor(rootOf, alias.identity_id);
     aliasRowCountByRoot.set(root, (aliasRowCountByRoot.get(root) ?? 0) + 1);
-    const display = normalizeAuthorDisplay(alias.alias);
+    // Read once, like a source spelling: the alias is shown as `display` and
+    // compared on the key of that same reading, never on a second one.
+    const { display, key } = interpretAuthorText(alias.alias);
     if (!display) continue;
     const entry: AuthorIdentityClusterAlias = { id: alias.id, alias: display };
     const list = aliasesByRoot.get(root);
-    if (list) list.push(entry);
-    else aliasesByRoot.set(root, [entry]);
+    if (list) list.push({ entry, key });
+    else aliasesByRoot.set(root, [{ entry, key }]);
 
     const own = aliasRowsByIdentity.get(alias.identity_id);
     if (own) own.push(display);
@@ -719,24 +773,44 @@ export function buildAuthorIdentityResolution(
     const ordered = [root, ...members.filter((id) => id !== root)];
     const linkedMentions = linkedMentionsByRoot.get(root) ?? [];
 
-    const spellings = new Set<string>();
-    const orcids = new Set<string>();
-    const paperIds = new Set<string>();
-    for (const mention of linkedMentions) {
-      spellings.add(mention.displayName);
-      paperIds.add(mention.paperId);
-      if (mention.orcid) orcids.add(mention.orcid);
-    }
+    // Name terms, deduplicated by (text, key). Every term is keyed as it is
+    // shown, so one text always carries one key: a preferred name kept from the
+    // display `A &lt; B` and a linked spelling shown as `A &lt; B` are one term,
+    // keyed `a &lt; b`. Different texts that fold to one key (`Stuart M.
+    // Phillips`, `Stuart M Phillips`) stay separate terms, so every name the
+    // cluster shows is still listed.
+    const nameTerms: AuthorIdentityNameTerm[] = [];
+    const seenNameTerms = new Map<string, Set<string>>();
+    const addNameTerm = (text: string, key: string) => {
+      const keys = seenNameTerms.get(text);
+      if (keys?.has(key)) return;
+      if (keys) keys.add(key);
+      else seenNameTerms.set(text, new Set([key]));
+      nameTerms.push({ text, key });
+    };
+    // A literal label: keyed as shown, never read for character references.
+    addNameTerm(rootRecord.preferred_name, authorDisplayKey(rootRecord.preferred_name));
 
     // Deduplicated by TEXT, keeping the first row that produced it: two rows
     // spelling the same alias are one name to the user, and removing the one
     // they can see must remove a row that exists.
     const seenAliasText = new Set<string>();
     const aliases: AuthorIdentityClusterAlias[] = [];
-    for (const entry of aliasesByRoot.get(root) ?? []) {
+    for (const { entry, key } of aliasesByRoot.get(root) ?? []) {
       if (seenAliasText.has(entry.alias)) continue;
       seenAliasText.add(entry.alias);
       aliases.push(entry);
+      addNameTerm(entry.alias, key);
+    }
+
+    const spellings = new Set<string>();
+    const orcids = new Set<string>();
+    const paperIds = new Set<string>();
+    for (const mention of linkedMentions) {
+      spellings.add(mention.displayName);
+      addNameTerm(mention.displayName, mention.mentionKey);
+      paperIds.add(mention.paperId);
+      if (mention.orcid) orcids.add(mention.orcid);
     }
 
     const mergedMemberIds = ordered.slice(1);
@@ -770,6 +844,7 @@ export function buildAuthorIdentityResolution(
       mergedMembers,
       aliases,
       linkedSpellings: [...spellings],
+      nameTerms,
       orcids: [...orcids],
       hasOrcidConflict: orcids.size > 1,
       linkedMentions,
@@ -843,13 +918,21 @@ interface ClusterIndexes {
  * Build the inverted indexes.
  *
  * Name evidence for a cluster is the union of three things, all compared through
- * the unmodified 001A key so the fold stays authoritative and there is exactly
- * one definition of textual equivalence in the product:
+ * the unmodified 001A fold so there is exactly one definition of textual
+ * equivalence in the product:
  *
- *   * the root's `preferred_name` — what the user called this person;
+ *   * the root's `preferred_name` — the label this person is shown by,
+ *     compared as the literal text stored;
  *   * every manual alias in the cluster — other names the user asserted;
  *   * every currently linked mention spelling in the cluster — names the user
  *     already accepted for this person by linking them.
+ *
+ * Each arrives as a `nameTerms` entry whose key was derived once, from the
+ * right representation, when the cluster was built. Nothing here re-keys a
+ * name's text: a linked spelling keyed through its display text would be read
+ * twice, and `A &amp;lt; B` would start suggesting `A < B`. Reading a
+ * preferred name for references would do the same to a kept Create-form
+ * default, which is display text, whenever it still shows a reference.
  *
  * The third is what makes the feature converge: linking `S M Phillips` to an
  * identity teaches it that spelling, so a *third* paper spelling it the same way
@@ -872,12 +955,10 @@ function buildClusterIndexes(
   for (const cluster of clusters.values()) {
     for (const orcid of cluster.orcids) add(rootsByOrcid, orcid, cluster.rootId);
 
-    // The same approved-evidence terms the manual chooser searches, folded
-    // through 001A. One definition, so what the algorithm suggests and what the
+    // The same approved-evidence terms the manual chooser searches, on the
+    // same keys. One definition, so what the algorithm suggests and what the
     // user can find can never drift apart.
-    for (const term of authorIdentitySearchTerms(cluster)) {
-      add(rootsByNameKey, authorMentionKey(term), cluster.rootId);
-    }
+    for (const term of cluster.nameTerms) add(rootsByNameKey, term.key, cluster.rootId);
   }
 
   return { rootsByOrcid, rootsByNameKey };
@@ -1095,24 +1176,30 @@ export function findAuthorIdentityDuplicates(
  * ---------------------------------------------------------------------- */
 
 /**
- * Everything a cluster is findable by when the USER is doing the looking.
+ * Everything a cluster is findable by when the USER is doing the looking, as the
+ * cluster presents it: the preferred name, the manual aliases, every linked
+ * source spelling, deduplicated by text.
  *
- * Deliberately the same three sources the automatic candidate index uses — the
- * preferred name, the manual aliases, every linked source spelling — plus the
- * cluster's ORCID evidence, which a user can legitimately paste but which the
- * automatic path must never match loosely.
+ * Deliberately the same three sources the automatic candidate index uses —
+ * `cluster.nameTerms` — plus the cluster's ORCID evidence, which a user can
+ * legitimately paste but which the automatic path must never match loosely.
+ *
+ * These are TEXTS, for reading. Matching uses `authorIdentitySearchKeys`; keying
+ * these texts again would read a linked spelling's display text a second time.
  *
  * Every term is something the user already approved or a source already stated.
  * Nothing is derived, expanded, transliterated or scored.
  */
 export function authorIdentitySearchTerms(cluster: AuthorIdentityCluster): string[] {
-  return [
-    ...new Set([
-      cluster.preferredName,
-      ...cluster.aliases.map((entry) => entry.alias),
-      ...cluster.linkedSpellings,
-    ]),
-  ];
+  return [...new Set(cluster.nameTerms.map((term) => term.text))];
+}
+
+/**
+ * The distinct comparison keys of a cluster's names, in name order — what the
+ * cluster is matched on. Keys only; never displayed.
+ */
+export function authorIdentitySearchKeys(cluster: AuthorIdentityCluster): string[] {
+  return [...new Set(cluster.nameTerms.map((term) => term.key))];
 }
 
 /**
@@ -1133,10 +1220,11 @@ export function authorIdentitySearchTerms(cluster: AuthorIdentityCluster): strin
  * time instead — see `authorIdentityOrcidConflict`.
  *
  * An empty query returns everything, in preferred-name order, so the chooser
- * opens as a browsable list rather than a blank prompt. Matching itself is 001A's
- * unchanged `authorSearchMatches`, per term, so a query cannot straddle two
- * terms — and a bare ORCID is matched exactly, since that is the only way a
- * pasted iD is ever a search.
+ * opens as a browsable list rather than a blank prompt. Matching compares the
+ * query's readings (`authorQueryKeys`, computed once per search) with each name
+ * term's own key, per term, so a query cannot straddle two terms — and a bare
+ * ORCID is matched exactly, since that is the only way a pasted iD is ever a
+ * search.
  */
 export function searchAuthorIdentityClusters(
   resolution: AuthorIdentityResolution,
@@ -1146,14 +1234,13 @@ export function searchAuthorIdentityClusters(
   const excluded = new Set(options.excludeRootIds ?? []);
   const query = search.trim();
   const orcidQuery = normalizeOrcid(query);
+  const queryKeys = authorQueryKeys(query);
 
   const matches = [...resolution.clusters.values()].filter((cluster) => {
     if (excluded.has(cluster.rootId)) return false;
     if (!query) return true;
     if (orcidQuery && cluster.orcids.includes(orcidQuery)) return true;
-    return authorIdentitySearchTerms(cluster).some((term) =>
-      authorSearchMatches(term, query),
-    );
+    return cluster.nameTerms.some((term) => authorKeyMatchesQuery(term.key, queryKeys));
   });
 
   return matches.sort(
@@ -1235,11 +1322,16 @@ export interface AuthorEntity {
   /** Root identity id, for `identity` entities. */
   rootId: string | null;
   /**
-   * Everything this entity is findable by: the label, plus (for an identity) the
-   * cluster's aliases and linked spellings. Populated from explicit user
-   * decisions only — never from inference.
+   * The comparison keys this entity is findable by: the key of its label's name,
+   * plus (for an identity) the keys of the cluster's aliases and linked
+   * spellings. Populated from explicit user decisions only — never from
+   * inference.
+   *
+   * KEYS, not text. Each was derived once from the right representation (see
+   * `AuthorIdentityNameTerm`), so a search compares the query against them as
+   * they are and never reads a displayed label again. Never displayed.
    */
-  searchTerms: readonly string[];
+  searchKeys: readonly string[];
 }
 
 const IDENTITY_KEY_PREFIX = "identity:";
@@ -1264,9 +1356,11 @@ export function mentionEntityKey(mentionKey: string): string {
  * identity dataset finished loading, or held across the responsive breakpoint,
  * must keep meaning the same thing afterwards.
  *
- * A value already carrying a known prefix is returned unchanged; anything else is
- * read as a source spelling and folded to its 001A mention key, which is exactly
- * what selecting it used to mean.
+ * A value already carrying a known prefix is returned unchanged — its key part is
+ * never read or re-keyed. Anything else is treated as a STORED source spelling
+ * and folded with `authorMentionKey` (one reading), which is exactly what
+ * selecting it used to mean. No current writer produces such a value: every
+ * selection the selector stores is an entity key.
  *
  * An author genuinely named `identity:…` or `mention:…` would be misread. That is
  * accepted: both prefixes are followed by a colon, which no bibliographic name
@@ -1338,9 +1432,9 @@ export function indexAuthorEntities(
             label: cluster.preferredName,
             documentCount: 0,
             rootId,
-            // Deduplicated, and the preferred name leads so the most meaningful
-            // term is first for any consumer that shows a subset.
-            searchTerms: authorIdentitySearchTerms(cluster),
+            // Deduplicated, preferred name first — keys of the same name terms
+            // the candidate index and the manual chooser use.
+            searchKeys: authorIdentitySearchKeys(cluster),
           };
           entities.set(key, entity);
         }
@@ -1361,7 +1455,9 @@ export function indexAuthorEntities(
         label: mention.displayName,
         documentCount: 0,
         rootId: null,
-        searchTerms: [mention.displayName],
+        // The key this mention was grouped by — from the same reading as its
+        // label, so the label is never read again to search it.
+        searchKeys: [mention.mentionKey],
       };
       entities.set(key, entity);
     }
@@ -1378,12 +1474,15 @@ export function indexAuthorEntities(
  * in the cluster, and by every linked source spelling in it — so a user who
  * merged `S M Phillips` into `Stuart M Phillips` can still find the person by
  * typing either. Unresolved mentions keep 001A's substring-on-canonical-form
- * behaviour unchanged.
+ * behaviour. The query is read as `authorQueryKeys` describes; the entity's
+ * keys are compared as they are.
  *
  * Internal keys and identity UUIDs are never searched: a user cannot type one,
  * and matching them would leak them into the interface.
  */
 export function authorEntitySearchMatches(entity: AuthorEntity, search: string): boolean {
-  if (!authorMentionKey(search)) return true;
-  return entity.searchTerms.some((term) => authorSearchMatches(term, search));
+  const queryKeys = authorQueryKeys(search);
+  // A blank reading matches everything, whatever keys the entity has.
+  if (queryKeys.includes("")) return true;
+  return entity.searchKeys.some((key) => authorKeyMatchesQuery(key, queryKeys));
 }

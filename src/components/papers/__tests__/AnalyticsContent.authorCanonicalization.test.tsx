@@ -466,3 +466,75 @@ describe("AnalyticsContent — mobile composition", () => {
     expect(authorSeries()).toEqual(["Stuart M. Phillips = 3"]);
   });
 });
+
+describe("AnalyticsContent — author names that kept a character reference", () => {
+  // Stored `A &amp;lt; B` reads once as `A &lt; B`; stored `A &lt; B` and
+  // `A < B` both read as `A < B`. Only a second reading would join the first to
+  // the other two, and nothing on this surface reads a name twice.
+  const PAPERS = () => [makePaper(["A &amp;lt; B"]), makePaper(["A &lt; B"]), makePaper(["A < B"])];
+
+  it("lists, counts and charts each name as the text it displays", () => {
+    setViewportWidth(DESKTOP_WIDTH);
+    render(<Harness papers={PAPERS()} />);
+    expect(authorsTileCount()).toBe("2");
+
+    openAuthors();
+    expect(optionLabels()).toEqual(["A &lt; B", "A < B"]);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "A &lt; B" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "A < B" }));
+    // The chart orders by count.
+    expect(authorSeries()).toEqual(["A < B = 2", "A &lt; B = 1"]);
+    expect(screen.getByRole("button", { name: "Remove A &lt; B" })).toBeInTheDocument();
+  });
+
+  it("finds an option by the text it shows or the stored spelling behind it, never by a second reading", () => {
+    setViewportWidth(DESKTOP_WIDTH);
+    render(<Harness papers={PAPERS()} />);
+    openAuthors();
+    const search = screen.getByRole("textbox", { name: "Search target authors" });
+
+    fireEvent.change(search, { target: { value: "A < B" } });
+    expect(optionLabels()).toEqual(["A < B"]);
+
+    // Read literally it is the first option's text; read once it is the second
+    // option's. Both are listed — search narrows, it does not decide.
+    fireEvent.change(search, { target: { value: "A &lt; B" } });
+    expect(optionLabels()).toEqual(["A &lt; B", "A < B"]);
+
+    fireEvent.change(search, { target: { value: "a &amp;lt; b" } });
+    expect(optionLabels()).toEqual(["A &lt; B"]);
+  });
+
+  it("still groups and finds an escaped spelling with its decoded twin", () => {
+    setViewportWidth(DESKTOP_WIDTH);
+    render(<Harness papers={[makePaper(["Garc&#xED;a, Ana"]), makePaper(["García, Ana"])]} />);
+    openAuthors();
+    expect(optionLabels()).toEqual(["García, Ana"]);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Search target authors" }), {
+      target: { value: "Garc&#xED;a" },
+    });
+    expect(optionLabels()).toEqual(["García, Ana"]);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "García, Ana" }));
+    expect(authorSeries()).toEqual(["García, Ana = 2"]);
+  });
+
+  it("searches the same way through the mobile sheet", async () => {
+    setViewportWidth(MOBILE_WIDTH);
+    render(<Harness papers={PAPERS()} />);
+    openAuthors();
+    await screen.findByRole("dialog");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Search target authors" }), {
+      target: { value: "A < B" },
+    });
+    expect(optionLabels()).toEqual(["A < B"]);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Search target authors" }), {
+      target: { value: "a &amp;lt; b" },
+    });
+    expect(optionLabels()).toEqual(["A &lt; B"]);
+  });
+});

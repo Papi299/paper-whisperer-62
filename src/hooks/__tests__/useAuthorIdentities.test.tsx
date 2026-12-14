@@ -353,3 +353,41 @@ describe("useAuthorIdentities — mutations are gated on a trustworthy graph", (
     );
   });
 });
+
+describe("useAuthorIdentities — the expected-author guard receives the stored text", () => {
+  it("sends a name that kept a character reference to both mention RPCs byte for byte", async () => {
+    responses.author_identities = { data: [], error: null };
+    mockRpc.mockResolvedValue({ data: { identity_id: "new-id" }, error: null });
+    const { result } = await renderIdentities();
+
+    await result.current.createIdentityFromMention({
+      paperId: "p1",
+      authorIndex: 2,
+      expectedAuthor: "A &amp;lt; B",
+      preferredName: "A &lt; B",
+    });
+    await result.current.linkMention({
+      paperId: "p1",
+      authorIndex: 2,
+      expectedAuthor: "A &amp;lt; B",
+      identityId: "id-1",
+      resolutionBasis: "name_candidate",
+    });
+
+    expect(mockRpc).toHaveBeenCalledWith("create_author_identity_from_mention", {
+      p_paper_id: "p1",
+      p_author_index: 2,
+      p_expected_author: "A &amp;lt; B",
+      p_preferred_name: "A &lt; B",
+      p_replace_stale_existing: false,
+    });
+    expect(mockRpc).toHaveBeenCalledWith("link_author_mention_to_identity", {
+      p_paper_id: "p1",
+      p_author_index: 2,
+      p_expected_author: "A &amp;lt; B",
+      p_identity_id: "id-1",
+      p_resolution_basis: "name_candidate",
+      p_replace_existing: false,
+    });
+  });
+});

@@ -33,6 +33,7 @@ import { getDefaultColumnWidth } from "@/lib/columnWidths";
 import { ResizableTableHeader, SortDirection } from "./ResizableTableHeader";
 import { HighlightedAbstract } from "./HighlightedAbstract";
 import { toSafeExternalHref } from "@/lib/externalUrl";
+import { normalizeAuthorDisplay } from "@/lib/authorNames";
 import { useAbstract } from "@/hooks/useAbstract";
 import { usePaperLinkCheck } from "@/hooks/useStudyRecords";
 import type { MatchFlags } from "@/hooks/papers/types";
@@ -52,13 +53,6 @@ const MATCH_FIELD_ORDER: Array<{ key: keyof MatchFlags; label: string }> = [
   { key: "matched_notes", label: "Notes" },
   { key: "matched_keywords", label: "Keywords" },
 ];
-
-/** Decode HTML entities (e.g. &#xf8; → ø) using a temporary textarea */
-function decodeHtml(html: string): string {
-  const txt = document.createElement("textarea");
-  txt.innerHTML = html;
-  return txt.value;
-}
 
 /**
  * Badge "exclude" affordance. It stays hidden until hover on pointer-sized
@@ -978,7 +972,10 @@ function PaperRow({
             style={{ width: getWidth("authors"), minWidth: getWidth("authors"), maxWidth: getWidth("authors") }}
           >
             <div className="truncate">
-              {paper.authors.slice(0, 3).map(a => decodeHtml(a)).join(", ")}
+              {/* The same one reading Analytics and the identity manager
+                  show (normalizeAuthorDisplay). Rendered as React text, so
+                  nothing in a name is parsed as markup. */}
+              {paper.authors.slice(0, 3).map((author) => normalizeAuthorDisplay(author)).join(", ")}
               {paper.authors.length > 3 && " et al."}
             </div>
           </TableCell>
