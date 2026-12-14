@@ -921,8 +921,8 @@ interface ClusterIndexes {
  * the unmodified 001A fold so there is exactly one definition of textual
  * equivalence in the product:
  *
- *   * the root's `preferred_name` — what the user called this person, compared
- *     as the literal text they confirmed;
+ *   * the root's `preferred_name` — the label this person is shown by,
+ *     compared as the literal text stored;
  *   * every manual alias in the cluster — other names the user asserted;
  *   * every currently linked mention spelling in the cluster — names the user
  *     already accepted for this person by linking them.
@@ -930,9 +930,9 @@ interface ClusterIndexes {
  * Each arrives as a `nameTerms` entry whose key was derived once, from the
  * right representation, when the cluster was built. Nothing here re-keys a
  * name's text: a linked spelling keyed through its display text would be read
- * twice, and `A &amp;lt; B` would start suggesting `A < B`. A preferred name
- * read for references would do the same whenever the Create form's default,
- * which is display text, was kept.
+ * twice, and `A &amp;lt; B` would start suggesting `A < B`. Reading a
+ * preferred name for references would do the same to a kept Create-form
+ * default, which is display text, whenever it still shows a reference.
  *
  * The third is what makes the feature converge: linking `S M Phillips` to an
  * identity teaches it that spelling, so a *third* paper spelling it the same way
