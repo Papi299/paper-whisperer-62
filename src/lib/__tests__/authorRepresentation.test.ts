@@ -40,6 +40,13 @@ import { C } from "./fixtures/clientEntitySpec";
  * `A &amp;lt; B` displays as `A &lt; B`, and only a second reading turns it into
  * `A < B` — the text of a different stored name. Every expected value below is
  * written out by hand. All names are synthetic.
+ *
+ * PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003B — a preferred name is a literal
+ * label. It is shown exactly as stored and compared exactly as shown
+ * (`authorDisplayKey`): the formatting fold, and no reading of character
+ * references. The Create form defaults it to a mention's display text, so a
+ * person named that way is compared by the text the user saw. Stored author
+ * strings and aliases keep their one reading.
  */
 
 const ORCID_X = "0000-0002-1825-0097";
@@ -330,12 +337,18 @@ describe("candidates come only from evidence keyed by one reading", () => {
     });
   });
 
-  it("reads a preferred name once for comparison, as it always has", () => {
-    // The stored value cannot say whether it was typed as display text or as an
-    // escaped spelling (the blank-name fallback stores the raw author string), so
-    // it keeps its established single reading. Recorded for review: a name
-    // copied from the display `A &lt; B` therefore compares as `A < B`.
-    const papers = [paper("t1", [`Garc${C(0xed)}a, Ana`]), paper("t2", ["A &amp;lt; B"]), paper("t3", ["A < B"])];
+  it("compares a preferred name as the literal text it shows (003B)", () => {
+    // Each person's ONLY name evidence is the preferred name: no link, alias or
+    // ORCID. `A &lt; B` is the display of the stored `A &amp;lt; B` and is
+    // compared as that text, never as `A < B`. The literal `Garc&#xED;a, Ana`
+    // matches a mention SHOWN that way, and no longer matches `García, Ana` by
+    // itself: the accepted trade-off.
+    const papers = [
+      paper("t1", [`Garc${C(0xed)}a, Ana`]),
+      paper("t2", ["A &amp;lt; B"]),
+      paper("t3", ["A < B"]),
+      paper("t4", ["Garc&amp;#xED;a, Ana"]),
+    ];
     const resolution = buildAuthorIdentityResolution(
       papers,
       dataset({
@@ -346,12 +359,17 @@ describe("candidates come only from evidence keyed by one reading", () => {
       }),
     );
     expect(candidatesBySlot(resolution)).toEqual({
-      "t1:0": ["e:same_normalized_name"],
-      "t2:0": [],
-      "t3:0": ["z:same_normalized_name"],
+      "t1:0": [],
+      "t2:0": ["z:same_normalized_name"],
+      "t3:0": [],
+      "t4:0": ["e:same_normalized_name"],
     });
-    // Shown exactly as stored; only the comparison reads it.
+    // Shown exactly as stored, and compared exactly as shown.
     expect(resolution.clusters.get("z")!.preferredName).toBe("A &lt; B");
+    expect(resolution.clusters.get("z")!.nameTerms).toEqual([{ text: "A &lt; B", key: "a &lt; b" }]);
+    expect(resolution.clusters.get("e")!.nameTerms).toEqual([
+      { text: "Garc&#xED;a, Ana", key: "garc&#xed;a, ana" },
+    ]);
   });
 
   it("still withholds a name candidate that contradicting ORCID evidence suppresses", () => {
@@ -452,17 +470,31 @@ describe("possible duplicates come only from evidence keyed by one reading", () 
     expect(pairs(resolution)).toEqual(["a|c:same_normalized_name"]);
   });
 
-  it("still pairs an escaped preferred name with its decoded twin", () => {
+  it("pairs preferred names on their literal text, formatting variants included (003B)", () => {
+    // Preferred names are the only evidence. A reference a name shows is part of
+    // its text, so it no longer pairs with the decoded twin; names that differ
+    // only in formatting still pair.
     const resolution = buildAuthorIdentityResolution(
       [],
       dataset({
         identities: [
           { id: "e1", preferred_name: "Garc&#xED;a, Ana" },
           { id: "e2", preferred_name: `Garc${C(0xed)}a, Ana` },
+          { id: "l1", preferred_name: "A &lt; B" },
+          { id: "l2", preferred_name: "A < B" },
+          { id: "l3", preferred_name: "a  &lt;  b" },
+          { id: "s1", preferred_name: "Stuart M. Phillips" },
+          { id: "s2", preferred_name: "  STUART   M Phillips " },
+          { id: "j1", preferred_name: `Jose${C(0x301)} Garci${C(0x301)}a` },
+          { id: "j2", preferred_name: `Jos${C(0xe9)} Garc${C(0xed)}a` },
         ],
       }),
     );
-    expect(pairs(resolution)).toEqual(["e1|e2:same_normalized_name"]);
+    expect(pairs(resolution)).toEqual([
+      "j1|j2:same_normalized_name",
+      "l1|l3:same_normalized_name",
+      "s1|s2:same_normalized_name",
+    ]);
   });
 });
 
@@ -481,17 +513,18 @@ describe("a cluster's name terms carry their own keys", () => {
   );
   const cluster = resolution.clusters.get("q")!;
 
-  it("keeps a preferred name and a linked spelling that share text but not a key", () => {
+  it("keys a preferred name and the linked spelling it was copied from alike, as one term (003B)", () => {
+    // `A &lt; B` is both the person's name, kept from the Create form's default,
+    // and the display of the stored spelling linked to them: one text, one key.
     expect(cluster.nameTerms).toEqual([
-      { text: "A &lt; B", key: "a < b" },
-      { text: "C &lt; D", key: "c &lt; d" },
       { text: "A &lt; B", key: "a &lt; b" },
+      { text: "C &lt; D", key: "c &lt; d" },
     ]);
   });
 
   it("lists the same texts as before, and every distinct key", () => {
     expect(authorIdentitySearchTerms(cluster)).toEqual(["A &lt; B", "C &lt; D"]);
-    expect(authorIdentitySearchKeys(cluster)).toEqual(["a < b", "c &lt; d", "a &lt; b"]);
+    expect(authorIdentitySearchKeys(cluster)).toEqual(["a &lt; b", "c &lt; d"]);
     // Alias rows are still deduplicated by text, keeping the first row.
     expect(cluster.aliases).toEqual([{ id: "al1", alias: "C &lt; D" }]);
     expect(cluster.aliasRowCount).toBe(2);
@@ -642,5 +675,285 @@ describe("selections keep their keys and their meaning", () => {
       ["identity:x", "Person X", 1, ["mention:a &lt; b"]],
       ["mention:a < b", "A < B", 2, ["mention:a < b"]],
     ]);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003B — a preferred name is a
+ * literal label.
+ *
+ * Every scenario states the only evidence it relies on, so a match can never
+ * come from a link, alias or ORCID the test did not mean to exercise.
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+describe("a person named with the Create form's default is compared by that text", () => {
+  const pairs = (resolution: AuthorIdentityResolution) =>
+    findAuthorIdentityDuplicates(resolution).map((pair) => `${pair.firstRootId}|${pair.secondRootId}:${pair.reason}`);
+
+  // The ordinary workflow: c1 stores `A &amp;lt; B`, the form defaults the name
+  // to that mention's display text, and the server links c1 in the same call,
+  // under the stored spelling.
+  const papers = [paper("c1", ["A &amp;lt; B"]), paper("c2", ["A &amp;lt; B"]), paper("c3", ["A < B"])];
+  const [created] = collectAuthorMentions([papers[0]]);
+
+  it("defaults the name to the text shown, and keeps it exactly", () => {
+    expect(created.rawName).toBe("A &amp;lt; B");
+    expect(created.displayName).toBe("A &lt; B");
+    const resolution = buildAuthorIdentityResolution(
+      papers,
+      dataset({
+        identities: [{ id: "z", preferred_name: created.displayName }],
+        links: [link("z", "c1", 0, created.rawName)],
+      }),
+    );
+    const cluster = resolution.clusters.get("z")!;
+    expect(cluster.preferredName).toBe("A &lt; B");
+    expect(cluster.linkedSpellings).toEqual(["A &lt; B"]);
+    expect(cluster.nameTerms).toEqual([{ text: "A &lt; B", key: "a &lt; b" }]);
+  });
+
+  it("is suggested for the stored spelling again, and not for the plain one", () => {
+    const resolution = buildAuthorIdentityResolution(
+      papers,
+      dataset({
+        identities: [{ id: "z", preferred_name: created.displayName }],
+        links: [link("z", "c1", 0, created.rawName)],
+      }),
+    );
+    expect(candidatesBySlot(resolution)).toEqual({
+      "c2:0": ["z:same_normalized_name"],
+      "c3:0": [],
+    });
+  });
+
+  it("is not paired with the person the plain spelling was given", () => {
+    // y was created from c3 with ITS default name: two people, two names.
+    const resolution = buildAuthorIdentityResolution(
+      papers,
+      dataset({
+        identities: [
+          { id: "y", preferred_name: "A < B" },
+          { id: "z", preferred_name: created.displayName },
+        ],
+        links: [link("z", "c1", 0, created.rawName), link("y", "c3", 0, "A < B")],
+      }),
+    );
+    expect(pairs(resolution)).toEqual([]);
+    expect(candidatesBySlot(resolution)).toEqual({ "c2:0": ["z:same_normalized_name"] });
+  });
+
+  it("is still paired with a person carrying the same text", () => {
+    const resolution = buildAuthorIdentityResolution(
+      papers,
+      dataset({
+        identities: [
+          { id: "z", preferred_name: created.displayName },
+          { id: "z2", preferred_name: "a &lt; b" },
+        ],
+        links: [link("z", "c1", 0, created.rawName)],
+      }),
+    );
+    expect(pairs(resolution)).toEqual(["z|z2:same_normalized_name"]);
+  });
+});
+
+describe("a legacy preferred name that shows a reference", () => {
+  // A blank name falls back to the stored author, so an older person may be
+  // named with a raw spelling such as `Garc&#xED;a, Ana`.
+  const papers = [paper("g1", ["Garc&#xED;a, Ana"]), paper("g2", [`Garc${C(0xed)}a, Ana`])];
+
+  it("no longer suggests its decoded twin by itself: the accepted trade-off", () => {
+    const resolution = buildAuthorIdentityResolution(
+      papers,
+      dataset({ identities: [{ id: "g", preferred_name: "Garc&#xED;a, Ana" }] }),
+    );
+    expect(candidatesBySlot(resolution)).toEqual({ "g1:0": [], "g2:0": [] });
+  });
+
+  it("is suggested again through the spelling linked to it", () => {
+    // How the fallback leaves it: the mention it was created from, linked under
+    // the stored spelling, which is read once like any stored author.
+    const resolution = buildAuthorIdentityResolution(
+      [...papers, paper("g3", ["Garc&#xED;a, Ana"])],
+      dataset({
+        identities: [{ id: "g", preferred_name: "Garc&#xED;a, Ana" }],
+        links: [link("g", "g1", 0, "Garc&#xED;a, Ana")],
+      }),
+    );
+    expect(resolution.clusters.get("g")!.nameTerms).toEqual([
+      { text: "Garc&#xED;a, Ana", key: "garc&#xed;a, ana" },
+      { text: `Garc${C(0xed)}a, Ana`, key: `garc${C(0xed)}a, ana` },
+    ]);
+    expect(candidatesBySlot(resolution)).toEqual({
+      "g2:0": ["g:same_normalized_name"],
+      "g3:0": ["g:same_normalized_name"],
+    });
+  });
+});
+
+describe("independent evidence is unaffected by the literal preferred name", () => {
+  it("keeps alias, ORCID and linked-spelling evidence, and the ORCID conflict rule", () => {
+    // The preferred name `Garc&#xED;a, Ana` matches nothing here; every
+    // suggestion comes from one other source, named per mention.
+    const papers = [
+      paper("v1", ["Ana Garcia-Lopez"], [personal("Ana Garcia-Lopez", ORCID_X)]),
+      paper("v2", [`Garc${C(0xed)}a, Ana`]),
+      paper("v3", ["A. Garcia"], [personal("A. Garcia", ORCID_X)]),
+      paper("v4", ["Ana Garcia-Lopez"], [personal("Ana Garcia-Lopez", ORCID_Y)]),
+      paper("v5", ["Ana Garcia-Lopez"]),
+    ];
+    const resolution = buildAuthorIdentityResolution(
+      papers,
+      dataset({
+        identities: [{ id: "g", preferred_name: "Garc&#xED;a, Ana" }],
+        aliases: [{ id: "al-g", identity_id: "g", alias: "Garc&#xED;a, Ana" }],
+        links: [link("g", "v1", 0, "Ana Garcia-Lopez")],
+      }),
+    );
+    expect(candidatesBySlot(resolution)).toEqual({
+      // The alias, read once: `García, Ana`.
+      "v2:0": ["g:same_normalized_name"],
+      // The ORCID on the linked mention.
+      "v3:0": ["g:same_orcid"],
+      // The linked spelling, withheld by the contradicting ORCID.
+      "v4:0": [],
+      // The linked spelling.
+      "v5:0": ["g:same_normalized_name"],
+    });
+    // Suggestions only: nothing was linked or merged.
+    expect(resolution.linkBySlot.size).toBe(1);
+    expect([...resolution.clusters.keys()]).toEqual(["g"]);
+  });
+
+  it("still pairs people by a shared ORCID whatever their preferred names show", () => {
+    const resolution = buildAuthorIdentityResolution(
+      [
+        paper("w1", ["Someone One"], [personal("Someone One", ORCID_X)]),
+        paper("w2", ["Someone Two"], [personal("Someone Two", ORCID_X)]),
+      ],
+      dataset({
+        identities: [
+          { id: "o1", preferred_name: "A &lt; B" },
+          { id: "o2", preferred_name: "A < B" },
+        ],
+        links: [link("o1", "w1", 0, "Someone One"), link("o2", "w2", 0, "Someone Two")],
+      }),
+    );
+    expect(findAuthorIdentityDuplicates(resolution).map((pair) => [pair.reason, pair.orcid])).toEqual([
+      ["same_orcid", ORCID_X],
+    ]);
+  });
+});
+
+describe("identity search finds a preferred name by the text it shows", () => {
+  // Each person's only NAME evidence is the preferred name; `o` also carries an
+  // ORCID through the one mention linked to it.
+  const resolution = buildAuthorIdentityResolution(
+    [paper("f1", ["Someone Else"], [personal("Someone Else", ORCID_X)])],
+    dataset({
+      identities: [
+        { id: "lit", preferred_name: "A &lt; B" },
+        { id: "plain", preferred_name: "A < B" },
+        { id: "esc", preferred_name: "Garc&#xED;a, Ana" },
+        { id: "ord", preferred_name: "Stuart M. Phillips" },
+        { id: "o", preferred_name: "Orcid Holder" },
+      ],
+      links: [link("o", "f1", 0, "Someone Else")],
+    }),
+  );
+  const find = (query: string) => searchAuthorIdentityClusters(resolution, query).map((cluster) => cluster.rootId);
+
+  it.each([
+    // Literally `lit`'s text; read once, `plain`'s. Search narrows, it does not decide.
+    ["the text shown, typed", "A &lt; B", ["lit", "plain"]],
+    ["the plain spelling", "A < B", ["plain"]],
+    // Read once, it is `lit`'s literal text.
+    ["the stored spelling of the text shown", "A &amp;lt; B", ["lit"]],
+    ["a name that shows a reference", "Garc&#xED;a", ["esc"]],
+    ["that name's stored spelling", "Garc&amp;#xED;a", ["esc"]],
+    // The accepted trade-off: nothing this person carries reads as `García`.
+    ["that name's decoded twin", `Garc${C(0xed)}a`, []],
+    ["an ordinary name, formatted differently", "stuart m phillips", ["ord"]],
+    ["a blank query", "", ["lit", "plain", "esc", "o", "ord"]],
+    ["an exact ORCID", ORCID_X, ["o"]],
+  ])("finds by %s", (_label, query, expected) => {
+    expect(find(query)).toEqual(expected);
+  });
+});
+
+describe("one term per shown name, and nothing else deduplicated", () => {
+  // h2 lists the stored spelling twice; all three of those mentions are linked
+  // to the person named with the Create form's default. `Zed` is an alias.
+  const papers = [
+    paper("h1", ["A &amp;lt; B"]),
+    paper("h2", ["A &amp;lt; B", "A &amp;lt; B"]),
+    paper("h3", ["A < B"]),
+  ];
+  const resolution = buildAuthorIdentityResolution(
+    papers,
+    dataset({
+      identities: [{ id: "z", preferred_name: "A &lt; B" }],
+      aliases: [{ id: "al-z", identity_id: "z", alias: "Zed" }],
+      links: [link("z", "h1", 0, "A &amp;lt; B"), link("z", "h2", 0, "A &amp;lt; B"), link("z", "h2", 1, "A &amp;lt; B")],
+    }),
+  );
+  const cluster = resolution.clusters.get("z")!;
+
+  it("shares one key between the name and the identical linked spelling", () => {
+    expect(cluster.nameTerms).toEqual([
+      { text: "A &lt; B", key: "a &lt; b" },
+      { text: "Zed", key: "zed" },
+    ]);
+    expect(authorIdentitySearchKeys(cluster)).toEqual(["a &lt; b", "zed"]);
+  });
+
+  it("keeps every link, mention and label", () => {
+    expect(cluster.preferredName).toBe("A &lt; B");
+    expect(cluster.linkRowCount).toBe(3);
+    expect(cluster.linkedMentions.map((mention) => `${mention.paperId}:${mention.authorIndex}`)).toEqual([
+      "h1:0",
+      "h2:0",
+      "h2:1",
+    ]);
+    expect(cluster.linkedSpellings).toEqual(["A &lt; B"]);
+    expect(cluster.aliases).toEqual([{ id: "al-z", alias: "Zed" }]);
+  });
+
+  it("counts documents and finds the person in Analytics by the same keys", () => {
+    const entities = indexAuthorEntities(papers, resolution);
+    expect(entities.map((entity) => [entity.key, entity.label, entity.documentCount, entity.searchKeys])).toEqual([
+      ["identity:z", "A &lt; B", 2, ["a &lt; b", "zed"]],
+      ["mention:a < b", "A < B", 1, ["a < b"]],
+    ]);
+    const [person] = entities;
+    expect(authorEntitySearchMatches(person, "A &lt; B")).toBe(true);
+    expect(authorEntitySearchMatches(person, "A &amp;lt; B")).toBe(true);
+    expect(authorEntitySearchMatches(person, "zed")).toBe(true);
+    expect(authorEntitySearchMatches(person, "A < B")).toBe(false);
+  });
+});
+
+describe("every name term is keyed as it is shown", () => {
+  it("holds for preferred names, aliases and linked spellings across the corpus", () => {
+    const names = CORPUS.filter((name) => name.trim() !== "");
+    const resolution = buildAuthorIdentityResolution(
+      names.map((name, index) => paper(`k${index}`, [name])),
+      dataset({
+        identities: names.map((name, index) => ({ id: `k${index}`, preferred_name: name })),
+        aliases: names.map((name, index) => ({ id: `ka${index}`, identity_id: `k${index}`, alias: name })),
+        links: names.map((name, index) => link(`k${index}`, `k${index}`, 0, name)),
+      }),
+    );
+    expect(resolution.clusters.size).toBe(names.length);
+    let checked = 0;
+    for (const cluster of resolution.clusters.values()) {
+      for (const term of cluster.nameTerms) {
+        expect(term.key, term.text).toBe(authorDisplayKey(term.text));
+        checked += 1;
+      }
+    }
+    // A name that shows a reference keeps its literal term beside the one its
+    // alias and linked spelling read: more terms than names.
+    expect(checked).toBeGreaterThan(names.length);
   });
 });

@@ -563,7 +563,7 @@ export function AnalyticsContent({
           label: entity.label,
           // Comparison keys, matched by `authorKeySearchMatches` below. A
           // mention's label is display text and is never read again to search
-          // it; a person's label is their preferred name, keyed after one reading.
+          // it; a person's label is their preferred name, keyed as it is shown.
           searchTerms: entity.searchKeys,
         }))
         .sort((a, b) => a.label.localeCompare(b.label)),

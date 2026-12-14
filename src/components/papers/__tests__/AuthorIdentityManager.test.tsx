@@ -2544,8 +2544,8 @@ describe("AuthorIdentityManager — handing focus on after a delete", () => {
  * server's expected-author guard compares the STORED text, so that is what
  * every decision sends; suggestions and search compare a mention by the text
  * the user sees, never by a second reading of it (`A < B`). A person created
- * with the form's default name is the exception `AuthorIdentityNameTerm`
- * describes: that preferred name is keyed after a reading of its own.
+ * with the form's default name keeps that text as a literal label and is
+ * compared exactly as it is shown (PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003B).
  * ══════════════════════════════════════════════════════════════════════════ */
 
 describe("AuthorIdentityManager — names that kept a character reference", () => {
@@ -2627,6 +2627,76 @@ describe("AuthorIdentityManager — names that kept a character reference", () =
       authorIndex: 0,
       expectedAuthor: "Jane Roe",
       identityId: "x",
+      resolutionBasis: "manual",
+      replaceExisting: false,
+    });
+  });
+
+  it("suggests a person named with the form's default only for the spelling that name shows", () => {
+    // z was created from p1 with the default name, which is p1's display text;
+    // the server linked p1 under its stored spelling in the same call.
+    const identities = stubIdentities({
+      dataset: makeDataset({
+        identities: [{ id: "z", preferred_name: "A &lt; B" }],
+        links: [link("z", "p1", 0, "A &amp;lt; B")],
+      }),
+    });
+    open(
+      [
+        paper("p1", "P1", ["A &amp;lt; B"]),
+        paper("p2", "P2", ["A &amp;lt; B"]),
+        paper("p3", "P3", ["A < B"]),
+      ],
+      identities,
+    );
+
+    // `A < B` is another name, not what the person's name shows: no suggestion.
+    const plainRow = screen.getByText("A < B", { selector: "p" }).closest("li")!;
+    expect(within(plainRow).queryByRole("button", { name: /^Link to / })).not.toBeInTheDocument();
+
+    const storedRow = screen.getByText("A &lt; B", { selector: "p" }).closest("li")!;
+    const suggestion = within(storedRow).getByRole("button", { name: /^Link to A &lt; B/ });
+    expect(suggestion).toHaveTextContent("Same normalized name");
+    fireEvent.click(suggestion);
+    expect(identities.linkMention).toHaveBeenCalledWith({
+      paperId: "p2",
+      authorIndex: 0,
+      expectedAuthor: "A &amp;lt; B",
+      identityId: "z",
+      resolutionBasis: "name_candidate",
+      replaceExisting: false,
+    });
+  });
+
+  it("finds a person named with the form's default by the text that name shows", () => {
+    // The preferred name is the only evidence these queries can match: the one
+    // mention linked to z is `Jane Roe`.
+    const identities = stubIdentities({
+      dataset: makeDataset({
+        identities: [{ id: "z", preferred_name: "A &lt; B" }],
+        links: [link("z", "p1", 0, "Jane Roe")],
+      }),
+    });
+    open([paper("p1", "P1", ["Jane Roe"]), paper("p2", "P2", ["John Doe"])], identities);
+
+    openPicker("John Doe");
+    const search = screen.getByLabelText("Search people to link John Doe to");
+
+    fireEvent.change(search, { target: { value: "A < B" } });
+    expect(screen.queryByRole("radio", { name: /^A &lt; B/ })).not.toBeInTheDocument();
+
+    // Read once, the stored spelling is the name's literal text.
+    fireEvent.change(search, { target: { value: "A &amp;lt; B" } });
+    expect(screen.getByRole("radio", { name: /^A &lt; B/ })).toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "A &lt; B" } });
+    selectPerson(/^A &lt; B/);
+    fireEvent.click(screen.getByRole("button", { name: "Link John Doe to A &lt; B" }));
+    expect(identities.linkMention).toHaveBeenCalledWith({
+      paperId: "p2",
+      authorIndex: 0,
+      expectedAuthor: "John Doe",
+      identityId: "z",
       resolutionBasis: "manual",
       replaceExisting: false,
     });

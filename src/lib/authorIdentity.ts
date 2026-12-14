@@ -56,6 +56,7 @@
  */
 
 import {
+  authorDisplayKey,
   authorKeyMatchesQuery,
   authorMentionKey,
   authorQueryKeys,
@@ -222,9 +223,10 @@ export interface AuthorMentionRef {
   authorIndex: number;
   /**
    * The stored source spelling after its one reading (`normalizeAuthorDisplay`).
-   * Display text: grouping, name terms and search never read it again. A
-   * preferred name copied from it is stored text of its own, keyed as
-   * `AuthorIdentityNameTerm` describes. Never a canonical person name.
+   * Display text: grouping, name terms and search never read it again. It is
+   * also the Create form's default preferred name, and a preferred name is keyed
+   * as it is shown (`AuthorIdentityNameTerm`), so a name kept from it compares
+   * exactly as this text does. Never a canonical person name.
    */
   displayName: string;
   /** Exact source spelling, as stored. What a link's expected-author guard compares. */
@@ -342,15 +344,25 @@ export interface AuthorIdentityClusterAlias {
 /**
  * One name a cluster is known by, with the 001A key it is compared on.
  *
- * Text and key travel together because the key cannot be re-derived from the
- * text without guessing its representation. A linked spelling's text is display
- * text, already read once, and is keyed as it stands. An alias is stored as the
- * user typed it, trimmed, and is read once, like a source spelling, before it is
- * shown or keyed. A preferred name is SHOWN exactly as stored but keyed after one
- * reading (`authorMentionKey`), which is how it has always been compared — the
- * stored value cannot say whether the user typed display text or an escaped
- * spelling. So a name copied from display text that kept a reference (the
- * Create form's default) is keyed by that text's second reading.
+ * Text and key travel together so that each name is keyed once, from the
+ * representation it arrives in, and nothing downstream keys a shown name again.
+ * Every term ends up keyed as it is shown: its key is `authorDisplayKey(text)`.
+ *
+ *   * A linked spelling's text is display text, already read once, and is keyed
+ *     as it stands.
+ *   * An alias is stored as the user typed it, trimmed, and is read once, like a
+ *     source spelling, before it is shown or keyed.
+ *   * A preferred name is a literal label. It is shown exactly as stored and
+ *     keyed as that text: the formatting fold, and no reading of character
+ *     references. The Create form's default is a mention's display text, so a
+ *     person named `A &lt; B` that way compares as `A &lt; B`, never as `A < B`.
+ *
+ * The stored value cannot say whether a preferred name was typed as display text
+ * or holds a raw stored spelling (a blank name falls back to the stored author),
+ * and nothing here guesses. So a preferred name such as `Garc&#xED;a, Ana` does
+ * not, by itself, match `García, Ana`. The cluster's linked spellings and
+ * aliases are stored text, read once, and still supply that key when they carry
+ * it.
  */
 export interface AuthorIdentityNameTerm {
   /** The name as the cluster presents it. Never a comparison key. */
@@ -761,10 +773,12 @@ export function buildAuthorIdentityResolution(
     const ordered = [root, ...members.filter((id) => id !== root)];
     const linkedMentions = linkedMentionsByRoot.get(root) ?? [];
 
-    // Name terms, deduplicated by (text, key). Not by text alone: a preferred
-    // name typed as `A &lt; B` is keyed `a < b`, while a linked mention
-    // displayed as `A &lt; B` is keyed `a &lt; b` — same text, two keys — and
-    // dropping either key would lose evidence the user approved.
+    // Name terms, deduplicated by (text, key). Every term is keyed as it is
+    // shown, so one text always carries one key: a preferred name kept from the
+    // display `A &lt; B` and a linked spelling shown as `A &lt; B` are one term,
+    // keyed `a &lt; b`. Different texts that fold to one key (`Stuart M.
+    // Phillips`, `Stuart M Phillips`) stay separate terms, so every name the
+    // cluster shows is still listed.
     const nameTerms: AuthorIdentityNameTerm[] = [];
     const seenNameTerms = new Map<string, Set<string>>();
     const addNameTerm = (text: string, key: string) => {
@@ -774,7 +788,8 @@ export function buildAuthorIdentityResolution(
       else seenNameTerms.set(text, new Set([key]));
       nameTerms.push({ text, key });
     };
-    addNameTerm(rootRecord.preferred_name, authorMentionKey(rootRecord.preferred_name));
+    // A literal label: keyed as shown, never read for character references.
+    addNameTerm(rootRecord.preferred_name, authorDisplayKey(rootRecord.preferred_name));
 
     // Deduplicated by TEXT, keeping the first row that produced it: two rows
     // spelling the same alias are one name to the user, and removing the one
@@ -906,15 +921,18 @@ interface ClusterIndexes {
  * the unmodified 001A fold so there is exactly one definition of textual
  * equivalence in the product:
  *
- *   * the root's `preferred_name` — what the user called this person;
+ *   * the root's `preferred_name` — what the user called this person, compared
+ *     as the literal text they confirmed;
  *   * every manual alias in the cluster — other names the user asserted;
  *   * every currently linked mention spelling in the cluster — names the user
  *     already accepted for this person by linking them.
  *
  * Each arrives as a `nameTerms` entry whose key was derived once, from the
  * right representation, when the cluster was built. Nothing here re-keys a
- * name's display text: a linked spelling keyed through its display text would
- * be read twice, and `A &amp;lt; B` would start suggesting `A < B`.
+ * name's text: a linked spelling keyed through its display text would be read
+ * twice, and `A &amp;lt; B` would start suggesting `A < B`. A preferred name
+ * read for references would do the same whenever the Create form's default,
+ * which is display text, was kept.
  *
  * The third is what makes the feature converge: linking `S M Phillips` to an
  * identity teaches it that spelling, so a *third* paper spelling it the same way
