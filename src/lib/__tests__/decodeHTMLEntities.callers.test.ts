@@ -4,7 +4,14 @@ import { readFileSync, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { normalizePaperData, type NormalizationConfig, type RawPaperData } from "../normalizePaperData";
 import { normalizeAuthorProvenanceForStorage, makeAuthorProvenance } from "../authorProvenance";
-import { authorMentionKey, authorSearchMatches, indexAuthorMentions, normalizeAuthorDisplay } from "../authorNames";
+import {
+  authorDisplayKey,
+  authorMentionKey,
+  authorQueryKeys,
+  authorSearchMatches,
+  indexAuthorMentions,
+  normalizeAuthorDisplay,
+} from "../authorNames";
 import { parseBibTeX, parseCSV, parseEndNoteTagged, parseNBIB, parseRIS } from "../importParsers";
 import { C, NBSP } from "./fixtures/clientEntitySpec";
 
@@ -15,7 +22,9 @@ import { C, NBSP } from "./fixtures/clientEntitySpec";
  * PubMed title and abstract escaped, keywords and collective names already
  * decoded once), file imports (RIS, NBIB, EndNote, CSV and BibTeX, already
  * plain text) and manual entry; `normalizeAuthorDisplay` reads stored author
- * strings and search queries. Expected text is written by hand.
+ * strings (for Analytics, the identity manager and the paper list) and search
+ * queries, and grouping, name terms and search never read its output a second
+ * time. Expected text is written by hand.
  */
 
 const EMPTY_CONFIG: NormalizationConfig = { synonymLookup: {}, poolStudyTypes: [], poolKeywords: [], synonymGroups: [] };
@@ -209,6 +218,16 @@ describe("author display, search and grouping keys", () => {
     expect(authorSearchMatches(`J${C(0xf6)}rg M${C(0xfc)}ller`, "j&#xf6;rg")).toBe(true);
     expect(authorSearchMatches("Ana Ruiz", "&#x110000;")).toBe(false);
   });
+
+  it("keys display text without reading it a second time", () => {
+    expect(authorDisplayKey(normalizeAuthorDisplay("A &amp;lt; B"))).toBe("a &lt; b");
+    expect(authorDisplayKey(normalizeAuthorDisplay("A &amp;lt; B"))).toBe(authorMentionKey("A &amp;lt; B"));
+  });
+
+  it("reads a search query literally and once, never twice", () => {
+    expect(authorQueryKeys("A &amp;lt; B")).toEqual(["a &amp;lt; b", "a &lt; b"]);
+    expect(authorSearchMatches("A &lt; B", "A < B")).toBe(false);
+  });
 });
 
 describe("file imports reach normalization as plain text and are decoded once", () => {
@@ -315,7 +334,13 @@ describe("which modules can reach the decoder", () => {
     },
   );
 
-  it.each(["lib/normalizePaperData.ts", "lib/authorNames.ts", "lib/authorIdentity.ts", "workers/normalization.worker.ts"])(
+  it.each([
+    "lib/normalizePaperData.ts",
+    "lib/authorNames.ts",
+    "lib/authorIdentity.ts",
+    "workers/normalization.worker.ts",
+    "components/papers/PaperList.tsx",
+  ])(
     "%s does",
     (module) => {
       expect(closure(resolve(SRC, module)).has(DECODER)).toBe(true);
