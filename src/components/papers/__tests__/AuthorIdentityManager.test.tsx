@@ -2536,3 +2536,99 @@ describe("AuthorIdentityManager — handing focus on after a delete", () => {
     expect(screen.queryByRole("button", { name: /^Delete / })).not.toBeInTheDocument();
   });
 });
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * Names that kept a character reference (PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003A)
+ *
+ * A stored `A &amp;lt; B` is shown as `A &lt; B` after its one reading. The
+ * server's expected-author guard compares the STORED text, so that is what
+ * every decision sends; suggestions and search compare a mention by the text
+ * the user sees, never by a second reading of it (`A < B`). A person created
+ * with the form's default name is the exception `AuthorIdentityNameTerm`
+ * describes: that preferred name is keyed after a reading of its own.
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+describe("AuthorIdentityManager — names that kept a character reference", () => {
+  it("creates a person from the exact stored spelling, defaulting the name to the text shown", () => {
+    const identities = stubIdentities();
+    open([paper("p1", "P1", ["Lead Author", "A &amp;lt; B"])], identities);
+
+    const row = screen.getByText("A &lt; B", { selector: "p" }).closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: /Create a new person/ }));
+    expect(within(row).getByLabelText("Name for this person")).toHaveValue("A &lt; B");
+    fireEvent.click(within(row).getByRole("button", { name: /^Create person$/ }));
+
+    expect(identities.createIdentityFromMention).toHaveBeenCalledWith({
+      paperId: "p1",
+      authorIndex: 1,
+      expectedAuthor: "A &amp;lt; B",
+      preferredName: "A &lt; B",
+      replaceStaleExisting: false,
+    });
+  });
+
+  it("suggests and links a person only for the spelling it was linked under", () => {
+    const identities = stubIdentities({
+      dataset: makeDataset({
+        identities: [{ id: "x", preferred_name: "Person X" }],
+        links: [link("x", "p1", 0, "A &amp;lt; B")],
+      }),
+    });
+    open(
+      [
+        paper("p1", "P1", ["A &amp;lt; B"]),
+        paper("p2", "P2", ["A &amp;lt; B"]),
+        paper("p3", "P3", ["A &lt; B"]),
+        paper("p4", "P4", ["A < B"]),
+      ],
+      identities,
+    );
+
+    // Stored `A &lt; B` and `A < B` both read as `A < B`: neither is suggested.
+    const shownAsLessThan = screen.getAllByText("A < B", { selector: "p" }).map((p) => p.closest("li")!);
+    expect(shownAsLessThan).toHaveLength(2);
+    for (const row of shownAsLessThan) {
+      expect(within(row).queryByRole("button", { name: /^Link to Person X/ })).not.toBeInTheDocument();
+    }
+
+    const row = screen.getByText("A &lt; B", { selector: "p" }).closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: /^Link to Person X/ }));
+    expect(identities.linkMention).toHaveBeenCalledWith({
+      paperId: "p2",
+      authorIndex: 0,
+      expectedAuthor: "A &amp;lt; B",
+      identityId: "x",
+      resolutionBasis: "name_candidate",
+      replaceExisting: false,
+    });
+  });
+
+  it("finds a person in the chooser by the text it shows, not by a second reading", () => {
+    const identities = stubIdentities({
+      dataset: makeDataset({
+        identities: [{ id: "x", preferred_name: "Person X" }],
+        links: [link("x", "p1", 0, "A &amp;lt; B")],
+      }),
+    });
+    open([paper("p1", "P1", ["A &amp;lt; B"]), paper("p2", "P2", ["Jane Roe"])], identities);
+
+    openPicker("Jane Roe");
+    const search = screen.getByLabelText("Search people to link Jane Roe to");
+
+    fireEvent.change(search, { target: { value: "A < B" } });
+    expect(screen.queryByRole("radio", { name: /^Person X/ })).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "A &lt; B" } });
+    selectPerson(/^Person X/);
+    fireEvent.click(screen.getByRole("button", { name: "Link Jane Roe to Person X" }));
+
+    expect(identities.linkMention).toHaveBeenCalledWith({
+      paperId: "p2",
+      authorIndex: 0,
+      expectedAuthor: "Jane Roe",
+      identityId: "x",
+      resolutionBasis: "manual",
+      replaceExisting: false,
+    });
+  });
+});

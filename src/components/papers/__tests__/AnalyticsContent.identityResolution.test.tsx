@@ -515,3 +515,34 @@ describe("Analytics reports a failed identity read instead of hiding it", () => 
     expect(screen.queryByText(/out of date/i)).not.toBeInTheDocument();
   });
 });
+
+describe("Analytics finds a person by the names it shows for them", () => {
+  it("matches each name on its own key, never on a second reading of it", () => {
+    const papers = [makePaper(["A &amp;lt; B"]), makePaper(["A < B"])];
+    render(
+      <Harness
+        papers={papers}
+        identityDataset={makeDataset({
+          identities: [{ id: "x", preferred_name: "Person X" }],
+          aliases: [{ id: "al", identity_id: "x", alias: "C &amp;lt; D" }],
+          links: [link("x", papers[0].id, 0, "A &amp;lt; B")],
+        })}
+      />,
+    );
+    openAuthors();
+    expect(optionLabels()).toEqual(["A < B", "Person X"]);
+    const search = screen.getByRole("textbox", { name: "Search target authors" });
+
+    // The alias, as the identity manager shows it: `C &lt; D`.
+    fireEvent.change(search, { target: { value: "C &lt; D" } });
+    expect(optionLabels()).toEqual(["Person X"]);
+
+    // Only a second reading of that alias would produce `C < D`.
+    fireEvent.change(search, { target: { value: "C < D" } });
+    expect(screen.getByText("No matches")).toBeInTheDocument();
+
+    // The linked spelling is shown as `A &lt; B`; `A < B` is a different name.
+    fireEvent.change(search, { target: { value: "A < B" } });
+    expect(optionLabels()).toEqual(["A < B"]);
+  });
+});

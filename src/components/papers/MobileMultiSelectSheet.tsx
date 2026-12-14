@@ -18,13 +18,14 @@ export interface MobileMultiSelectOption {
   label: string;
   color?: string;
   /**
-   * Additional strings this option should be findable by, when the label alone
-   * is not everything the user might type.
+   * The values `matchesSearch` compares a query against, when the label alone is
+   * not everything the user might type. Never displayed.
    *
-   * Analytics' author selector supplies these for a resolved author identity:
-   * the person's preferred name, every manual alias, and every source spelling
-   * the user has linked to them. Matching is per term rather than against a
-   * joined haystack, so a query cannot accidentally straddle two of them.
+   * Analytics' author selector supplies comparison KEYS here, not text: one per
+   * distinct key of the names the option is known by — for a resolved author
+   * identity, the person's preferred name, every manual alias, and every source
+   * spelling the user has linked to them. Matching is per term rather than against a joined haystack,
+   * so a query cannot accidentally straddle two of them.
    *
    * Omitted everywhere else, where the label is the only sensible target.
    */
@@ -49,9 +50,9 @@ interface MobileMultiSelectSheetProps {
   searchLabel: string;
   emptyMessage: string;
   /**
-   * How the query is matched against an option label. Omit for the default —
-   * case-insensitive substring on a trimmed query — which every existing caller
-   * relies on.
+   * How the query is matched against one of an option's `searchTerms` (or its
+   * label, when it has none). Omit for the default: case-insensitive substring
+   * on a trimmed query.
    *
    * Analytics' author selector supplies one because its options are grouped by
    * a canonical author-mention key: `Stuart M. Phillips` and `Stuart M Phillips`

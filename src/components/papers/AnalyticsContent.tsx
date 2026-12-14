@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useRef } from "react";
-import { authorSearchMatches } from "@/lib/authorNames";
+import { authorKeySearchMatches } from "@/lib/authorNames";
 import {
   buildAuthorIdentityResolution,
   indexAuthorEntities,
@@ -144,7 +144,11 @@ interface AnalyticsContentProps {
 interface SelectOption {
   value: string;
   label: string;
-  /** Extra strings this option is findable by. See `MobileMultiSelectOption`. */
+  /**
+   * What `matchesSearch` compares a query against, when the label alone is not
+   * the answer. Never displayed. For authors these are comparison keys, not
+   * text. See `MobileMultiSelectOption`.
+   */
   searchTerms?: readonly string[];
 }
 
@@ -213,7 +217,9 @@ function MultiSelectPopover({
    *
    * Authors override it because their options are grouped canonically and must
    * stay reachable by any spelling that groups into them — including, for a
-   * resolved identity, its aliases and every linked source spelling.
+   * resolved identity, its aliases and every linked source spelling. Their
+   * terms are comparison keys derived once per option, so the matcher reads
+   * only the query, never a displayed label (`authorKeySearchMatches`).
    */
   matchesSearch?: (term: string, search: string) => boolean;
 }) {
@@ -555,7 +561,10 @@ export function AnalyticsContent({
         .map((entity) => ({
           value: entity.key,
           label: entity.label,
-          searchTerms: entity.searchTerms,
+          // Comparison keys, matched by `authorKeySearchMatches` below. A
+          // mention's label is display text and is never read again to search
+          // it; a person's label is their preferred name, keyed after one reading.
+          searchTerms: entity.searchKeys,
         }))
         .sort((a, b) => a.label.localeCompare(b.label)),
     [authorEntities]
@@ -760,7 +769,7 @@ export function AnalyticsContent({
             onToggle={handleToggleAuthor}
             onClear={onClearAuthors}
             fullWidth={compact}
-            matchesSearch={authorSearchMatches}
+            matchesSearch={authorKeySearchMatches}
           />
         </div>
 
