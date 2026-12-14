@@ -220,6 +220,9 @@ const DEFAULT_SPECS = [
   // link, alias and merge edge before it runs and the suite resets again at the
   // end, so it is order-independent. The one paper it edits (identity fixture E)
   // exists for that purpose alone and is restored before the test finishes.
+  // Its author-representation test also inserts three synthetic
+  // `E2E Representation` papers through the app's own client and sweeps them
+  // before and after, which removes the links it makes.
   // No import, no live ORCID lookup, no Edge Function.
   "e2e/author-identity.spec.ts",
   // PAPERLUME-CODEQL-Q3-EDIT-BOUNDARY-INTEGRITY-001B unrelated-edit integrity.

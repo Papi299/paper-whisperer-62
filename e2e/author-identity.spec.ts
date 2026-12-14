@@ -1383,3 +1383,237 @@ test("a long linked-mention list is capped until the user asks for it", async ({
 
   await closeManager(page);
 });
+
+// ── A name that kept a character reference ──────────────────────────────────
+
+/**
+ * PAPERLUME-CODEQL-Q3-AUTHOR-REPRESENTATION-003A — one reading, wherever it is used.
+ *
+ * One reading of the stored author `Quill &amp;lt; Zephyrine` leaves a
+ * character reference in it, so the text shown is `Quill &lt; Zephyrine`.
+ * Reading that display text a second time would give `Quill < Zephyrine`: a
+ * different spelling, which another paper really has. This test proves, in the
+ * real UI against the real database, that the paper list, Analytics and the
+ * identity manager all show the one reading; that grouping, search and
+ * suggestions compare mentions by it, never by a second reading of a mention's
+ * text; and that creating and linking still send the exact stored spelling the
+ * server checks. The person is named explicitly: a name copied from the
+ * display text is the preferred-name case the documentation leaves for review.
+ *
+ * Three synthetic papers whose titles start with `E2E Representation` are
+ * inserted through the app's own client (as the signed-in user, under RLS) and
+ * swept through `delete_papers_with_attachment_cleanup` before the test and
+ * after it. Deleting them removes the links the test makes; the person it
+ * creates is removed by the file's identity reset.
+ */
+const REPRESENTATION_PREFIX = "E2E Representation";
+const REPRESENTATION_PAPERS = {
+  stored: `${REPRESENTATION_PREFIX} R1 — Stored reference`,
+  plain: `${REPRESENTATION_PREFIX} R2 — Plain spelling`,
+  storedAgain: `${REPRESENTATION_PREFIX} R3 — Stored reference, second paper`,
+};
+/** The stored spelling. One reading leaves a character reference in it. */
+const STORED_SPELLING = "Quill &amp;lt; Zephyrine";
+/** What that one reading gives, and so what every surface shows. */
+const SHOWN_SPELLING = "Quill &lt; Zephyrine";
+/** Another author's spelling: what only a second reading would make of the shown text. */
+const PLAIN_SPELLING = "Quill < Zephyrine";
+const REPRESENTATION_PERSON = "Quill Zephyrine";
+const CLIENT_MODULE_PATH = "/src/integrations/supabase/client.ts";
+
+/** Sweep every `E2E Representation` paper; then, if `create`, insert the three fixtures. */
+async function resetRepresentationPapers(page: Page, create: boolean) {
+  const rows = create
+    ? [
+        { title: REPRESENTATION_PAPERS.stored, authors: [STORED_SPELLING] },
+        { title: REPRESENTATION_PAPERS.plain, authors: [PLAIN_SPELLING] },
+        { title: REPRESENTATION_PAPERS.storedAgain, authors: [STORED_SPELLING] },
+      ]
+    : [];
+  await page.evaluate(
+    async ({ modPath, prefix, rows }) => {
+      const { supabase } = (await import(modPath)) as {
+        supabase: {
+          auth: { getUser: () => Promise<{ data: { user: { id: string } | null } }> };
+          from: (table: string) => {
+            select: (columns: string) => {
+              ilike: (
+                column: string,
+                pattern: string,
+              ) => Promise<{ data: { id: string }[] | null; error: unknown }>;
+            };
+            insert: (rows: unknown[]) => Promise<{ error: unknown }>;
+          };
+          rpc: (name: string, args: unknown) => Promise<{ error: unknown }>;
+        };
+      };
+      const { data: auth } = await supabase.auth.getUser();
+      if (!auth.user) throw new Error("not signed in");
+      const existing = await supabase.from("papers").select("id").ilike("title", `${prefix}%`);
+      if (existing.error) throw new Error(`fixture sweep read failed: ${JSON.stringify(existing.error)}`);
+      if (existing.data && existing.data.length > 0) {
+        const { error } = await supabase.rpc("delete_papers_with_attachment_cleanup", {
+          p_paper_ids: existing.data.map((row) => row.id),
+        });
+        if (error) throw new Error(`fixture sweep failed: ${JSON.stringify(error)}`);
+      }
+      if (rows.length === 0) return;
+      const userId = auth.user.id;
+      const { error } = await supabase.from("papers").insert(
+        rows.map((row) => ({
+          ...row,
+          user_id: userId,
+          year: 1988,
+          journal: "Representation Fixtures",
+          keywords: [],
+          raw_keywords: [],
+          mesh_terms: [],
+          substances: [],
+        })),
+      );
+      if (error) throw new Error(`fixture insert failed: ${JSON.stringify(error)}`);
+    },
+    { modPath: CLIENT_MODULE_PATH, prefix: REPRESENTATION_PREFIX, rows },
+  );
+}
+
+/** Open Analytics unless it is open already (a reload closes it). */
+async function ensureAnalyticsOpen(page: Page) {
+  const trigger = page.getByRole("button", { name: /Analytics/ }).first();
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+  await expect(page.getByRole("button", { name: /^Target Authors/ })).toBeVisible();
+}
+
+/**
+ * Search the Target Authors selector and expect exactly these option labels.
+ *
+ * Polled while the popover stays open, so an identity refetch that lands a
+ * moment later is waited for rather than raced. The search is cleared before
+ * the popover closes, because the selector keeps it.
+ */
+async function expectAuthorOptions(page: Page, query: string, expected: string[], why: string) {
+  await page.getByRole("button", { name: /^Target Authors/ }).click();
+  const search = page.getByLabel("Search target authors");
+  await search.fill(query);
+  const options = page
+    .getByRole("dialog")
+    .filter({ has: search })
+    .locator('label:has([role="checkbox"])');
+  await expect
+    .poll(async () => (await options.allTextContents()).map((label) => label.trim()).sort(), {
+      message: why,
+      timeout: 15_000,
+    })
+    .toEqual([...expected].sort());
+  await search.fill("");
+  await page.keyboard.press("Escape");
+}
+
+test.describe("a name that kept a character reference", () => {
+  test.afterEach(async ({ page }) => {
+    await resetRepresentationPapers(page, false);
+  });
+
+  test("is shown, grouped, searched and suggested by one reading, and written by its stored spelling", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await resetRepresentationPapers(page, true);
+    // The page loaded before the fixtures existed.
+    await page.reload();
+    await waitForDashboard(page);
+
+    // The paper list shows the one reading, the reference it keeps as text.
+    const storedRow = await findPaperRow(page, REPRESENTATION_PAPERS.stored);
+    await expect(storedRow.getByText(SHOWN_SPELLING, { exact: true })).toBeVisible();
+    const plainRow = await findPaperRow(page, REPRESENTATION_PAPERS.plain);
+    await expect(plainRow.getByText(PLAIN_SPELLING, { exact: true })).toBeVisible();
+    // Analytics reads the filtered library, so the list search goes first.
+    await clearPaperSearch(page);
+
+    // Two spellings, two authors: R1 and R3 share the stored one.
+    await ensureAnalyticsOpen(page);
+    await expectAuthorOptions(
+      page,
+      "Zephyrine",
+      [SHOWN_SPELLING, PLAIN_SPELLING],
+      "the stored spelling and the plain one are two authors, not one",
+    );
+    await expectAuthorOptions(
+      page,
+      PLAIN_SPELLING,
+      [PLAIN_SPELLING],
+      "the plain spelling finds only itself, not a name that shows a reference",
+    );
+    await expectAuthorOptions(
+      page,
+      STORED_SPELLING,
+      [SHOWN_SPELLING],
+      "the stored spelling finds the name it is shown as",
+    );
+    await expectAuthorOptions(
+      page,
+      SHOWN_SPELLING,
+      [SHOWN_SPELLING, PLAIN_SPELLING],
+      "the text shown, typed, finds itself and, read once, the plain spelling",
+    );
+
+    // The identity manager shows the same text. Creating a person sends the
+    // exact stored spelling, which the server compares with the paper's author
+    // before it writes anything, so the person appearing is the proof.
+    const dialog = await openManager(page);
+    const storedCard = await unresolvedCard(dialog, REPRESENTATION_PAPERS.stored);
+    await expect(storedCard.getByText(SHOWN_SPELLING, { exact: true })).toBeVisible();
+    await storedCard.getByRole("button", { name: /Create a new person/ }).click();
+    const nameField = storedCard.getByLabel("Name for this person");
+    await expect(nameField).toHaveValue(SHOWN_SPELLING);
+    // A typed name is compared after one reading of its own, as it always has
+    // been; a plain one keeps what follows about the linked spelling alone.
+    await nameField.fill(REPRESENTATION_PERSON);
+    await storedCard.getByRole("button", { name: /^Create person$/ }).click();
+    await expect(storedCard).toBeHidden({ timeout: 15_000 });
+
+    // One state, both answers: R3's identical stored spelling is suggested, and
+    // R2's plain spelling, which only a second reading would match, is not.
+    await dialog.getByLabel("Search unresolved author mentions").fill("zephyrine");
+    const storedAgainCards = dialog.locator("li").filter({ hasText: REPRESENTATION_PAPERS.storedAgain });
+    const plainCard = dialog.locator("li").filter({ hasText: REPRESENTATION_PAPERS.plain }).first();
+    const suggestion = storedAgainCards
+      .first()
+      .getByRole("button", { name: new RegExp(`Link to ${REPRESENTATION_PERSON}`) });
+    await expect(suggestion).toContainText("Same normalized name");
+    await expect(plainCard.getByText(PLAIN_SPELLING, { exact: true })).toBeVisible();
+    await expect(plainCard.getByRole("button", { name: /Link to/ })).toHaveCount(0);
+
+    // Linking sends the stored spelling too, and the server accepts it.
+    await suggestion.click();
+    await expect(storedAgainCards).toHaveCount(0, { timeout: 15_000 });
+    await closeManager(page);
+
+    // The person is found by the names they carry, never by a second reading.
+    await expectAuthorOptions(
+      page,
+      "Zephyrine",
+      [PLAIN_SPELLING, REPRESENTATION_PERSON],
+      "both stored-spelling mentions belong to the person; the plain one is still its own author",
+    );
+    await expectAuthorOptions(
+      page,
+      PLAIN_SPELLING,
+      [PLAIN_SPELLING],
+      "the person is not found by what a second reading of their linked spelling gives",
+    );
+    await expectAuthorOptions(
+      page,
+      STORED_SPELLING,
+      [REPRESENTATION_PERSON],
+      "the person is found by the stored spelling they were linked under",
+    );
+    await expectAuthorOptions(
+      page,
+      SHOWN_SPELLING,
+      [PLAIN_SPELLING, REPRESENTATION_PERSON],
+      "the text shown, typed, finds the person and, read once, the plain spelling",
+    );
+  });
+});
