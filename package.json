@@ -17,6 +17,7 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:extension": "tsc --noEmit -p tsconfig.extension.json",
     "typecheck": "npm run typecheck:app && npm run typecheck:node && npm run typecheck:extension",
+    "typecheck:suggest-tests": "tsc --noEmit -p tsconfig.suggest-tests.json",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
