@@ -21,35 +21,55 @@ import ts from "typescript";
  * ## How it decides
  *
  * By syntax and by name, so `x.setHTML(y)` is reported whatever `x` is. A name
- * in a comment, a string or a type never counts. Property keys are read from
- * identifiers, from strings, template literals and `+` with only static parts,
- * from either arm of a conditional, and from `const` strings of the same file,
- * whatever scope they are in. A document is `document`, the member `document`,
- * `ownerDocument` or `contentDocument` of anything, and a variable or parameter
- * that the same file declares as one. Where syntax cannot tell, the rules lean
- * towards a report: a key named `innerHTML` in any object literal, anything but an
- * object literal assigned to any `.style`, an attribute name chosen at run time.
+ * in a comment, a string or a type never counts. A key is read from
+ * identifiers, strings, template literals and `+`, from each side of a
+ * conditional, `??`, `||` and `&&`, and from the value that a name is declared
+ * with in the same file, found by TypeScript's scope rules. A document is
+ * `document`, `ownerDocument` or `contentDocument`, as a name or as the member
+ * of anything, and a name that the same file declares as one. Where syntax
+ * cannot tell, the rules lean towards a report: a key named `innerHTML` in any
+ * object literal, anything but an object literal assigned to any `.style`.
  *
- * What the scan leaves out cannot be imported unseen: a scanned file may import
- * only scanned files, images and other data, and declared packages.
+ * What is known and what is not are kept apart. `wide ? "title" : name` can be
+ * `title`, and can be something decided at run time. So can a `let` or a
+ * parameter declared with `"title"`, while a `const` is just that. A sink's name
+ * among the known texts is reported whatever else is possible. One unknown
+ * possibility is enough for the rules that refuse a choice made at run time: an
+ * attribute's name, the name of an element a document creates, an editing
+ * command, a module's path. In `x[key]` it passes, as most are plain lookups.
+ *
+ * Reading is bounded (`READING_LIMITS`). An expression that passes a limit, or
+ * whose text is defined through itself, is reported as `evaluation-limit`
+ * wherever a rule asks for it, so stopping early is never a pass.
+ *
+ * Importing what the scan leaves out is reported: a path in a scanned file may
+ * lead only to scanned files, images and other data, and declared packages. A
+ * static directory ships without being imported, so nothing in it is left out.
  *
  * ## What it does not see
  *
- * - A key or a document that arrives another way: a `let`, an object's field,
- *   another file's constant, a function's result, text built at run time. The
- *   same goes for the tag of `<Tag>` and of `React.createElement`. This is a
- *   source rule, not taint analysis.
+ * - A key or a document that arrives another way: by an assignment, out of an
+ *   object's field, an array or an enum, from a function or another file, through
+ *   an operator not named above, as text built at run time. The same goes for the
+ *   tag of `<Tag>`, and of a `createElement` that is not called on a document.
+ *   This is a source rule, not taint analysis.
+ * - Where an import leads if its path does not say so. This is not Vite's
+ *   resolver: a `package.json` that sends a file or a directory elsewhere, or a
+ *   test file beside a directory of the same name, goes unnoticed.
+ * - What is inside a stylesheet, an image (SVG included), JSON or a text file:
+ *   those are listed, not read.
  * - Props spread onto an element from an object built elsewhere, such as parsed
  *   data or what a package returns, and what a package does inside itself.
- * - An API the tables below do not name, `createElement` or `setAttribute` under
- *   another name or through `call`, a setter taken from a property descriptor, a
- *   `style` key given to `Object.assign`, and text put into a `<style>` or
- *   `<script>` that is already in the page.
+ * - An API the tables below do not name, or one that is reached another way, such
+ *   as `createElement` under another name, `setAttribute` through `call` or `set`
+ *   taken out of `Reflect`; a setter taken from a property descriptor; a `style`
+ *   key given to `Object.assign`; and text put into a `<style>` or `<script>` that
+ *   is already in the page.
  * - Code made from text: `eval`, `new Function`, a timer given a string, a Worker
  *   built from a `blob:`.
  * - Addresses: a `javascript:` link, `window.open`, or what a frame, a link
- *   element or a Worker points to. Their rules are the URL policy's, which is
- *   separate work.
+ *   element, a `<base>` or a Worker points to. Their rules are the URL policy's,
+ *   which is separate work.
  * - CSS set one property at a time, by React's `style` prop or
  *   `style.setProperty`: the browser reads each value alone, so it cannot open
  *   a rule or a selector.
@@ -73,7 +93,9 @@ export type GuardRule =
   /** A reference to code this scan did not read. */
   | "unscanned-code"
   /** A file with syntax errors, which the scan cannot vouch for. */
-  | "unparsable-source";
+  | "unparsable-source"
+  /** An expression the guard did not follow to the end (`READING_LIMITS`), so it could hold a sink's name unseen. */
+  | "evaluation-limit";
 
 export interface Violation {
   file: string;
@@ -87,7 +109,7 @@ export interface Violation {
 export interface GuardLayout {
   /** Directories of source, scanned in full, whether or not the app reaches a file. */
   sourceRoots: readonly string[];
-  /** Directories the build copies to the site unread. Scanned too, but may hold only images and text. */
+  /** Directories the build copies to the site as they are: a file in one ships, whatever its name or its place there. */
   staticRoots: readonly string[];
   /** HTML pages outside those directories. */
   htmlPages: readonly string[];
@@ -111,7 +133,7 @@ export interface GuardSources {
   html: string[];
   /** Stylesheets, images, data and text: listed, not read. */
   assets: string[];
-  /** Test files and test support, left out by `isTestPath`. */
+  /** Test files and test support in the source directories, left out by `isTestPath`. */
   excludedTests: string[];
 }
 
@@ -154,15 +176,16 @@ const GLOBAL_CONSTRUCTORS = new Map<string, GuardRule>([
   ["CSSStyleSheet", "style-or-script-injection"],
 ]);
 const DOCUMENT_WRITERS = new Set(["write", "writeln"]);
-const DOCUMENT_MEMBERS = new Set(["document", "ownerDocument", "contentDocument"]);
+const DOCUMENT_NAMES = new Set(["document", "ownerDocument", "contentDocument"]);
 const DOCUMENT_TYPES = new Set(["Document", "HTMLDocument"]);
 const CODE_ELEMENTS = new Set(["style", "script"]);
 
 /**
- * Whether a path is test code: under a `__tests__/` directory, named
- * `*.test.*` or `*.spec.*`, or under `src/test/` (the Vitest setup and the
- * architecture guards, this one included). Production code that imports one is
- * reported, so test code cannot ship unread.
+ * Whether a path in a source directory is test code: under a `__tests__/`
+ * directory, named `*.test.*` or `*.spec.*`, or under `src/test/` (the Vitest
+ * setup and the architecture guards, this one included). Such code reaches the
+ * browser only if production code imports it, and that import is reported. A
+ * static directory needs no import to ship, so no name excuses a file there.
  */
 export function isTestPath(path: string): boolean {
   return path.split("/").includes("__tests__") || /\.(test|spec)\.[^./]+$/.test(path) || path.startsWith("src/test/");
@@ -170,19 +193,74 @@ export function isTestPath(path: string): boolean {
 
 const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Every text of `left` followed by every text of `right`. */
-const joined = (left: string[], right: string[]): string[] => left.flatMap((a) => right.map((b) => a + b));
+/**
+ * How far the guard follows an expression. `+` multiplies the texts of its
+ * sides, so without a bound a short expression can stand for more texts than
+ * fit in memory. What passes a limit is reported, never taken as safe. The most
+ * that any key in this repository or its installed packages was found to need is
+ * 6 texts, 51 characters and 9 steps.
+ */
+export const READING_LIMITS = {
+  /** Different texts that one expression can be. */
+  texts: 64,
+  /** Characters in a text that is put together from parts. */
+  length: 1000,
+  /** Expressions and names that lead from the one a rule asks about to what it is. */
+  steps: 64,
+} as const;
+
+/** What an expression can be, as far as its file fixes it. */
+interface StaticText {
+  /** The texts it can be, each once. The empty text is one like any other. */
+  texts: readonly string[];
+  /** Whether it can also be something that is decided at run time. */
+  open: boolean;
+  /** Why the guard stopped working it out, if it did: a text may then be missing from `texts`. */
+  stopped?: string;
+}
+
+const RUN_TIME: StaticText = { texts: [], open: true };
+const TOO_MANY = `more than ${READING_LIMITS.texts} possible texts`;
+const TOO_LONG = `a text of more than ${READING_LIMITS.length} characters`;
+const TOO_FAR = `more than ${READING_LIMITS.steps} expressions and names to follow`;
+const CIRCULAR = "a name defined through itself";
+
+const fixed = (text: string): StaticText => ({ texts: [text], open: false });
+const stoppedBy = (reason: string): StaticText => ({ texts: [], open: false, stopped: reason });
+
+/** One or the other. */
+function either(a: StaticText, b: StaticText): StaticText {
+  const texts = [...new Set([...a.texts, ...b.texts])];
+  const stopped = texts.length > READING_LIMITS.texts ? TOO_MANY : (a.stopped ?? b.stopped);
+  return { texts: texts.slice(0, READING_LIMITS.texts), open: a.open || b.open, stopped };
+}
+
+/** One after the other. How many texts that makes, and how long each is, is checked before any is built. */
+function joined(a: StaticText, b: StaticText): StaticText {
+  const open = a.open || b.open;
+  if (a.texts.length * b.texts.length > READING_LIMITS.texts) return { texts: [], open, stopped: TOO_MANY };
+  let stopped = a.stopped ?? b.stopped;
+  const texts = new Set<string>();
+  for (const left of a.texts) {
+    for (const right of b.texts) {
+      if (left.length + right.length > READING_LIMITS.length) stopped = TOO_LONG;
+      else texts.add(left + right);
+    }
+  }
+  return { texts: [...texts], open, stopped };
+}
 
 /**
  * List what the guard reads. Throws instead of returning a partial list: a
  * missing directory, a source directory with nothing to scan, a symbolic link
  * (it could hide code or lead the walk out of the repository), or a file type
- * this module has not classified.
+ * this module has not classified. Only a source directory has parts that are
+ * left out, its tests and `node_modules`; all of a static directory ships.
  */
 export function discoverSources(absoluteRoot: string, layout: GuardLayout = REPOSITORY_LAYOUT): GuardSources {
   const sources: GuardSources = { scripts: [], html: [], assets: [], excludedTests: [] };
 
-  const walk = (directory: string): void => {
+  const walk = (directory: string, isStatic: boolean): void => {
     for (const entry of readdirSync(join(absoluteRoot, directory), { withFileTypes: true })) {
       const path = `${directory}/${entry.name}`;
       if (entry.isSymbolicLink()) {
@@ -190,16 +268,17 @@ export function discoverSources(absoluteRoot: string, layout: GuardLayout = REPO
       }
       if (entry.isDirectory()) {
         // Packages are not this repository's source. A path that leads into them is reported.
-        if (entry.name !== "node_modules") walk(path);
+        if (isStatic || entry.name !== "node_modules") walk(path, isStatic);
         continue;
       }
       const extension = posix.extname(entry.name).toLowerCase();
-      if (isTestPath(path)) sources.excludedTests.push(path);
+      if (!isStatic && isTestPath(path)) sources.excludedTests.push(path);
       else if (SCRIPT_EXTENSIONS.has(extension)) sources.scripts.push(path);
       else if (HTML_EXTENSIONS.has(extension)) sources.html.push(path);
       else if (ASSET_EXTENSIONS.has(extension)) sources.assets.push(path);
-      // A hidden file of no known type is the system's or an editor's: `.DS_Store`, a swap file.
-      else if (!entry.name.startsWith(".")) {
+      // A hidden file of no known type is the system's or an editor's: `.DS_Store`, a swap file. In a static
+      // directory it ships too, so there only the one that macOS leaves in any folder is passed over.
+      else if (isStatic ? entry.name !== ".DS_Store" : !entry.name.startsWith(".")) {
         throw new GuardDiscoveryError(
           `${path}: this guard does not know the file type "${extension || entry.name}". ` +
             "Classify it in src/test/htmlSinkGuard.ts as a script, an HTML page or an asset.",
@@ -213,8 +292,9 @@ export function discoverSources(absoluteRoot: string, layout: GuardLayout = REPO
     if (!stat) throw new GuardDiscoveryError(`the directory "${root}" does not exist under ${absoluteRoot}`);
     if (!stat.isDirectory()) throw new GuardDiscoveryError(`"${root}" is not a directory`);
     const before = sources.scripts.length + sources.html.length;
-    walk(root);
-    if (layout.sourceRoots.includes(root) && sources.scripts.length + sources.html.length === before) {
+    const isStatic = layout.staticRoots.includes(root);
+    walk(root, isStatic);
+    if (!isStatic && sources.scripts.length + sources.html.length === before) {
       throw new GuardDiscoveryError(`the source directory "${root}" holds no file to scan`);
     }
   }
@@ -269,6 +349,15 @@ function wrapped(node: ts.Node): ts.Node {
 const isAssignment = (kind: ts.SyntaxKind): boolean =>
   kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 
+/** Operators that give one of their sides. */
+const CHOICES = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken]);
+
+/** A declaration that can give its name a value to start with, or to fall back to. */
+type DeclaredValue = ts.VariableDeclaration | ts.ParameterDeclaration | ts.BindingElement;
+
+const isDeclaredValue = (node: ts.Node): node is DeclaredValue =>
+  ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node);
+
 /**
  * Whether `node` is written: by `=` or a compound operator, as the variable of
  * a `for…of` or `for…in`, or as a target in a destructuring assignment.
@@ -284,10 +373,10 @@ function isWriteTarget(node: ts.Node): boolean {
   return false;
 }
 
-/** Whether an assignment gives `node` an object literal. */
+/** Whether an assignment gives `node` an object literal and nothing else. Inside a pattern, `= {}` is only a default. */
 function isAssignedObject(node: ts.Node): boolean {
   const { parent } = wrapped(node);
-  return ts.isBinaryExpression(parent) && ts.isObjectLiteralExpression(unwrap(parent.right));
+  return ts.isBinaryExpression(parent) && ts.isObjectLiteralExpression(unwrap(parent.right)) && !isWriteTarget(parent);
 }
 
 /** Whether an identifier reads a variable, rather than naming a type, a member, a declaration or an import. */
@@ -302,80 +391,165 @@ const isImportMeta = (node: ts.Node, property: string): boolean => {
   return ts.isPropertyAccessExpression(inner) && inner.name.text === property && ts.isMetaProperty(inner.expression);
 };
 
-/** Names the file itself fixes: `const` strings, and the names declared as a document. */
-function readBindings(sourceFile: ts.SourceFile) {
-  const constants = new Map<string, Set<string>>();
-  const documents = new Set<string>();
+/** The alternatives `node` chooses between: a conditional's arms, or the sides of `??`, `||` or `&&`. */
+function alternativesOf(node: ts.Node): [] | [ts.Expression, ts.Expression] {
+  if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse];
+  if (!ts.isBinaryExpression(node)) return [];
+  const { left, right, operatorToken } = node;
+  return CHOICES.has(operatorToken.kind) ? [left, right] : [];
+}
 
-  /** Every string `expression` can be, as far as the file fixes it; empty when it is decided at run time. */
-  const staticStrings = (expression: ts.Node): string[] => {
+/**
+ * Find what a name refers to, by TypeScript's own scope rules: the symbol it
+ * shares with every other use and with its declarations. The program holds this
+ * one file, without a library and without its imports, so it only binds names:
+ * it checks no types and reads nothing from the disk.
+ */
+function createNameLookup(sourceFile: ts.SourceFile): (name: ts.Identifier) => ts.Symbol | undefined {
+  let checker: ts.TypeChecker | undefined;
+  return (name) => {
+    checker ??= ts
+      .createProgram({
+        rootNames: [sourceFile.fileName],
+        // Strict, as every module is: a function declared in a block belongs to that block.
+        options: { allowJs: true, alwaysStrict: true, noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.Latest },
+        host: {
+          getSourceFile: () => sourceFile,
+          getDefaultLibFileName: () => "",
+          writeFile: () => undefined,
+          getCurrentDirectory: () => "",
+          // Lower case, so that the program takes `.TS` for the script it is.
+          getCanonicalFileName: (path) => path.toLowerCase(),
+          useCaseSensitiveFileNames: () => false,
+          getNewLine: () => "\n",
+          fileExists: () => false,
+          readFile: () => undefined,
+        },
+      })
+      .getTypeChecker();
+    return checker.getSymbolAtLocation(name);
+  };
+}
+
+/**
+ * What the file itself fixes: the texts an expression can be, and which names
+ * are a document. An expression the guard could not work out to the end is
+ * handed to `onStopped`, whoever asks for it and whatever they make of it.
+ */
+function readBindings(sourceFile: ts.SourceFile, onStopped: (expression: ts.Node, reason: string) => void) {
+  const symbolOf = createNameLookup(sourceFile);
+  /** Each name, and each expression a rule asks about, is worked out once: the work grows with the file, not with the ways through it. */
+  const names = new Map<ts.Symbol, StaticText>();
+  const answers = new Map<ts.Node, StaticText>();
+  const stopped = new Set<ts.Node>();
+  const stopAt = (expression: ts.Node, reason: string): void => {
+    if (!stopped.has(expression)) onStopped(expression, reason);
+    stopped.add(expression);
+  };
+
+  /** A `const` is what it is declared with. A `let`, a parameter or a destructured name can be that, or anything else. */
+  const declaredText = (declaration: DeclaredValue, step: number): StaticText => {
+    if (!declaration.initializer) return RUN_TIME;
+    const text = evaluate(declaration.initializer, step);
+    const isFixed = ts.isVariableDeclaration(declaration) && (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0;
+    return isFixed ? text : { ...text, open: true };
+  };
+  const nameText = (name: ts.Identifier, step: number): StaticText => {
+    const symbol = symbolOf(name);
+    if (!symbol) return RUN_TIME;
+    const known = names.get(symbol);
+    if (known) return known;
+    // What the name is until its value is worked out, so one that leads back to itself ends here.
+    names.set(symbol, stoppedBy(CIRCULAR));
+    // There is more than one when a `var` is repeated, or has the name of a parameter.
+    const [first = RUN_TIME, ...others] = (symbol.declarations ?? []).filter(isDeclaredValue).map((each) => declaredText(each, step));
+    const text = others.reduce(either, first);
+    names.set(symbol, text);
+    return text;
+  };
+  const evaluate = (expression: ts.Node, step: number): StaticText => {
+    if (step > READING_LIMITS.steps) return stoppedBy(TOO_FAR);
+    const part = (inner: ts.Node) => evaluate(inner, step + 1);
     const node = unwrap(expression);
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
-    if (ts.isIdentifier(node)) return [...(constants.get(node.text) ?? [])];
-    if (ts.isConditionalExpression(node)) return [...staticStrings(node.whenTrue), ...staticStrings(node.whenFalse)];
+    if (ts.isStringLiteralLike(node)) return fixed(node.text);
+    if (ts.isIdentifier(node)) return nameText(node, step + 1);
+    const [first, second] = alternativesOf(node);
+    if (first && second) return either(part(first), part(second));
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      return joined(staticStrings(node.left), staticStrings(node.right));
+      return joined(part(node.left), part(node.right));
     }
     if (ts.isTemplateExpression(node)) {
       return node.templateSpans.reduce(
-        (texts, { expression: part, literal }) => joined(joined(texts, staticStrings(part)), [literal.text]),
-        [node.head.text],
+        (text, { expression: inner, literal }) => joined(joined(text, part(inner)), fixed(literal.text)),
+        fixed(node.head.text),
       );
     }
-    return [];
+    return RUN_TIME;
   };
-  const memberNames = (node: ts.Node): string[] => {
+  const staticText = (expression: ts.Node): StaticText => {
+    const known = answers.get(expression);
+    if (known) return known;
+    const text = evaluate(expression, 1);
+    answers.set(expression, text);
+    if (text.stopped) stopAt(expression, text.stopped);
+    return text;
+  };
+
+  /** The names a member can have, as far as they are known. An unknown one passes: most are ordinary lookups. */
+  const memberNames = (node: ts.Node): readonly string[] => {
     if (ts.isPropertyAccessExpression(node)) return [node.name.text];
-    if (ts.isElementAccessExpression(node)) return staticStrings(node.argumentExpression);
+    if (ts.isElementAccessExpression(node)) return staticText(node.argumentExpression).texts;
     return [];
   };
-  const propertyNames = (name: ts.PropertyName): string[] =>
-    ts.isComputedPropertyName(name) ? staticStrings(name.expression) : [name.text];
-  const isDocument = (expression: ts.Node): boolean => {
-    const node = unwrap(expression);
-    if (ts.isIdentifier(node)) return node.text === "document" || documents.has(node.text);
-    return memberNames(node).some((name) => DOCUMENT_MEMBERS.has(name));
-  };
+  /** What an expression goes by: a variable's own name, or the names a member can have. */
+  const namesOf = (node: ts.Node): readonly string[] => (ts.isIdentifier(node) ? [node.text] : memberNames(node));
+  const propertyNames = (name: ts.PropertyName): readonly string[] =>
+    ts.isComputedPropertyName(name) ? staticText(name.expression).texts : [name.text];
+  /** The member a pattern's element takes: what its key names, or else its own name. */
+  const takenNames = ({ propertyName, name }: ts.BindingElement): readonly string[] =>
+    propertyName ? propertyNames(propertyName) : ts.isIdentifier(name) ? [name.text] : [];
+
+  const isDocumentName = (name: string): boolean => DOCUMENT_NAMES.has(name);
   const isDocumentType = (type: ts.TypeNode | undefined): boolean => {
     if (!type) return false;
     if (ts.isUnionTypeNode(type)) return type.types.some(isDocumentType);
     return ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && DOCUMENT_TYPES.has(type.typeName.text);
   };
-  /** Whether a variable or a parameter is declared as a document, by its type or by its first value. */
-  const declaresDocument = (node: ts.Node): boolean =>
-    (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
-    (isDocumentType(node.type) || (node.initializer !== undefined && isDocument(node.initializer)));
-  /** Whether a destructuring pattern, declared or assigned, takes its members out of a document. */
-  const isFromDocument = ({ parent }: ts.Node): boolean => {
-    if (ts.isBinaryExpression(parent)) return isDocument(parent.right);
-    // In `{ document: { write } }` they come out of what the key names.
-    const key = ts.isBindingElement(parent) ? parent.propertyName : ts.isPropertyAssignment(parent) ? parent.name : undefined;
-    return key ? propertyNames(key).some((name) => DOCUMENT_MEMBERS.has(name)) : declaresDocument(parent);
-  };
-
-  const collect = (node: ts.Node): void => {
-    if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
-      const name = node.name.text;
-      if (declaresDocument(node)) documents.add(name);
-      if (node.initializer && (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0) {
-        constants.set(name, new Set([...(constants.get(name) ?? []), ...staticStrings(node.initializer)]));
+  /** Whether an expression, or the name a declaration gives, is a document or can be one. */
+  const isDocument = (start: ts.Node): boolean => {
+    // The Set is also the list of what is left to look at. It holds a node once, so names that lead in a circle end.
+    const reached = new Set<ts.Node>([start]);
+    for (const next of reached) {
+      if (reached.size > READING_LIMITS.steps) {
+        stopAt(start, TOO_FAR);
+        return false;
+      }
+      if (isDeclaredValue(next)) {
+        if (ts.isBindingElement(next) ? takenNames(next).some(isDocumentName) : isDocumentType(next.type)) return true;
+        if (next.initializer) reached.add(next.initializer);
+        continue;
+      }
+      const node = unwrap(next);
+      if (namesOf(node).some(isDocumentName)) return true;
+      for (const alternative of alternativesOf(node)) reached.add(alternative);
+      const symbol = ts.isIdentifier(node) ? symbolOf(node) : undefined;
+      for (const declaration of symbol?.declarations ?? []) {
+        if (reached.size > READING_LIMITS.steps) break;
+        if (isDeclaredValue(declaration)) reached.add(declaration);
       }
     }
-    if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
-      const source = node.propertyName ? propertyNames(node.propertyName) : [node.name.text];
-      if (source.some((name) => DOCUMENT_MEMBERS.has(name))) documents.add(node.name.text);
-    }
-    ts.forEachChild(node, collect);
+    return false;
   };
-  // One declaration can rest on another that comes later, so repeat until nothing is added.
-  const count = () => documents.size + [...constants.values()].reduce((total, values) => total + values.size, 0);
-  let before: number;
-  do {
-    before = count();
-    collect(sourceFile);
-  } while (count() > before);
+  /** Whether a destructuring pattern, declared or assigned, takes its members out of a document. */
+  const isFromDocument = ({ parent }: ts.Node): boolean => {
+    // After a pattern inside another one, `=` gives only a default: `{ document: { write } = other }`.
+    if (ts.isBinaryExpression(parent)) return isDocument(parent.right) || (isWriteTarget(parent) && isFromDocument(parent));
+    // In `{ document: { write } }` they come out of what the key names.
+    if (ts.isPropertyAssignment(parent)) return propertyNames(parent.name).some(isDocumentName);
+    return isDocument(parent);
+  };
 
-  return { staticStrings, memberNames, propertyNames, isDocument, isFromDocument };
+  return { staticText, memberNames, namesOf, propertyNames, takenNames, isDocument, isFromDocument };
 }
 
 /** Where a module specifier leads, as a repository path; null when it is not a path. */
@@ -408,18 +582,26 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
     violations.push({ file, line: line + 1, column: character + 1, rule: "unparsable-source", detail });
   }
 
-  const { staticStrings, memberNames, propertyNames, isDocument, isFromDocument } = readBindings(sourceFile);
+  const { staticText, memberNames, namesOf, propertyNames, takenNames, isDocument, isFromDocument } = readBindings(
+    sourceFile,
+    (expression, reason) => report(expression, "evaluation-limit", reason),
+  );
+  /** What the argument at `index` can be. A spread at or before it decides it at run time. */
+  const argument = (call: ts.CallExpression | ts.NewExpression, index: number): StaticText | undefined => {
+    const upTo = (call.arguments ?? []).slice(0, index + 1);
+    if (upTo.some(ts.isSpreadElement)) return RUN_TIME;
+    return upTo.length > index ? staticText(upTo[index]) : undefined;
+  };
 
   const isScanned = (path: string): boolean =>
     ["", ...SCRIPT_EXTENSIONS].some((ending) => known.scripts.has(path + ending) || known.scripts.has(`${path}/index${ending}`));
-  const checkReference = (node: ts.Node, expression: ts.Node | undefined): void => {
-    const specifiers = expression ? staticStrings(expression) : [];
-    if (specifiers.length === 0) report(node, "unscanned-code", "a module path decided at run time");
-    for (const specifier of specifiers) {
+  const checkReference = (node: ts.Node, specifiers: StaticText): void => {
+    if (specifiers.open) report(node, "unscanned-code", "a module path decided at run time");
+    for (const specifier of specifiers.texts) {
       const path = resolveSpecifier(file, specifier);
       if (path === null) {
-        // An alias this guard does not know, or an address, would otherwise pass for a package.
-        const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+        // An alias this guard does not know, or an address, would otherwise pass for a package. `pkg/../../x` is outside `pkg`.
+        const name = posix.normalize(specifier).split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
         if (!known.packages.has(name)) report(node, "unscanned-code", `"${specifier}" is not a declared package`);
       } else if (!isScanned(path) && !ASSET_EXTENSIONS.has(posix.extname(path).toLowerCase())) {
         report(node, "unscanned-code", `"${specifier}" leads to a file this scan does not read`);
@@ -456,34 +638,33 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
     else if (name === "execCommand") {
       // `execCommand("copy")` and kin are not markup; `insertHTML` parses its value.
       const call = wrapped(node).parent;
-      const command = ts.isCallExpression(call) && unwrap(call.expression) === node ? call.arguments[0] : undefined;
-      const commands = command ? staticStrings(command).map((text) => text.toLowerCase()) : [];
-      if (commands.length === 0 || commands.includes("inserthtml")) report(node, "markup-insertion", ".execCommand");
+      const command = ts.isCallExpression(call) && unwrap(call.expression) === node ? argument(call, 0) : undefined;
+      const insertsMarkup = command?.texts.some((text) => text.toLowerCase() === "inserthtml");
+      if (!command || command.open || insertsMarkup) report(node, "markup-insertion", ".execCommand");
     }
   };
 
   const checkCall = (node: ts.CallExpression): void => {
     const callee = unwrap(node.expression);
-    const names = ts.isIdentifier(callee) ? [callee.text] : memberNames(callee);
+    const names = namesOf(callee);
     const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? unwrap(callee.expression) : null;
 
-    if (names.includes("setAttribute") || names.includes("setAttributeNS")) {
-      const attribute = node.arguments[names.includes("setAttributeNS") ? 1 : 0];
-      const attributes = attribute ? staticStrings(attribute).map((text) => text.toLowerCase()) : [];
-      if (attribute && attributes.length === 0) report(node, "markup-attribute", "an attribute name decided at run time");
-      for (const name of attributes) {
+    for (const [method, index] of [["setAttribute", 0], ["setAttributeNS", 1]] as const) {
+      const attribute = names.includes(method) ? argument(node, index) : undefined;
+      if (attribute?.open) report(node, "markup-attribute", "an attribute name decided at run time");
+      for (const name of attribute?.texts.map((text) => text.toLowerCase()) ?? []) {
         if (name === "srcdoc" || name.startsWith("on")) report(node, "markup-attribute", `setAttribute("${name}")`);
         if (name === "style") report(node, "style-or-script-injection", 'setAttribute("style")');
       }
     }
-    if (names.includes("createElement") || names.includes("createElementNS")) {
-      const element = node.arguments[names.includes("createElementNS") ? 1 : 0];
-      const elements = element ? staticStrings(element).map((text) => text.toLowerCase()) : [];
-      for (const name of elements) {
-        if (CODE_ELEMENTS.has(name)) report(node, "style-or-script-injection", `createElement("${name}")`);
+    for (const [method, index] of [["createElement", 0], ["createElementNS", 1]] as const) {
+      const element = names.includes(method) ? argument(node, index) : undefined;
+      for (const name of element?.texts.map((text) => text.toLowerCase()) ?? []) {
+        // `svg:script` is a `<script>` too.
+        if (CODE_ELEMENTS.has(name.slice(name.indexOf(":") + 1))) report(node, "style-or-script-injection", `createElement("${name}")`);
       }
       // `React.createElement(Component)` is ordinary; `document.createElement(name)` could be a script.
-      if (element && elements.length === 0 && receiver && isDocument(receiver)) {
+      if (element?.open && receiver && isDocument(receiver)) {
         report(node, "style-or-script-injection", "an element name decided at run time");
       }
     }
@@ -491,10 +672,10 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
       const reflective =
         (receiver.text === "Reflect" && (names.includes("set") || names.includes("defineProperty"))) ||
         (receiver.text === "Object" && names.includes("defineProperty"));
-      const key = reflective ? node.arguments[1] : undefined;
-      for (const name of key ? staticStrings(key) : []) checkKey(node, name);
+      const key = reflective ? argument(node, 1) : undefined;
+      for (const name of key?.texts ?? []) checkKey(node, name);
     }
-    if (callee.kind === ts.SyntaxKind.ImportKeyword) checkReference(node, node.arguments[0]);
+    if (callee.kind === ts.SyntaxKind.ImportKeyword) checkReference(node, argument(node, 0) ?? RUN_TIME);
     if (isImportMeta(callee, "glob")) report(node, "unscanned-code", "import.meta.glob, whose files this guard does not resolve");
   };
 
@@ -509,8 +690,7 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
     }
     // An array pattern names no member: `const [html, setHTML] = useState("")`.
     if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
-      const names = node.propertyName ? propertyNames(node.propertyName) : ts.isIdentifier(node.name) ? [node.name.text] : [];
-      for (const name of names) checkTaken(node, name);
+      for (const name of takenNames(node)) checkTaken(node, name);
     }
     if (ts.isJsxAttribute(node)) {
       const name = node.name.getText(sourceFile);
@@ -519,7 +699,7 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
     }
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       // `<Tag>` is whatever its const says: `const Tag = "style"`.
-      for (const tag of [node.tagName.getText(sourceFile), ...staticStrings(node.tagName)]) {
+      for (const tag of [node.tagName.getText(sourceFile), ...staticText(node.tagName).texts]) {
         if (CODE_ELEMENTS.has(tag)) report(node, "style-or-script-injection", `<${tag}>`);
       }
     }
@@ -529,15 +709,21 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
     }
     if (ts.isCallExpression(node)) checkCall(node);
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL") {
-      const [target, base] = node.arguments ?? [];
-      if (base && isImportMeta(base, "url")) checkReference(node, target);
+      const base = node.arguments?.[1];
+      if (base && isImportMeta(base, "url")) checkReference(node, argument(node, 0) ?? RUN_TIME);
     }
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
-      checkReference(node, node.moduleSpecifier);
+      checkReference(node, staticText(node.moduleSpecifier));
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sourceFile);
+  // From a list and not by recursion, so that a long chain of `+` does not exhaust the stack.
+  const pending: ts.Node[] = [sourceFile];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    visit(node);
+    const children: ts.Node[] = [];
+    ts.forEachChild(node, (child) => void children.push(child));
+    for (const child of children.reverse()) pending.push(child);
+  }
   return violations;
 }
 
