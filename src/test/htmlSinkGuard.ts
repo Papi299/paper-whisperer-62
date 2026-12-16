@@ -27,8 +27,8 @@ import ts from "typescript";
  * whatever scope they are in. A document is `document`, the member `document`,
  * `ownerDocument` or `contentDocument` of anything, and a variable or parameter
  * that the same file declares as one. Where syntax cannot tell, the rules lean
- * towards a report: a key named `innerHTML` in any object literal, a value other
- * than an object assigned to any `.style`, an attribute name chosen at run time.
+ * towards a report: a key named `innerHTML` in any object literal, anything but an
+ * object literal assigned to any `.style`, an attribute name chosen at run time.
  *
  * What the scan leaves out cannot be imported unseen: a scanned file may import
  * only scanned files, images and other data, and declared packages.
@@ -36,17 +36,20 @@ import ts from "typescript";
  * ## What it does not see
  *
  * - A key or a document that arrives another way: a `let`, an object's field,
- *   another file's constant, a function's result, text built at run time. This
- *   is a source rule, not taint analysis.
+ *   another file's constant, a function's result, text built at run time. The
+ *   same goes for the tag of `<Tag>` and of `React.createElement`. This is a
+ *   source rule, not taint analysis.
  * - Props spread onto an element from an object built elsewhere, such as parsed
  *   data or what a package returns, and what a package does inside itself.
- * - An API the tables below do not name, an attribute set other than by calling
- *   `setAttribute` directly, a setter taken from a property descriptor, and text
- *   put into a `<style>` or `<script>` that is already in the page.
+ * - An API the tables below do not name, `createElement` or `setAttribute` under
+ *   another name or through `call`, a setter taken from a property descriptor, a
+ *   `style` key given to `Object.assign`, and text put into a `<style>` or
+ *   `<script>` that is already in the page.
  * - Code made from text: `eval`, `new Function`, a timer given a string, a Worker
  *   built from a `blob:`.
- * - Addresses: a `javascript:` link, `window.open`, or what a frame or a link
- *   element points to. Their rules are the URL policy's, which is separate work.
+ * - Addresses: a `javascript:` link, `window.open`, or what a frame, a link
+ *   element or a Worker points to. Their rules are the URL policy's, which is
+ *   separate work.
  * - CSS set one property at a time, by React's `style` prop or
  *   `style.setProperty`: the browser reads each value alone, so it cannot open
  *   a rule or a selector.
@@ -277,6 +280,7 @@ function isWriteTarget(node: ts.Node): boolean {
   if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) return parent.initializer === target;
   if (ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent)) return isWriteTarget(parent);
   if (ts.isPropertyAssignment(parent)) return parent.initializer === target && isWriteTarget(parent.parent);
+  if (ts.isSpreadAssignment(parent)) return isWriteTarget(parent.parent);
   return false;
 }
 
@@ -341,6 +345,13 @@ function readBindings(sourceFile: ts.SourceFile) {
   const declaresDocument = (node: ts.Node): boolean =>
     (ts.isVariableDeclaration(node) || ts.isParameter(node)) &&
     (isDocumentType(node.type) || (node.initializer !== undefined && isDocument(node.initializer)));
+  /** Whether a destructuring pattern, declared or assigned, takes its members out of a document. */
+  const isFromDocument = ({ parent }: ts.Node): boolean => {
+    if (ts.isBinaryExpression(parent)) return isDocument(parent.right);
+    // In `{ document: { write } }` they come out of what the key names.
+    const key = ts.isBindingElement(parent) ? parent.propertyName : ts.isPropertyAssignment(parent) ? parent.name : undefined;
+    return key ? propertyNames(key).some((name) => DOCUMENT_MEMBERS.has(name)) : declaresDocument(parent);
+  };
 
   const collect = (node: ts.Node): void => {
     if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
@@ -364,7 +375,7 @@ function readBindings(sourceFile: ts.SourceFile) {
     collect(sourceFile);
   } while (count() > before);
 
-  return { staticStrings, memberNames, propertyNames, isDocument, declaresDocument };
+  return { staticStrings, memberNames, propertyNames, isDocument, isFromDocument };
 }
 
 /** Where a module specifier leads, as a repository path; null when it is not a path. */
@@ -397,7 +408,7 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
     violations.push({ file, line: line + 1, column: character + 1, rule: "unparsable-source", detail });
   }
 
-  const { staticStrings, memberNames, propertyNames, isDocument, declaresDocument } = readBindings(sourceFile);
+  const { staticStrings, memberNames, propertyNames, isDocument, isFromDocument } = readBindings(sourceFile);
 
   const isScanned = (path: string): boolean =>
     ["", ...SCRIPT_EXTENSIONS].some((ending) => known.scripts.has(path + ending) || known.scripts.has(`${path}/index${ending}`));
@@ -421,6 +432,14 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
     if (RAW_HTML_NAMES.has(name)) report(node, "react-raw-html", name);
     if (MARKUP_PROPERTIES.has(name)) report(node, "markup-write", `the key ${name}`);
     if (name === "cssText") report(node, "style-or-script-injection", "the key cssText");
+  };
+
+  /** A member a destructuring pattern takes out of an object. Taking `innerHTML` only reads it. */
+  const checkTaken = (node: ts.Node, name: string): void => {
+    if (RAW_HTML_NAMES.has(name)) report(node, "react-raw-html", name);
+    if (MARKUP_APIS.has(name)) report(node, "markup-insertion", name);
+    if (STYLESHEET_APIS.has(name)) report(node, "style-or-script-injection", name);
+    if (DOCUMENT_WRITERS.has(name) && isFromDocument(node.parent)) report(node, "markup-insertion", `document.${name}`);
   };
 
   const checkMember = (node: ts.PropertyAccessExpression | ts.ElementAccessExpression, name: string): void => {
@@ -484,17 +503,14 @@ export function scanScript(file: string, text: string, known: KnownModules): Vio
       for (const name of memberNames(node)) checkMember(node, name);
     }
     if (ts.isObjectLiteralElementLike(node) && ts.isObjectLiteralExpression(node.parent) && !ts.isSpreadAssignment(node)) {
-      for (const name of propertyNames(node.name)) checkKey(node, name);
+      // `({ name: x } = source)` takes a member out; any other literal puts one in.
+      const check = isWriteTarget(node.parent) ? checkTaken : checkKey;
+      for (const name of propertyNames(node.name)) check(node, name);
     }
-    if (ts.isBindingElement(node)) {
+    // An array pattern names no member: `const [html, setHTML] = useState("")`.
+    if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
       const names = node.propertyName ? propertyNames(node.propertyName) : ts.isIdentifier(node.name) ? [node.name.text] : [];
-      const fromDocument = declaresDocument(node.parent.parent);
-      for (const name of names) {
-        if (RAW_HTML_NAMES.has(name)) report(node, "react-raw-html", name);
-        if (MARKUP_APIS.has(name)) report(node, "markup-insertion", name);
-        if (STYLESHEET_APIS.has(name)) report(node, "style-or-script-injection", name);
-        if (DOCUMENT_WRITERS.has(name) && fromDocument) report(node, "markup-insertion", `document.${name}`);
-      }
+      for (const name of names) checkTaken(node, name);
     }
     if (ts.isJsxAttribute(node)) {
       const name = node.name.getText(sourceFile);
