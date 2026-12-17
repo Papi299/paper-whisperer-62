@@ -6102,8 +6102,10 @@ async function runCatalogCutoverLane() {
     "(SELECT count(*)::text FROM public.ai_model_catalog WHERE enabled AND selectable AND reasoning_selectable) || '|' || " +
     "(SELECT count(*)::text FROM public.ai_model_catalog WHERE id IN ('anthropic/claude-sonnet-5','openai/gpt-5.6-terra')) " +
     "FROM public.ai_model_catalog;");
-  if (shape !== "7|7|0") {
-    throw new Error(`catalog cutover lane: after the cutover the catalog is ${shape}, expected 7|7|0 (rows|fully-open|retired-survivors).`);
+  // `migration up` also applies what came after the cutover, so the eighth row is
+  // the one 002A staged — and it must not be among the seven open ones.
+  if (shape !== "8|7|0") {
+    throw new Error(`catalog cutover lane: after the cutover the catalog is ${shape}, expected 8|7|0 (rows|fully-open|retired-survivors).`);
   }
   const suite = await runDbSuite(CUT_SUITE);
   if (!suite.passed) {
@@ -6125,8 +6127,267 @@ async function runCatalogCutoverLane() {
   if (finalReset !== 0) throw new Error("catalog cutover lane: the final full reset failed.");
   const finalContainer = await resolveLocalDbContainer();
   const finalShape = await dbScalar(finalContainer, "SELECT count(*)::text FROM public.ai_model_catalog;");
-  if (finalShape !== "7") throw new Error(`catalog cutover lane: the clean replay ends with ${finalShape} catalog rows, expected 7.`);
-  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, clean replay ends at seven rows.`);
+  if (finalShape !== "8") throw new Error(`catalog cutover lane: the clean replay ends with ${finalShape} catalog rows, expected 8 (seven live, one staged).`);
+  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, clean replay ends at eight rows.`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AI-MODEL-CATALOG-REFRESH-002A — populated staging replay
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Suite 034 asserts the staged GPT-6.2 Sol row, but two claims need a database
+// the migration has not reached yet: that it moves no existing row when there
+// ARE preferences, entitlements, counters, credits and telemetry to move, and
+// that it refuses a catalog it was not reviewed against. This lane resets to the
+// previous migration once, seeds those tables, runs every refusal control, and
+// then applies the real file through the real CLI to the same populated data.
+const STG_MIGRATION = "supabase/migrations/20261216221906_stage_gpt_6_2_sol_catalog_model.sql";
+const STG_BASELINE_VERSION = "20261017155445";
+const STG_SUITE = "supabase/tests/database/034_gpt_6_2_sol_catalog_staging.test.sql";
+const STG_VERSION = STG_MIGRATION.split("/").pop().split("_")[0];
+const STG_UID = (n) => `ca800000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
+
+/** Every live model, saved once on Automatic and once at a manual level. */
+const STG_PREFS = [
+  ["google/gemini-3.5-flash", "minimal"],
+  ["google/gemini-3.6-flash", "high"],
+  ["google/gemini-3.7-flash", "low"],
+  ["google/gemini-3.8-flash", "medium"],
+  ["anthropic/claude-sonnet-5-5", "max"],
+  ["anthropic/claude-opus-5-5", "low"],
+  ["openai/gpt-6.1-sol", "xhigh"],
+].flatMap(([model, level]) => [[model, null], [model, level]]);
+
+const STG_TABLES = [
+  "user_ai_preferences", "user_entitlements", "usage_counters", "usage_credits", "ai_provider_usage_events",
+];
+
+/**
+ * Everything the staging must leave alone, one line per fact: each table's rows
+ * (`rows` with timestamps, `core` without, because undoing an injected UPDATE
+ * moves `updated_at`), then the RLS flags, policies, grants, column defaults and
+ * triggers on those tables, and every public function's body and grants. The
+ * staged row is its own line, so a comparison can include it or set it aside.
+ */
+const STG_STATE_SQL = [
+  ...[["ai_model_catalog", "WHERE t.provider_model <> 'gpt-6.2-sol'"], ...STG_TABLES.map((t) => [t, ""])].flatMap(
+    ([table, where]) => [
+      `SELECT 'rows|${table}|' || count(*) || '|' || md5(COALESCE(string_agg(t::text, '|' ORDER BY t::text), '')) FROM public.${table} t ${where};`,
+      `SELECT 'core|${table}|' || count(*) || '|' || md5(COALESCE(string_agg(j, '|' ORDER BY j), '')) ` +
+        `FROM (SELECT (to_jsonb(t) - 'created_at' - 'updated_at')::text AS j FROM public.${table} t ${where}) s;`,
+    ],
+  ),
+  "SELECT 'staged|' || count(*) FROM public.ai_model_catalog WHERE provider_model = 'gpt-6.2-sol';",
+  ...["ai_model_catalog", ...STG_TABLES].flatMap((table) => [
+    `SELECT 'rel|${table}|' || relrowsecurity || '|' || relforcerowsecurity || '|' || COALESCE(relacl::text, '') FROM pg_class WHERE oid = 'public.${table}'::regclass;`,
+    `SELECT 'pol|${table}|' || polname || '|' || md5(p::text) FROM pg_policy p WHERE polrelid = 'public.${table}'::regclass;`,
+    `SELECT 'def|${table}|' || a.attname || '|' || pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d ` +
+      `JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.${table}'::regclass;`,
+    `SELECT 'trg|${table}|' || tgname FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'public.${table}'::regclass;`,
+  ]),
+  "SELECT 'fn|' || p.oid::regprocedure || '|' || md5(pg_get_functiondef(p.oid)) || '|' || COALESCE(p.proacl::text, '') " +
+    "FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f';",
+].join("\n");
+
+async function stgState(container) {
+  const r = await dockerPsql(container, STG_STATE_SQL);
+  if (r.code !== 0) throw new Error(`catalog staging lane: state capture failed: ${r.err.trim() || "(no stderr)"}`);
+  const lines = r.out.split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  // A comparison of two empty sections would pass while proving nothing.
+  for (const kind of ["rows", "core", "staged", "rel", "pol", "def", "trg", "fn"]) {
+    if (!lines.some((line) => line.startsWith(`${kind}|`))) {
+      throw new Error(`catalog staging lane: the state capture returned no "${kind}" line.`);
+    }
+  }
+  return lines;
+}
+
+const stgWithout = (lines, ...kinds) => lines.filter((line) => !kinds.includes(line.split("|")[0]));
+
+/** Throws naming every line that differs. */
+function assertStgSame(label, before, after) {
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  if (gone.length > 0 || came.length > 0 || before.length !== after.length) {
+    throw new Error(`catalog staging lane: ${label}\n  before: ${gone.join(" ; ") || "none"}\n  after:  ${came.join(" ; ") || "none"}`);
+  }
+}
+
+const STG_GEMINI_35_VALUES =
+  "('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',true,true,10," +
+  "ARRAY['minimal','low','medium','high'],'minimal','medium',true)";
+
+/** Each injects ONE unreviewed state; the migration must refuse it by name. */
+const STG_REFUSAL_CASES = [
+  {
+    id: "STG-NC1", what: "a GPT-6.2 Sol row somebody already added, open to users",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',true,true,80,ARRAY['low','medium','high','xhigh','max'],'low','medium',true);`,
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'openai/gpt-6.2-sol';",
+    refusal: /1 row\(s\) for GPT-6\.2 Sol already exist/,
+  },
+  {
+    id: "STG-NC2", what: "the same provider model under another id",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('openai/sol-next','openai','gpt-6.2-sol','Sol next',true,false,90,ARRAY['low','medium'],'low','medium',false);`,
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'openai/sol-next';",
+    refusal: /1 row\(s\) for GPT-6\.2 Sol already exist/,
+  },
+  {
+    id: "STG-NC3", what: "a drifted GPT-6.1 Sol row",
+    inject: "UPDATE public.ai_model_catalog SET auto_suggest_reasoning_level = 'high' WHERE id = 'openai/gpt-6.1-sol';",
+    undo: "UPDATE public.ai_model_catalog SET auto_suggest_reasoning_level = 'medium' WHERE id = 'openai/gpt-6.1-sol';",
+    refusal: /seven catalog rows are not in the exact reviewed pre-staging state/,
+  },
+  {
+    id: "STG-NC4", what: "a missing live row",
+    inject:
+      "DELETE FROM public.user_ai_preferences WHERE preferred_model_id = 'google/gemini-3.5-flash';\n" +
+      "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-3.5-flash';",
+    undo:
+      `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ${STG_GEMINI_35_VALUES};\n` +
+      `INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES ` +
+      `('${STG_UID(1)}','google/gemini-3.5-flash',NULL), ('${STG_UID(2)}','google/gemini-3.5-flash','minimal');`,
+    refusal: /catalog holds 6 row\(s\); expected exactly 7/,
+  },
+  {
+    id: "STG-NC5", what: "an unexpected eighth row",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash','Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);`,
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-9.9-flash';",
+    refusal: /catalog holds 8 row\(s\); expected exactly 7/,
+  },
+  {
+    id: "STG-NC6", what: "a catalog whose new rows open to manual reasoning by default",
+    inject: "ALTER TABLE public.ai_model_catalog ALTER COLUMN reasoning_selectable SET DEFAULT true;",
+    undo: "ALTER TABLE public.ai_model_catalog ALTER COLUMN reasoning_selectable SET DEFAULT false;",
+    refusal: /reasoning_selectable no longer defaults to false/,
+  },
+  // The last two fail AFTER the INSERT, so what they prove is the rollback.
+  {
+    id: "STG-NC7", what: "a client role able to write saved preferences directly",
+    inject: "GRANT INSERT ON public.user_ai_preferences TO authenticated;",
+    undo: "REVOKE INSERT ON public.user_ai_preferences FROM authenticated;",
+    refusal: /a client role can write saved preferences directly/,
+  },
+  {
+    id: "STG-NC8", what: "an INSERT side effect that writes a quota counter",
+    inject:
+      "CREATE FUNCTION public.stg_nc8() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS " +
+      "'BEGIN UPDATE public.usage_counters SET used = used + 1; RETURN NULL; END';\n" +
+      "CREATE TRIGGER stg_nc8 AFTER INSERT ON public.ai_model_catalog FOR EACH ROW EXECUTE FUNCTION public.stg_nc8();",
+    undo: "DROP TRIGGER stg_nc8 ON public.ai_model_catalog;\nDROP FUNCTION public.stg_nc8();",
+    refusal: /public\.usage_counters changed while staging the row/,
+  },
+];
+
+/** One refusal control: inject, require the named refusal, prove nothing moved. */
+async function runStagingRefusalControl(container, c) {
+  const clean = await stgState(container);
+  const inject = await dockerPsql(container, c.inject);
+  if (inject.code !== 0) {
+    throw new Error(`catalog staging lane (${c.id}): could not inject ${c.what}: ${inject.err.trim() || "(no stderr)"}`);
+  }
+  try {
+    const injected = await stgState(container);
+    if (stgWithout(injected, "rows").join("\n") === stgWithout(clean, "rows").join("\n")) {
+      throw new Error(`catalog staging lane (${c.id}): the injection changed nothing the lane compares, so the control would prove nothing.`);
+    }
+    const up = await runCapture("supabase", ["migration", "up", "--local"]);
+    const said = `${up.out}\n${up.err}`;
+    if (up.code === 0) throw new Error(`catalog staging lane (${c.id}): the migration ACCEPTED ${c.what}. It must refuse it.`);
+    if (!c.refusal.test(said)) {
+      throw new Error(
+        `catalog staging lane (${c.id}): the migration failed, but not with the expected refusal — it failed for the wrong reason:\n` +
+          said.trim().split("\n").slice(-6).join("\n"),
+      );
+    }
+    const inLedger = await dbScalar(container,
+      `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${STG_VERSION}';`);
+    if (inLedger !== "0") throw new Error(`catalog staging lane (${c.id}): the refused migration is in the ledger.`);
+    assertStgSame(`(${c.id}) the refused migration did not roll back completely.`, injected, await stgState(container));
+  } finally {
+    const undo = await dockerPsql(container, c.undo);
+    if (undo.code !== 0) {
+      throw new Error(`catalog staging lane (${c.id}): could not remove the injected state: ${undo.err.trim() || "(no stderr)"}`);
+    }
+  }
+  assertStgSame(`(${c.id}) the control's clean-up did not restore the baseline.`,
+    stgWithout(clean, "rows"), stgWithout(await stgState(container), "rows"));
+  log(`${c.id} OK: the migration refused ${c.what} — not in the ledger, nothing changed.`);
+}
+
+/** The lane. Resets to a migration baseline, so it runs with the replay lanes. */
+async function runCatalogStagingLane() {
+  log("running GPT-6.2 Sol catalog staging lane (AI-MODEL-CATALOG-REFRESH-002A)…");
+  for (const rel of [STG_MIGRATION, STG_SUITE]) {
+    if (!existsSync(resolve(ROOT, rel))) throw new Error(`catalog staging lane: missing ${rel}.`);
+  }
+
+  // ── 1. The state Production is in: every migration before this one ────────
+  const code = await runInherit(
+    "supabase", ["db", "reset", "--local", "--no-seed", "--version", STG_BASELINE_VERSION]);
+  if (code !== 0) throw new Error(`catalog staging lane: \`supabase db reset --version ${STG_BASELINE_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const start = await dbScalar(container,
+    "SELECT max(version) || '|' || (SELECT count(*) FROM public.ai_model_catalog) FROM supabase_migrations.schema_migrations;");
+  if (start !== `${STG_BASELINE_VERSION}|7`) {
+    throw new Error(`catalog staging lane: the baseline is ${start}, expected ${STG_BASELINE_VERSION}|7 (ledger|catalog rows).`);
+  }
+
+  // ── 2. Populate everything the migration must not touch ───────────────────
+  // One extra account has no preference: staging must not invent one.
+  const users = Array.from({ length: STG_PREFS.length + 1 }, (_, i) => STG_UID(i + 1));
+  const lit = (v) => (v === null ? "NULL" : `'${v}'`);
+  const seeded = await dockerPsql(container, [
+    ...users.map((id, i) => `INSERT INTO auth.users (id, email) VALUES ('${id}','stg-${i + 1}@paperlume.test');`),
+    ...STG_PREFS.map(([model, level], i) =>
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) " +
+      `VALUES ('${users[i]}','${model}',${lit(level)});`),
+    `UPDATE public.user_entitlements SET plan = 'pro', ai_model_selection_enabled = true, ai_monthly_quota = 100 WHERE user_id IN ('${users[0]}','${users[13]}');`,
+    `INSERT INTO public.usage_counters (user_id, feature, period_type, period_start, used, reserved) VALUES ` +
+      `('${users[0]}','ai_analysis','lifetime','2026-01-01T00:00:00Z',7,0), ('${users[13]}','ai_analysis','monthly','2026-12-01T00:00:00Z',41,1);`,
+    `INSERT INTO public.usage_credits (user_id, source, quantity_granted, quantity_remaining) VALUES ('${users[13]}','manual_grant',50,12);`,
+    "INSERT INTO public.ai_provider_usage_events (occurred_at, user_id, telemetry_version, operation, provider, provider_model, " +
+      "model_selection_source, reasoning_source, resolved_reasoning_level, provider_outcome, provider_attempts, operation_outcome, " +
+      "usage_status, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens, " +
+      "provider_total_tokens, has_unmodeled_usage, cost_status, list_price_estimate_usd, price_record_id, input_usd_per_mtok, " +
+      "cached_input_usd_per_mtok, cache_write_input_usd_per_mtok, output_usd_per_mtok) VALUES " +
+      // One event per record this change is near: the model being replaced, and
+      // the Sonnet record whose validity 002A closed.
+      `('2026-10-05T12:00:00Z','${users[13]}',1,'analyze','openai','gpt-6.1-sol','user_preference','manual','xhigh','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,1200,false,'estimated',0.004,'openai/gpt-6.1-sol@2026-09-30',2.00,0.10,2.50,10.00), " +
+      `('2026-10-05T12:00:00Z','${users[9]}',1,'suggest','anthropic','claude-sonnet-5-5','user_preference','automatic','medium','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.004,'anthropic/claude-sonnet-5-5@2026-09-30',2.00,0.20,NULL,10.00);",
+  ].join("\n"));
+  if (seeded.code !== 0) throw new Error(`catalog staging lane: seeding failed: ${seeded.err.trim() || "(no stderr)"}`);
+
+  // ── 3. Refusal controls, on that populated baseline ───────────────────────
+  // Each one restores it, proved fact by fact, so one reset serves them all.
+  for (const c of STG_REFUSAL_CASES) await runStagingRefusalControl(container, c);
+
+  // ── 4. The real file, through the real CLI path ───────────────────────────
+  const before = await stgState(container);
+  for (const table of STG_TABLES) {
+    if (before.some((line) => line.startsWith(`rows|${table}|0|`))) {
+      throw new Error(`catalog staging lane: public.${table} is empty, so "unchanged" would prove nothing about it.`);
+    }
+  }
+  const up = await runInherit("supabase", ["migration", "up", "--local"]);
+  if (up !== 0) throw new Error("catalog staging lane: `supabase migration up --local` failed on the populated database.");
+  const applied = await dbScalar(container,
+    `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${STG_VERSION}';`);
+  if (applied !== "1") throw new Error(`catalog staging lane: ${STG_VERSION} is not in the ledger after \`migration up\`.`);
+  const after = await stgState(container);
+  if (!after.includes("staged|1")) throw new Error("catalog staging lane: the migration did not stage exactly one GPT-6.2 Sol row.");
+  assertStgSame("staging changed something other than the new row.", stgWithout(before, "staged"), stgWithout(after, "staged"));
+  log(`catalog staging lane: one row added; seven catalog rows, ${STG_PREFS.length} preferences, entitlements, counters, credits, telemetry, RLS, grants and functions unchanged.`);
+
+  const suite = await runDbSuite(STG_SUITE);
+  if (!suite.passed) {
+    throw new Error(
+      `catalog staging lane: ${STG_SUITE} fails against the populated database ` +
+        `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`,
+    );
+  }
+  log(`catalog staging lane OK: ${STG_REFUSAL_CASES.length} refusal controls, populated replay exact, suite 034 passes on it.`);
 }
 
 
@@ -6462,6 +6723,11 @@ async function cmdDbTests() {
     // baseline three times, so it runs after everything that needs the
     // fully-migrated schema.
     await runServiceRoleParityLane();
+
+    // AI-MODEL-CATALOG-REFRESH-002A. Resets once to the migration before the
+    // GPT-6.2 Sol staging. It runs before the cutover lane because that one ends
+    // with the full reset that leaves the schema complete again.
+    await runCatalogStagingLane();
 
     // AI-MODEL-CATALOG-REFRESH-001D (C59). Resets to the staged nine-row
     // baseline and replays forward nine times (once populated, seven refusal

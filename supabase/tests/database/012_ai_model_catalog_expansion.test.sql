@@ -100,8 +100,12 @@ SELECT plan(53);
 -- replacement row is remains owned by 028; the cutover itself — the two
 -- retirements, the preference mapping and the setters' behaviour once only these
 -- seven exist — is owned by suite 029.
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
-  'the catalog holds exactly the seven approved final models');
+--
+-- AI-MODEL-CATALOG-REFRESH-002A (20261216221906) then appended ONE staged row,
+-- GPT-6.2 Sol, so the list is EIGHT rows long while seven are offered. What that
+-- row is, and that nobody can reach it, is owned by suite 034.
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 8,
+  'the catalog holds exactly the seven live models and the staged one');
 
 -- Ordered by the two keys the Settings control itself orders by (`sort_order`
 -- then `id`), so this is the order a user actually sees in the dropdown.
@@ -109,24 +113,25 @@ SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
-  'catalog ids are provider-qualified and ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5, Sol');
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol',
+        'openai/gpt-6.2-sol'],
+  'catalog ids are provider-qualified and ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5, 6.1 Sol, 6.2 Sol');
 
 SELECT is(
   (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['gemini-3.5-flash','gemini-3.6-flash','gemini-3.7-flash','gemini-3.8-flash',
-        'claude-sonnet-5-5','claude-opus-5-5','gpt-6.1-sol'],
-  'provider model strings are exactly the seven approved models');
+        'claude-sonnet-5-5','claude-opus-5-5','gpt-6.1-sol','gpt-6.2-sol'],
+  'provider model strings are exactly the eight approved models');
 
 SELECT is(
   (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['Gemini 3.5 Flash','Gemini 3.6 Flash','Gemini 3.7 Flash','Gemini 3.8 Flash',
-        'Claude Sonnet 5.5','Claude Opus 5.5','GPT-6.1 Sol'],
-  'display names are exactly the seven approved labels');
+        'Claude Sonnet 5.5','Claude Opus 5.5','GPT-6.1 Sol','GPT-6.2 Sol'],
+  'display names are exactly the eight approved labels');
 
 SELECT is(
   (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY['google','google','google','google','anthropic','anthropic','openai'],
+  ARRAY['google','google','google','google','anthropic','anthropic','openai','openai'],
   'each model names one of the three registered provider adapters');
 
 -- Sparse: 001D appended 30 and 40 rather than renumbering 3.5 or 3.6, and the
@@ -136,24 +141,28 @@ SELECT is(
 -- Phase D is the one point where renumbering was correct: the rows that held 50
 -- and 60 were deleted, and leaving the replacements at 70 / 80 / 90 would have
 -- left a permanent gap recording two models no user can ever see again. The
--- four Google positions are still untouched.
+-- four Google positions are still untouched. 002A appended 80 without moving one.
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10,20,30,40,50,60,70],
-  'sort order is exactly 10 / 20 / 30 / 40 / 50 / 60 / 70');
+  ARRAY[10,20,30,40,50,60,70,80],
+  'sort order is exactly 10 / 20 / 30 / 40 / 50 / 60 / 70 / 80');
 
 SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog),
-  'all seven models are enabled');
--- `enabled` and `selectable` parted company twice — while the 001E paid rows
--- were staged, and again while the 001A replacements were — and each time the
--- claim here was split into its two exact halves rather than weakened. Phase D
--- rejoins them for good: the staged set is empty, so the whole catalog is
--- selectable again and the single `bool_and` is the strongest available form.
--- A row that silently lost selectability still fails here.
-SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog),
-  'all seven final models are selectable — no row is staged or hidden');
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE NOT selectable),
-  0, 'no row survives in a non-selectable state');
+  'all eight models are enabled');
+-- `enabled` and `selectable` part company whenever a model is staged — the 001E
+-- paid rows, then the 001A replacements, now GPT-6.2 Sol — and each time the
+-- claim here is split into its two exact halves rather than weakened. Both are
+-- exact lists, so a live row that silently lost selectability fails the first
+-- and a staged row that gained it fails both.
+SELECT is(
+  (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE selectable),
+  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
+        'google/gemini-3.7-flash','google/gemini-3.8-flash',
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
+  'exactly the seven live models are selectable');
+SELECT is(
+  (SELECT array_agg(id) FROM public.ai_model_catalog WHERE NOT selectable),
+  ARRAY['openai/gpt-6.2-sol'], 'the one non-selectable row is the staged GPT-6.2 Sol');
 SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog WHERE provider = 'google'),
   'all four Google models are selectable');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
@@ -269,12 +278,12 @@ UPDATE public.user_entitlements
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000002'),
   $q$SELECT count(*)::text FROM public.ai_model_catalog$q$),
-  '7', 'an ordinary signed-in user can read all seven catalog rows');
+  '8', 'an ordinary signed-in user can read all eight catalog rows');
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000001'),
   $q$SELECT string_agg(id, ',' ORDER BY sort_order, id) FROM public.ai_model_catalog$q$),
-  'google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.1-sol',
-  'an entitled user reads the final catalog in catalog order');
+  'google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.1-sol,openai/gpt-6.2-sol',
+  'an entitled user reads the whole catalog in catalog order');
 
 SELECT is(pg_temp.errcode_as('anon','',
   $q$SELECT count(*) FROM public.ai_model_catalog$q$),

@@ -154,45 +154,55 @@ SELECT plan(69);
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. The final catalog, exactly — asserted before any fixture exists
 -- ════════════════════════════════════════════════════════════════════════════
+--
+-- "Final" is what THIS cutover left. AI-MODEL-CATALOG-REFRESH-002A has since
+-- staged one more row (suite 034), so the assertions that would count it read the
+-- catalog without it. It is set aside by its exact id and nothing looser: any
+-- other extra row, or a change to one of the seven, still fails here.
 
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'), 7,
   'the catalog holds exactly seven rows after the cutover');
 
 -- Ordered by the two keys the Settings control itself orders by, so this is the
 -- order a user actually sees.
 SELECT is(
-  (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
+  (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
+    WHERE id <> 'openai/gpt-6.2-sol'),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
         'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
   'catalog ids are exactly the approved seven, ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5, Sol');
 SELECT is(
-  (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog),
+  (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog
+    WHERE id <> 'openai/gpt-6.2-sol'),
   ARRAY['gemini-3.5-flash','gemini-3.6-flash','gemini-3.7-flash','gemini-3.8-flash',
         'claude-sonnet-5-5','claude-opus-5-5','gpt-6.1-sol'],
   'provider model strings are exactly the seven approved wire models');
 SELECT is(
-  (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog),
+  (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog
+    WHERE id <> 'openai/gpt-6.2-sol'),
   ARRAY['Gemini 3.5 Flash','Gemini 3.6 Flash','Gemini 3.7 Flash','Gemini 3.8 Flash',
         'Claude Sonnet 5.5','Claude Opus 5.5','GPT-6.1 Sol'],
   'display names are exactly the seven approved labels');
 SELECT is(
-  (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog),
+  (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog
+    WHERE id <> 'openai/gpt-6.2-sol'),
   ARRAY['google','google','google','google','anthropic','anthropic','openai'],
   'each final model names one of the three registered provider adapters');
 -- Renumbered, deliberately: Phase D normalizes the paid rows to 50/60/70 now
 -- that the two rows that held 50 and 60 are gone.
 SELECT is(
-  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
+  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog
+    WHERE id <> 'openai/gpt-6.2-sol'),
   ARRAY[10,20,30,40,50,60,70],
   'final sort positions are exactly 10 / 20 / 30 / 40 / 50 / 60 / 70');
 
 -- The three flags, each stated on its own so a failure names the property.
 SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog),
   'all seven final models are enabled');
-SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog),
+SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'),
   'all seven final models are selectable — the staged/current split is closed');
-SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog),
+SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'),
   'all seven final models are open to manual reasoning');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
@@ -227,7 +237,8 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- leave the catalog at nine rows, which §1 already forbids — stated separately
 -- because "hidden" is the specific outcome this cutover rejected.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE NOT enabled OR NOT selectable OR NOT reasoning_selectable),
+            WHERE (NOT enabled OR NOT selectable OR NOT reasoning_selectable)
+              AND id <> 'openai/gpt-6.2-sol'),
   0, 'no row survives in a hidden, disabled or closed state');
 
 -- `off` and `none` left the product with the rows that offered them. Both are

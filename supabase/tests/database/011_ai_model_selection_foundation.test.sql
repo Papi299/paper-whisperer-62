@@ -196,12 +196,13 @@ SELECT ok(
 -- gpt-5.6-terra by deletion. Both are dropped from the exception list rather
 -- than left in it: an exception for a row that no longer exists would silently
 -- re-admit either model if a future seed brought it back unreviewed. Suites 028
--- and 029 assert the three survivors exhaustively.
+-- and 029 assert the three survivors exhaustively. AI-MODEL-CATALOG-REFRESH-002A
+-- added gpt-6.2-sol under the same review, staged; suite 034 asserts it.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE provider_model ~* '(claude|gpt|o[0-9]|preview|latest)'
       AND id NOT IN ('anthropic/claude-sonnet-5-5', 'anthropic/claude-opus-5-5',
-                     'openai/gpt-6.1-sol')),
+                     'openai/gpt-6.1-sol', 'openai/gpt-6.2-sol')),
   0, 'no unreviewed Claude / GPT / o-series / preview / -latest model reached the catalog');
 
 -- The catalog is product metadata. Its column set is pinned so a future change

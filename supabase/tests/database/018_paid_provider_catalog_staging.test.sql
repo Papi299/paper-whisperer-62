@@ -155,15 +155,16 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- Nothing ELSE arrived under either provider: the catalog is the allowlist, so
 -- a stray sibling model would be a route nobody approved. Each provider's rows
 -- are asserted as an exact set rather than as a count, and after Phase D those
--- sets are exactly the three replacements (suites 028 and 029).
+-- sets are exactly the three replacements (suites 028 and 029) plus GPT-6.2 Sol,
+-- which 002A staged beside the model it is meant to replace (suite 034).
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'anthropic'$$,
   ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
   'the anthropic rows are exactly the two Claude 5.5 models');
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'openai'$$,
-  ARRAY['openai/gpt-6.1-sol'],
-  'the openai rows are exactly GPT-6.1 Sol');
+  ARRAY['openai/gpt-6.1-sol','openai/gpt-6.2-sol'],
+  'the openai rows are exactly GPT-6.1 Sol and the staged GPT-6.2 Sol');
 
 -- The provider/provider_model pair is what the adapter actually sends, so it is
 -- asserted exactly rather than by pattern — now for the successors.
@@ -182,13 +183,14 @@ SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'openai/g
 -- `enabled` is still asserted separately from `selectable` because they still
 -- mean different things: `enabled` is what makes a saved preference ROUTABLE,
 -- `selectable` is what lets a user acquire that preference in the first place.
--- Phase D is the first point at which both are true for every paid row at once.
+-- Phase D made both true for every paid row at once; staging GPT-6.2 Sol makes it
+-- the one exception, named here rather than allowed for.
 SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog
             WHERE provider <> 'google'),
   'every remaining paid model is enabled, so a saved preference for one is routable');
-SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog
+SELECT ok((SELECT bool_and(selectable = (id <> 'openai/gpt-6.2-sol')) FROM public.ai_model_catalog
             WHERE provider <> 'google'),
-  'every remaining paid model is selectable, so an entitled user can choose one');
+  'every paid model but the staged GPT-6.2 Sol is selectable, and GPT-6.2 Sol is not');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. The C41 reasoning metadata, exactly and in order
@@ -235,10 +237,10 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- values; every successor uses the lowest tier it really offers.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND auto_analyze_reasoning_level = 'low'),
-  3, 'Automatic Analyze is low on every remaining paid model');
+  4, 'Automatic Analyze is low on every remaining paid model');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND auto_suggest_reasoning_level = 'medium'),
-  3, 'Automatic Suggest is medium on every remaining paid model');
+  4, 'Automatic Suggest is medium on every remaining paid model');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE auto_analyze_reasoning_level IN ('off','none')
                OR auto_suggest_reasoning_level IN ('off','none')),
