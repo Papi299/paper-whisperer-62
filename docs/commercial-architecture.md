@@ -213,6 +213,8 @@ The server-controlled **allowlist** of AI models Paperlume has explicitly approv
 | 60 | `anthropic/claude-opus-5-5` | `claude-opus-5-5` | Claude Opus 5.5 | `low, medium, high, xhigh, max` | `low` / `medium` | `20260930203613` (C59), opened by `20261001092335` |
 | 70 | `openai/gpt-6.1-sol` | `gpt-6.1-sol` | GPT-6.1 Sol | `low, medium, high, xhigh, max` | `low` / `medium` | `20260930203613` (C59), opened by `20261001092335` |
 
+An eighth row, `openai/gpt-6.2-sol` at sort 80, is staged in the repository by `20261216221906` (`AI-MODEL-CATALOG-REFRESH-002A`) and **not applied**. Once applied it is `enabled` but neither `selectable` nor `reasoning_selectable`, so no user can choose it until a later cutover replaces GPT-6.1 Sol ([deployment.md](deployment.md) §17).
+
 Selecting any row still requires `can_select_ai_model`; being in this table never grants entitlement. **No surviving row offers `off` or `none`**, and only the two Gemini 3.5/3.6 rows offer `minimal` — so those three values are not current options on any paid model.
 
 **Two rows were RETIRED BY DELETION on 2026-10-01** and no longer exist in the catalog: `anthropic/claude-sonnet-5` (`claude-sonnet-5`, Claude Sonnet 5) and `openai/gpt-5.6-terra` (`gpt-5.6-terra`, GPT-5.6 Terra), both seeded by `20260917201856` (C43) and made selectable by `20260918210017`. They are **deleted, not hidden, disabled or dormant** — the Phase-D migration removed the rows outright, after first migrating every saved preference naming them onto the successor model. Their historical telemetry and price records deliberately survive; see "Retiring a model" below.

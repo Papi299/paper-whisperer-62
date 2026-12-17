@@ -1228,6 +1228,8 @@ The three-step shape this decision established — **stage → canary → activa
 
 **The through-line.** Both are the same rule the module was built on: unknown is never zero, and a cheaper-than-true number is worse than no number, because a number gets believed.
 
+**Addendum (2026-12-16) — a rate change with no published time leaves only that rate unpriced (`AI-MODEL-CATALOG-REFRESH-002A`; in the repository, reaches the estimator when both generation functions are next deployed).** Anthropic's release notes dated October 7, 2026 lowered Claude Sonnet 5.5's cache-read price from $0.20 to $0.10 per million tokens and changed nothing else. They give no time or time zone. The original record keeps its id and rates and now ends at `2026-10-06T10:00:00Z`, the first instant it was October 7 anywhere (UTC+14). From `2026-10-08T12:00:00Z`, the first instant October 7 was over everywhere (UTC−12), `anthropic/claude-sonnet-5-5@2026-10-07` carries $0.10. Between them, `…@2026-10-06` carries every unchanged rate with a `null` cache-read rate, so an uncached request keeps its exact estimate at every instant and only a request that reports cache reads in that window is `unpriced`. Telemetry stores the rates each event was priced at, so no recorded event changes. GPT-6.2 Sol's record follows the corollary above: priced up to 272,000 input tokens, `unpriced` beyond. Its cache-write rate is priced at $2.50, the 30-minute rate, because OpenAI applies the 12-hour rate only when a request asks for it and the adapter never does.
+
 ## Manual AI reasoning activation (2026-09-19)
 
 ### C45. Manual reasoning activates for every currently selectable model at once, through one migration that flips the catalog flag and grants the setter together (2026-09-19)
@@ -2218,6 +2220,8 @@ Each is PaperLume's explicit policy (C41), never a provider default: Sonnet 5.5 
 - **Observed at rollout:** the single saved preference then in Production, `anthropic/claude-sonnet-5` at `xhigh`, migrated to `anthropic/claude-sonnet-5-5` at `xhigh`, with the preference row count unchanged and zero preferences left on either retired id. That population was the state on the day, not a property of the migration, which is set-based and unconditional on count.
 
 The cutover handles whatever population exists when it runs; it must not assume today's single saved preference. Order is forced by the foreign key: `user_ai_preferences.preferred_model_id` has no `ON DELETE` action, so preferences move before the old rows go.
+
+**Addendum (2026-12-16) — GPT-6.2 Sol is staged to replace GPT-6.1 Sol by the same path (`AI-MODEL-CATALOG-REFRESH-002A`); PREPARED, NOT APPLIED.** Migration `20261216221906` stages `openai/gpt-6.2-sol` at sort 80, `enabled` but neither `selectable` nor `reasoning_selectable`, beside the seven live rows and touching nothing else. Its reasoning metadata is GPT-6.1 Sol's: `low … max`, Automatic Analyze `low` and Suggest `medium`. OpenAI documents the same effort vocabulary for it and rejects `none`. No adapter, resolver, prompt or Settings change was needed. A canary on the acceptance account and a cutover that moves GPT-6.1 Sol preferences level for level and then deletes that row each need their own authorization ([deployment.md](deployment.md) §17). The cutover refuses, rather than remaps, a saved level GPT-6.2 Sol does not list. GPT-6.1 Sol stays selectable until then.
 
 **Trigger to revisit:**
 - any Phase C call failing with a 4xx attributable to the request or reasoning shape;

@@ -152,6 +152,16 @@ Gemini does not currently bill per-token in a way visible at request time — th
 > The same two refusals apply. Anthropic still publishes two cache-write rates: $2.50 / $4 on Sonnet 5.5, $5 / $8 on Opus 5.5. Above 272K input tokens Sol moves the whole request to 2x input and cache rates and 1.5x output. Opus 5.5's cache-hit rate is Anthropic's published 0.05x, not the usual 0.1x.
 >
 > These rates reached the estimator when the generation functions were redeployed in Phase B on 2026-10-01 (`analyze-paper` v34, `suggest-paper-organization` v17), which is why the Phase-C canaries priced at `estimated` against the exact `…@2026-09-30` records rather than falling to `unpriced` ([deployment.md](deployment.md) §16.1).
+>
+> **`AI-MODEL-CATALOG-REFRESH-002A` (verified 2026-12-16; in the repository, NOT yet deployed).** Three records are appended and none is edited except for one end date:
+>
+> | Record | Input | Cached input | Cache write | Output | Priced up to |
+> |---|---|---|---|---|---|
+> | `anthropic/claude-sonnet-5-5@2026-10-06` (2026-10-06T10:00Z to 2026-10-08T12:00Z) | $2.00 / MTok | **unpriced** | **unpriced** | $10.00 / MTok | no limit |
+> | `anthropic/claude-sonnet-5-5@2026-10-07` (from 2026-10-08T12:00Z) | $2.00 / MTok | $0.10 / MTok | **unpriced** | $10.00 / MTok | no limit |
+> | `openai/gpt-6.2-sol@2026-12-16` | $2.00 / MTok | $0.10 / MTok | $2.50 / MTok | $10.00 / MTok | 272,000 input tokens |
+>
+> Anthropic cut Sonnet 5.5 cache reads to $0.10 on October 7, 2026 without publishing a time, so the `…@2026-09-30` record now ends where that day began anywhere, and the transitional record leaves only cache reads unpriced until it had ended everywhere (C44 addendum). Opus 5.5 is unchanged. GPT-6.2 Sol is the staged replacement for GPT-6.1 Sol ([deployment.md](deployment.md) §17). Above 272,000 input tokens OpenAI bills the whole request at $4.00 input, $0.20 cached input and $15.00 output; such a request is `unpriced`, never estimated at the standard rates. Its cache-write rate is the 30-minute rate, the only one PaperLume can trigger. These records reach the estimator only when both generation functions are redeployed.
 
 **Funnel metrics:**
 
