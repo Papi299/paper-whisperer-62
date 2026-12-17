@@ -54,6 +54,10 @@
 // staged, so their requests must stay priceable. Retiring a model later is a
 // catalog change, not a reason to edit its price history.
 //
+// AI-MODEL-CATALOG-REFRESH-002A appends GPT-6.2 Sol, the staged replacement for
+// GPT-6.1 Sol, read 2026-12-16. GPT-6.1 Sol's record is untouched for the same
+// reason.
+//
 // Pricing a model here does not make it reachable. These records exist so that
 // the FIRST paid request is measured rather than guessed at: a request whose
 // cost is `unpriced` is honest but useless for deciding whether a paid provider
@@ -69,6 +73,25 @@
 // (2026-12-31T10:00Z, UTC+14) and the second starts at the latest instant it is
 // still December 31 anywhere (2027-01-01T12:00Z, UTC−12). A request inside that
 // window is honestly `unpriced`. Nothing is interpolated.
+//
+// ## The 2026-10-07 Claude Sonnet 5.5 cache-read cut
+//
+// Anthropic's release notes dated October 7, 2026 lower Sonnet 5.5 cache reads
+// from $0.20 to $0.10 and say "Cache writes and all other prices are unchanged".
+// They give a date but no time or timezone, so the same convention applies: the
+// first record ends at the earliest instant it is October 7 anywhere
+// (2026-10-06T10:00Z, UTC+14) and the new rate starts once October 7 is over
+// everywhere (2026-10-08T12:00Z, UTC−12).
+//
+// Unlike the Gemini change, only ONE rate moved. Leaving the window empty would
+// also unprice ordinary uncached requests, whose price never changed, so a
+// record covers it with the known rates and a `null` cache-read rate: an
+// uncached request keeps its exact estimate, and one that reports cache reads is
+// `unpriced` instead of being given a rate nobody can date to the hour.
+//
+// These are the only records whose `validFrom` precedes the day they were read.
+// The provider dated the change itself, so that is its published fact, not an
+// assumption about prices nobody here observed.
 //
 // Pure module: no Deno APIs, no remote imports, no I/O.
 
@@ -163,23 +186,23 @@ const FROM_VERIFICATION_001E = "2026-09-17T00:00:00Z";
 
 /**
  * OpenAI's published standard-tier prompt-size threshold, shared by every
- * OpenAI model priced here: `gpt-5.6-terra` (read 2026-09-17) and `gpt-6.1-sol`
- * (read 2026-09-30).
+ * OpenAI model priced here: `gpt-5.6-terra` (read 2026-09-17), `gpt-6.1-sol`
+ * (read 2026-09-30) and `gpt-6.2-sol` (read 2026-12-16).
  *
- * Both model pages price a request above 272K input tokens at a long-context
- * tier applied to the WHOLE request, not to the excess — Terra's page says 2x
- * input and 1.5x output, Sol's says "2x input and cache rates and 1.5x output
- * for the full request". Either way that is a second tier a record's four rates
- * cannot express, so each record stops here and a larger request is `unpriced`
- * rather than understated at short-context rates.
+ * Every one of those pages prices a request above 272K input tokens at a
+ * long-context tier applied to the WHOLE request, not to the excess — Terra's
+ * page says 2x input and 1.5x output, both Sol pages add the cache rates to the
+ * 2x. That is a second tier a record's four rates cannot express, so each record
+ * stops here and a larger request is `unpriced` rather than understated at
+ * short-context rates.
  *
- * `maxInputTokens` is compared with `>`, which lines up exactly with both pages'
- * wording ("exceeding" / "more than"): a request of precisely 272,000 input
- * tokens is still priced by the record, and 272,001 is not.
+ * `maxInputTokens` is compared with `>`, which lines up exactly with the pages'
+ * wording: a request of precisely 272,000 input tokens is still priced by the
+ * record, and 272,001 is not.
  *
  * Named for the provider rather than for one model because the boundary is the
- * same published fact for both; a model whose page ever publishes a different
- * boundary gets its own constant, never an edit of this one.
+ * same published fact for all of them; a model whose page ever publishes a
+ * different boundary gets its own constant, never an edit of this one.
  *
  * PaperLume's own prompts are nowhere near it — Suggest is hard-bounded far
  * below and Analyze is a title plus an abstract — so this is a correctness
@@ -195,6 +218,19 @@ const OPENAI_SOL_PRICING_URL = "https://developers.openai.com/api/docs/models/gp
 const VERIFIED_2026_09_30 = "2026-09-30";
 /** See `FROM_VERIFICATION`: a record never predates the day it was read. */
 const FROM_VERIFICATION_REFRESH_001A = "2026-09-30T00:00:00Z";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GPT-6.2 Sol and the Sonnet 5.5 cache-read cut — AI-MODEL-CATALOG-REFRESH-002A
+// ─────────────────────────────────────────────────────────────────────────────
+
+const OPENAI_SOL_62_PRICING_URL = "https://developers.openai.com/api/docs/models/gpt-6.2-sol";
+const VERIFIED_2026_12_16 = "2026-12-16";
+/** See `FROM_VERIFICATION`: a record never predates the day it was read. */
+const FROM_VERIFICATION_REFRESH_002A = "2026-12-16T00:00:00Z";
+/** Earliest instant it is 2026-10-07 anywhere (UTC+14). See the header. */
+const SONNET_55_OLD_CACHE_READ_RATE_ENDS = "2026-10-06T10:00:00Z";
+/** First instant 2026-10-07 is over everywhere (UTC−12). See the header. */
+const SONNET_55_NEW_CACHE_READ_RATE_STARTS = "2026-10-08T12:00:00Z";
 
 /** Every list-price record PaperLume knows. Append only. */
 export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze([
@@ -324,7 +360,9 @@ export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze
     provider: "anthropic",
     providerModel: "claude-sonnet-5-5",
     validFrom: FROM_VERIFICATION_REFRESH_001A,
-    validUntil: null,
+    // Closed by 002A when the cache-read cut below superseded it; no rate here
+    // was edited, and an event already priced by this id keeps it.
+    validUntil: SONNET_55_OLD_CACHE_READ_RATE_ENDS,
     inputUsdPerMTok: "2.00",
     cachedInputUsdPerMTok: "0.20",
     cacheWriteInputUsdPerMTok: null,
@@ -388,6 +426,89 @@ export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze
     maxInputTokens: OPENAI_STANDARD_TIER_MAX_INPUT_TOKENS,
     sourceUrl: OPENAI_SOL_PRICING_URL,
     verifiedOn: VERIFIED_2026_09_30,
+  }),
+
+  /**
+   * Claude Sonnet 5.5 across the undated hours of the 2026-10-07 cache-read cut
+   * (see the header). Every rate that did not change, and `null` for the one
+   * whose switch-over instant Anthropic did not publish.
+   */
+  Object.freeze({
+    id: "anthropic/claude-sonnet-5-5@2026-10-06",
+    provider: "anthropic",
+    providerModel: "claude-sonnet-5-5",
+    validFrom: SONNET_55_OLD_CACHE_READ_RATE_ENDS,
+    validUntil: SONNET_55_NEW_CACHE_READ_RATE_STARTS,
+    inputUsdPerMTok: "2.00",
+    cachedInputUsdPerMTok: null,
+    cacheWriteInputUsdPerMTok: null,
+    outputUsdPerMTok: "10.00",
+    maxInputTokens: null,
+    sourceUrl: ANTHROPIC_PRICING_URL,
+    verifiedOn: VERIFIED_2026_12_16,
+  }),
+
+  /**
+   * Claude Sonnet 5.5 — Anthropic's published table, read 2026-12-16: base input
+   * $2, 5m cache writes $2.50, 1h cache writes $4, cache hits and refreshes
+   * $0.10, output $10, all per MTok. Only the cache-hit rate differs from the
+   * 2026-09-30 record: 0.05x base input instead of 0.1x, announced in
+   * https://platform.claude.com/docs/en/release-notes/overview (October 7, 2026).
+   *
+   * Cache writes stay null for the two-rates-one-field reason the Sonnet 5
+   * record gives, and there is still no prompt-size tier.
+   */
+  Object.freeze({
+    id: "anthropic/claude-sonnet-5-5@2026-10-07",
+    provider: "anthropic",
+    providerModel: "claude-sonnet-5-5",
+    validFrom: SONNET_55_NEW_CACHE_READ_RATE_STARTS,
+    validUntil: null,
+    inputUsdPerMTok: "2.00",
+    cachedInputUsdPerMTok: "0.10",
+    cacheWriteInputUsdPerMTok: null,
+    outputUsdPerMTok: "10.00",
+    maxInputTokens: null,
+    sourceUrl: ANTHROPIC_PRICING_URL,
+    verifiedOn: VERIFIED_2026_12_16,
+  }),
+
+  /**
+   * GPT-6.2 Sol — OpenAI's model page, read 2026-12-16: input $2.00, cached
+   * input $0.10, output $10.00, per MTok. Staged, so nothing routes to it yet.
+   *
+   * ## Why the cache-write rate is $2.50 although the page lists two
+   *
+   * OpenAI now sells two cache lifetimes: 30 minutes at 1.25x input ($2.50) and
+   * 12 hours at 2.5x ($5.00). Unlike Anthropic's two rates, which one applies is
+   * decided by the request alone: 12 hours must be asked for through
+   * `prompt_cache_options.ttl` or a breakpoint's own `ttl`, and omitting both
+   * "preserves the default `"30m"` behavior". `buildOpenAiRequestBody` sends
+   * neither, so every cache write it can cause is a 30-minute one. Asking for
+   * the longer lifetime later means splitting the count by
+   * `cache_write_tokens_details` first; the adapter suite pins the whole request
+   * body, so that cannot happen unnoticed.
+   *
+   * ## Long context
+   *
+   * Above 272,000 input tokens the page bills the FULL request at $4.00 input,
+   * $0.20 cached input and $15.00 output. One record holds one set of rates and
+   * the lookup is by date, not size, so those rates are recorded here in prose
+   * and such a request is `unpriced` — never estimated at the rates below.
+   */
+  Object.freeze({
+    id: `openai/gpt-6.2-sol@${VERIFIED_2026_12_16}`,
+    provider: "openai",
+    providerModel: "gpt-6.2-sol",
+    validFrom: FROM_VERIFICATION_REFRESH_002A,
+    validUntil: null,
+    inputUsdPerMTok: "2.00",
+    cachedInputUsdPerMTok: "0.10",
+    cacheWriteInputUsdPerMTok: "2.50",
+    outputUsdPerMTok: "10.00",
+    maxInputTokens: OPENAI_STANDARD_TIER_MAX_INPUT_TOKENS,
+    sourceUrl: OPENAI_SOL_62_PRICING_URL,
+    verifiedOn: VERIFIED_2026_12_16,
   }),
 ]);
 

@@ -832,3 +832,181 @@ describe("the staged replacements — AI-MODEL-CATALOG-REFRESH-001A", () => {
     }
   });
 });
+
+describe("GPT-6.2 Sol — AI-MODEL-CATALOG-REFRESH-002A", () => {
+  // The shipped book again: which rates PaperLume will actually apply to the
+  // staged model, and where it stops applying them.
+  const NOW = new Date("2026-12-17T00:00:00Z");
+  const sol62 = (u: AiProviderUsage, overrides: { at?: Date; model?: string } = {}) =>
+    estimateAiListPriceCost({
+      provider: "openai",
+      providerModel: overrides.model ?? "gpt-6.2-sol",
+      at: overrides.at ?? NOW,
+      attempts: 1,
+      usage: u,
+    });
+
+  it("prices uncached input and output at its own record", () => {
+    const e = sol62(usage({ inputTokens: reportedTokens(3000), outputTokens: reportedTokens(500) }));
+    // 3,000 x $2.00/M + 500 x $10.00/M = $0.006 + $0.005
+    expect(e).toMatchObject({ status: "estimated", amountUsd: "0.011000000000000" });
+    // GPT-6.1 Sol would give the same amount, so the record id is what proves
+    // the staged model is not being priced by the model it replaces.
+    expect(e.prices?.recordId).toBe("openai/gpt-6.2-sol@2026-12-16");
+    expect(
+      sol62(usage({ inputTokens: reportedTokens(3000), outputTokens: reportedTokens(500) }), {
+        model: "gpt-6.1-sol",
+      }).prices?.recordId,
+    ).toBe("openai/gpt-6.1-sol@2026-09-30");
+  });
+
+  it("prices cache reads and 30-minute cache writes at their own rates", () => {
+    const e = sol62(
+      usage({
+        inputTokens: reportedTokens(4000),
+        cachedInputTokens: reportedTokens(1000),
+        cacheWriteInputTokens: reportedTokens(1000),
+        outputTokens: reportedTokens(200),
+      }),
+    );
+    // 2,000 x $2.00/M + 1,000 x $0.10/M + 1,000 x $2.50/M + 200 x $10.00/M
+    expect(e).toMatchObject({ status: "estimated", amountUsd: "0.008600000000000" });
+  });
+
+  it("prices a request that used nothing at exactly zero, and a missing report at nothing", () => {
+    expect(sol62(usage({}))).toMatchObject({ status: "estimated", amountUsd: "0.000000000000000" });
+    expect(sol62(AI_USAGE_NOT_RETURNED)).toMatchObject({ status: "usage_unavailable", amountUsd: null });
+  });
+
+  it("refuses an impossible or incomplete report instead of estimating from part of it", () => {
+    expect(sol62(AI_USAGE_INVALID)).toMatchObject({ status: "usage_unavailable", amountUsd: null });
+    // More cached than total input is impossible, so the report is rejected whole.
+    expect(
+      finalizeReportedUsage(
+        {
+          inputTokens: reportedTokens(10),
+          cachedInputTokens: reportedTokens(11),
+          cacheWriteInputTokens: reportedTokens(0),
+          outputTokens: reportedTokens(1),
+          reasoningOutputTokens: reportedTokens(0),
+          providerTotalTokens: reportedTokens(11),
+        },
+        false,
+      ),
+    ).toEqual(AI_USAGE_INVALID);
+    expect(
+      sol62(usage({ inputTokens: reportedTokens(3000), cacheWriteInputTokens: AI_USAGE_UNREPORTED })),
+    ).toMatchObject({ status: "usage_incomplete", amountUsd: null });
+  });
+
+  it.each([
+    [271_999, "0.543998000000000"],
+    [272_000, "0.544000000000000"],
+  ])("prices %d input tokens at the short-context rate", (inputTokens, amountUsd) => {
+    expect(sol62(usage({ inputTokens: reportedTokens(inputTokens) }))).toMatchObject({
+      status: "estimated",
+      amountUsd,
+    });
+  });
+
+  it("gives no estimate one token above the threshold, whatever the request was made of", () => {
+    // The published long-context rates ($4.00 / $0.20 / $15.00) apply to the
+    // FULL request and this book does not hold them. At 272,001 the short rates
+    // would report $0.544002 where the list price is $1.088004, so `unpriced`
+    // is the only honest answer — with or without cached tokens and output.
+    for (const dims of [
+      { inputTokens: reportedTokens(272_001) },
+      { inputTokens: reportedTokens(272_001), outputTokens: reportedTokens(8192) },
+      {
+        inputTokens: reportedTokens(400_000),
+        cachedInputTokens: reportedTokens(399_000),
+        outputTokens: reportedTokens(500),
+      },
+    ]) {
+      expect(sol62(usage(dims))).toEqual({
+        status: "unpriced",
+        amountUsd: null,
+        prices: null,
+        lowerBoundReasons: [],
+      });
+    }
+  });
+
+  it("does not charge reasoning tokens a second time", () => {
+    const dims = { inputTokens: reportedTokens(1000), outputTokens: reportedTokens(800) };
+    expect(sol62(usage({ ...dims, reasoningOutputTokens: reportedTokens(600) })).amountUsd).toBe(
+      sol62(usage(dims)).amountUsd,
+    );
+  });
+
+  it("prices neither an unknown sibling nor a call from before the rates were read", () => {
+    const u = usage({ inputTokens: reportedTokens(1000), outputTokens: reportedTokens(100) });
+    expect(sol62(u, { model: "gpt-6.2-astra" }).status).toBe("unpriced");
+    expect(sol62(u, { at: new Date("2026-12-15T23:59:59.999Z") }).status).toBe("unpriced");
+  });
+});
+
+describe("the Claude Sonnet 5.5 cache-read cut — AI-MODEL-CATALOG-REFRESH-002A", () => {
+  const BEFORE = "2026-10-06T09:59:59.999Z";
+  const UNDATED = "2026-10-07T12:00:00Z";
+  const AFTER = "2026-10-08T12:00:00Z";
+  const NOW = "2026-12-17T00:00:00Z";
+  const claude = (model: string, iso: string, dims: Partial<AiUsageDimensions>) =>
+    estimateAiListPriceCost({
+      provider: "anthropic",
+      providerModel: model,
+      at: new Date(iso),
+      attempts: 1,
+      usage: usage(dims),
+    });
+  const UNCACHED = { inputTokens: reportedTokens(11_030), outputTokens: reportedTokens(1_000) };
+  const CACHED = { ...UNCACHED, cachedInputTokens: reportedTokens(10_000) };
+
+  it("leaves an ordinary uncached estimate exactly what it was, at every instant", () => {
+    // 11,030 x $2.00/M + 1,000 x $10.00/M — before, during and after the cut.
+    for (const iso of ["2026-09-30T00:00:00Z", BEFORE, UNDATED, AFTER, NOW]) {
+      expect(claude("claude-sonnet-5-5", iso, UNCACHED)).toMatchObject({
+        status: "estimated",
+        amountUsd: "0.032060000000000",
+      });
+    }
+  });
+
+  it("prices cache reads at $0.20 before the cut and $0.10 after it", () => {
+    // 1,030 x $2.00/M + 10,000 x the cache rate + 1,000 x $10.00/M
+    expect(claude("claude-sonnet-5-5", BEFORE, CACHED)).toMatchObject({
+      status: "estimated",
+      amountUsd: "0.014060000000000",
+      prices: { recordId: "anthropic/claude-sonnet-5-5@2026-09-30", cachedInputUsdPerMTok: "0.20" },
+    });
+    for (const iso of [AFTER, NOW]) {
+      expect(claude("claude-sonnet-5-5", iso, CACHED)).toMatchObject({
+        status: "estimated",
+        amountUsd: "0.013060000000000",
+        prices: { recordId: "anthropic/claude-sonnet-5-5@2026-10-07", cachedInputUsdPerMTok: "0.10" },
+      });
+    }
+  });
+
+  it("refuses to choose between the two cache rates in the undated hours", () => {
+    expect(claude("claude-sonnet-5-5", UNDATED, CACHED)).toMatchObject({ status: "unpriced", amountUsd: null });
+  });
+
+  it("still refuses any positive cache write, before and after", () => {
+    for (const iso of [BEFORE, UNDATED, NOW]) {
+      expect(
+        claude("claude-sonnet-5-5", iso, { ...UNCACHED, cacheWriteInputTokens: reportedTokens(1) }).status,
+      ).toBe("unpriced");
+    }
+  });
+
+  it("does not move a Claude Opus 5.5 cache-read estimate", () => {
+    // 1,030 x $4.00/M + 10,000 x $0.20/M + 1,000 x $20.00/M
+    for (const iso of [BEFORE, UNDATED, NOW]) {
+      expect(claude("claude-opus-5-5", iso, CACHED)).toMatchObject({
+        status: "estimated",
+        amountUsd: "0.026120000000000",
+      });
+    }
+  });
+});

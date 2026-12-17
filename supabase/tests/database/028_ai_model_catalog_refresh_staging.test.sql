@@ -90,15 +90,17 @@ SELECT plan(27);
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- Asserted BEFORE any fixture row is inserted, so these describe the migrated
--- catalog and nothing this suite manufactured.
+-- catalog and nothing this suite manufactured. This refresh ended at seven rows;
+-- the one AI-MODEL-CATALOG-REFRESH-002A staged afterwards (suite 034) is set
+-- aside by its exact id, so any OTHER eighth row still fails here.
 
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
-  'the catalog holds exactly the seven final rows');
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'), 7,
+  'the catalog holds exactly the seven final rows of this refresh');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE enabled AND selectable), 7,
   'all seven rows are offered to users — the staged set is empty');
 SELECT is(
-  (SELECT count(*)::int FROM public.ai_model_catalog WHERE NOT selectable),
-  0, 'no row is non-selectable any more: Phase D opened all three replacements');
+  (SELECT count(*)::int FROM public.ai_model_catalog WHERE NOT selectable AND id <> 'openai/gpt-6.2-sol'),
+  0, 'none of those rows is non-selectable any more: Phase D opened all three replacements');
 
 -- ── Each replacement row as a whole row ───────────────────────────────────
 -- One assertion per model, so a failure names the model that drifted.

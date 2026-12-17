@@ -170,19 +170,19 @@ SELECT plan(83);
 --
 -- 20260919075655 opened six. AI-MODEL-CATALOG-REFRESH-001A then staged three
 -- rows deliberately CLOSED, and 001D's Phase-D cutover (20261001092335) retired
--- the two 001E rows and opened the three replacements — so the open set is now
--- the seven final models, and the closed set is empty. Both halves are still
--- asserted as exact sets rather than weakened to a count.
+-- the two 001E rows and opened the three replacements — so the open set is the
+-- seven live models. 002A staged GPT-6.2 Sol closed, the only row that is. Both
+-- halves are asserted as exact sets rather than weakened to a count.
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE reasoning_selectable$$,
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
         'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
   'exactly the seven approved models offer manual reasoning');
--- No row is closed to manual reasoning any more: the staged set is empty, and
--- no row activation opened has since been closed again.
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE NOT reasoning_selectable),
-  0, 'no row is closed to manual reasoning after the Phase-D cutover');
+-- Nothing but the staged row is closed, so no row activation opened has since
+-- been closed again.
+SELECT is((SELECT array_agg(id) FROM public.ai_model_catalog WHERE NOT reasoning_selectable),
+  ARRAY['openai/gpt-6.2-sol'], 'the only row closed to manual reasoning is the staged GPT-6.2 Sol');
 
 -- Whole-row identity: `reasoning_selectable` is the only field activation moved,
 -- and Phase D moved only it, `selectable` and `sort_order` on the three
