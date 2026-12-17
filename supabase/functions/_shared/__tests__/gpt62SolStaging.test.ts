@@ -529,6 +529,13 @@ describe("what GPT-6.2 Sol can answer, and what PaperLume makes of it", () => {
 
 // ── 5. Staging changes nothing for anybody else ────────────────────────────
 
+/** The host each non-OpenAI adapter calls, compared exactly: a substring match would also accept other hosts. */
+const PROVIDER_HOST: Readonly<Record<string, string>> = {
+  google: "generativelanguage.googleapis.com",
+  anthropic: "api.anthropic.com",
+};
+const hostsOf = (sent: ReadonlyArray<{ url: string }>) => new Set(sent.map((s) => new URL(s.url).hostname));
+
 describe("the rest of the catalog behaves as it did", () => {
   it.each(OPERATIONS)("%s on GPT-6.1 Sol still goes to GPT-6.1 Sol, under its own price record", async (operation) => {
     const { sent, event } = await run(operation, fakeClient({ modelId: "openai/gpt-6.1-sol", level: "xhigh" }));
@@ -554,7 +561,7 @@ describe("the rest of the catalog behaves as it did", () => {
           level: operation === "analyze" ? r.auto_analyze_reasoning_level : r.auto_suggest_reasoning_level,
         });
         expect(sent.length).toBeGreaterThan(0);
-        expect(sent.every((s) => !s.url.includes("openai.com"))).toBe(true);
+        expect(hostsOf(sent)).toEqual(new Set([PROVIDER_HOST[r.provider]]));
       }
     },
   );
@@ -580,7 +587,7 @@ describe("a preference alone does not open GPT-6.2 Sol", () => {
         // The level was chosen for another model, so it does not follow.
         reasoningPreference: null,
       });
-      expect(sent.every((s) => s.url.includes("generativelanguage.googleapis.com"))).toBe(true);
+      expect(hostsOf(sent)).toEqual(new Set([PROVIDER_HOST.google]));
       expect(event).toMatchObject({ provider: "google", model_selection_source: "system_default" });
     }
   });
