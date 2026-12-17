@@ -158,6 +158,30 @@ const GPT_61_SOL = {
 };
 const STAGED_NINE = [...ALL_SIX, CLAUDE_SONNET_55, CLAUDE_OPUS_55, GPT_61_SOL];
 
+/**
+ * The catalog `20261216221906` leaves: the seven live rows — the four Gemini
+ * models and the three above, as `20261001092335` opened them — and GPT-6.2 Sol,
+ * staged the same way its predecessors were.
+ */
+const OPENED = { selectable: true, reasoning_selectable: true };
+const GPT_62_SOL = {
+  ...STAGED_ROW,
+  id: "openai/gpt-6.2-sol",
+  provider: "openai",
+  display_name: "GPT-6.2 Sol",
+  sort_order: 80,
+};
+const LIVE_SEVEN_AND_STAGED_SOL = [
+  GEMINI_35,
+  GEMINI_36,
+  GEMINI_37,
+  GEMINI_38,
+  { ...CLAUDE_SONNET_55, ...OPENED, sort_order: 50 },
+  { ...CLAUDE_OPUS_55, ...OPENED, sort_order: 60 },
+  { ...GPT_61_SOL, ...OPENED, sort_order: 70 },
+  GPT_62_SOL,
+];
+
 type Result = { data: unknown; error: unknown };
 
 /** `.select().order().order()` — thenable at the end of the chain. */
@@ -678,6 +702,42 @@ describe("useAiModelSettings — reads", () => {
     });
     expect(result.current.savedReasoning).toEqual({ status: "automatic" });
     expect(result.current.options.map((o) => o.id)).not.toContain(CLAUDE_SONNET_55.id);
+  });
+
+  it("offers exactly the seven live models while GPT-6.2 Sol is staged", async () => {
+    // AI-MODEL-CATALOG-REFRESH-002A ships no frontend change, so this is the
+    // Settings code users already run, reading the catalog the migration leaves.
+    mockTables(rows(...LIVE_SEVEN_AND_STAGED_SOL), prefRow(GPT_61_SOL.id, "max"));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual([
+      "Gemini 3.5 Flash",
+      "Gemini 3.6 Flash",
+      "Gemini 3.7 Flash",
+      "Gemini 3.8 Flash",
+      "Claude Sonnet 5.5",
+      "Claude Opus 5.5",
+      "GPT-6.1 Sol",
+    ]);
+    // And the model it will replace is still an ordinary saved choice.
+    expect(result.current.saved).toMatchObject({
+      status: "active",
+      modelId: GPT_61_SOL.id,
+      displayName: "GPT-6.1 Sol",
+      selectable: true,
+    });
+  });
+
+  it("shows an operator-written GPT-6.2 Sol preference as active but not choosable", async () => {
+    mockTables(rows(...LIVE_SEVEN_AND_STAGED_SOL), prefRow(GPT_62_SOL.id));
+    const { result } = await renderLoaded();
+    expect(result.current.saved).toMatchObject({
+      status: "active",
+      modelId: GPT_62_SOL.id,
+      displayName: "GPT-6.2 Sol",
+      selectable: false,
+    });
+    expect(result.current.savedReasoning).toEqual({ status: "automatic" });
+    expect(result.current.options.map((o) => o.id)).not.toContain(GPT_62_SOL.id);
   });
 
   it("drops a catalog level this build cannot name, rather than offering it", async () => {

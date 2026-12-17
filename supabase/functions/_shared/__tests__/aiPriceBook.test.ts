@@ -80,7 +80,7 @@ describe("every shipped record", () => {
 });
 
 describe("the seeded set is exactly what was verified", () => {
-  it("prices the four routable Gemini models, the two current paid models and the three staged replacements", () => {
+  it("prices the four Gemini models, the two retired paid models, the three live ones and staged GPT-6.2 Sol", () => {
     expect(AI_LIST_PRICE_RECORDS.map((r) => r.id)).toEqual([
       "google/gemini-3.5-flash@2026-09-13",
       "google/gemini-3.6-flash@2026-09-13",
@@ -91,25 +91,32 @@ describe("the seeded set is exactly what was verified", () => {
       "google/gemini-3.8-flash@2027-01-01",
       "anthropic/claude-sonnet-5@2026-09-17",
       "openai/gpt-5.6-terra@2026-09-17",
-      // AI-MODEL-CATALOG-REFRESH-001A — appended, not substituted: the two
-      // records above stay because both models remain selectable while the
-      // replacements are only staged.
+      // AI-MODEL-CATALOG-REFRESH-001A — appended, not substituted. The two
+      // records above outlived their models' retirement: history is never
+      // removed from the book.
       "anthropic/claude-sonnet-5-5@2026-09-30",
       "anthropic/claude-opus-5-5@2026-09-30",
       "openai/gpt-6.1-sol@2026-09-30",
+      // AI-MODEL-CATALOG-REFRESH-002A — the Sonnet 5.5 cache-read cut, and the
+      // staged replacement for GPT-6.1 Sol, whose own record stays.
+      "anthropic/claude-sonnet-5-5@2026-10-06",
+      "anthropic/claude-sonnet-5-5@2026-10-07",
+      "openai/gpt-6.2-sol@2026-12-16",
     ]);
   });
 
-  it("prices exactly one record per paid model — no duplicate and no second tier", () => {
+  it("prices exactly one record per paid model whose rates never changed — no duplicate and no second tier", () => {
     // The uniqueness and non-overlap suites above run over the whole book, so
-    // this is the narrower claim they cannot make: each paid model got ONE
+    // this is the narrower claim they cannot make: each of these models got ONE
     // record, so a lookup at any instant is never a choice between two rates.
+    // Claude Sonnet 5.5 is the one paid model whose published price has moved;
+    // its three consecutive records have their own describe below.
     for (const [provider, model, verifiedOn] of [
       ["anthropic", "claude-sonnet-5", "2026-09-17"],
       ["openai", "gpt-5.6-terra", "2026-09-17"],
-      ["anthropic", "claude-sonnet-5-5", "2026-09-30"],
       ["anthropic", "claude-opus-5-5", "2026-09-30"],
       ["openai", "gpt-6.1-sol", "2026-09-30"],
+      ["openai", "gpt-6.2-sol", "2026-12-16"],
     ]) {
       const matches = AI_LIST_PRICE_RECORDS.filter(
         (r) => r.provider === provider && r.providerModel === model,
@@ -350,6 +357,49 @@ describe("the seeded set is exactly what was verified", () => {
     }
   });
 
+  it("carries OpenAI's published GPT-6.2 Sol rates, read 2026-12-16", () => {
+    const record = findAiListPriceRecord("openai", "gpt-6.2-sol", new Date("2026-12-17T00:00:00Z"));
+    // The whole record: GPT-6.2 Sol publishes GPT-6.1 Sol's short-context
+    // numbers, so only identity and provenance tell the two apart.
+    expect(record).toEqual({
+      id: "openai/gpt-6.2-sol@2026-12-16",
+      provider: "openai",
+      providerModel: "gpt-6.2-sol",
+      validFrom: "2026-12-16T00:00:00Z",
+      validUntil: null,
+      inputUsdPerMTok: "2.00",
+      cachedInputUsdPerMTok: "0.10",
+      // The 30-minute rate. The 12-hour one ($5.00) has to be asked for, and the
+      // adapter suite pins a body that never asks.
+      cacheWriteInputUsdPerMTok: "2.50",
+      outputUsdPerMTok: "10.00",
+      // Above it the page bills the full request at $4.00 / $0.20 / $15.00.
+      maxInputTokens: 272_000,
+      sourceUrl: "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      verifiedOn: "2026-12-16",
+    });
+  });
+
+  it("keeps GPT-6.1 Sol's record beside its staged replacement's, each answering only for itself", () => {
+    const at = new Date("2026-12-17T00:00:00Z");
+    expect(findAiListPriceRecord("openai", "gpt-6.1-sol", at)?.id).toBe("openai/gpt-6.1-sol@2026-09-30");
+    expect(findAiListPriceRecord("openai", "gpt-6.2-sol", at)?.id).toBe("openai/gpt-6.2-sol@2026-12-16");
+    // Nothing is claimed about GPT-6.2 Sol before its page was read.
+    expect(findAiListPriceRecord("openai", "gpt-6.2-sol", new Date("2026-12-15T23:59:59.999Z"))).toBeNull();
+    // Near-misses of the staged string, and its sibling, borrow nothing.
+    for (const [provider, model] of [
+      ["openai", "gpt-6.2"],
+      ["openai", "gpt-6.2-astra"],
+      ["openai", "gpt-6.2-sol-mini"],
+      ["openai", "GPT-6.2-Sol"],
+      ["openai", "gpt-6.2-sol "],
+      ["openai", "openai/gpt-6.2-sol"],
+      ["anthropic", "gpt-6.2-sol"],
+    ]) {
+      expect(findAiListPriceRecord(provider, model, at)).toBeNull();
+    }
+  });
+
   it("never records a free tier as a zero price", () => {
     for (const r of AI_LIST_PRICE_RECORDS) {
       expect(parseRateNanoUsdPerMTok(r.inputUsdPerMTok)).toBeGreaterThan(0n);
@@ -364,6 +414,82 @@ describe("the seeded set is exactly what was verified", () => {
         ["2026-09-13T00:00:00Z", "2026-12-31T10:00:00Z"],
         ["2027-01-01T12:00:00Z", null],
       ]);
+    }
+  });
+});
+
+describe("the 2026-10-07 Claude Sonnet 5.5 cache-read cut — AI-MODEL-CATALOG-REFRESH-002A", () => {
+  const at = (iso: string) => findAiListPriceRecord("anthropic", "claude-sonnet-5-5", new Date(iso));
+
+  it("keeps the superseded record exactly as it was published, closed and not edited", () => {
+    // Written out in full: telemetry already stores this id and these rates, so
+    // an edit to any of them would make the book disagree with its own history.
+    expect(at("2026-10-01T00:00:00Z")).toEqual({
+      id: "anthropic/claude-sonnet-5-5@2026-09-30",
+      provider: "anthropic",
+      providerModel: "claude-sonnet-5-5",
+      validFrom: "2026-09-30T00:00:00Z",
+      validUntil: "2026-10-06T10:00:00Z",
+      inputUsdPerMTok: "2.00",
+      cachedInputUsdPerMTok: "0.20",
+      cacheWriteInputUsdPerMTok: null,
+      outputUsdPerMTok: "10.00",
+      maxInputTokens: null,
+      sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing",
+      verifiedOn: "2026-09-30",
+    });
+  });
+
+  it("prices cache reads at $0.10 afterwards, and changes nothing else", () => {
+    const before = at("2026-10-01T00:00:00Z")!;
+    const after = at("2026-12-17T00:00:00Z")!;
+    expect(after).toEqual({
+      ...before,
+      id: "anthropic/claude-sonnet-5-5@2026-10-07",
+      validFrom: "2026-10-08T12:00:00Z",
+      validUntil: null,
+      cachedInputUsdPerMTok: "0.10",
+      verifiedOn: "2026-12-16",
+    });
+  });
+
+  it("knows every rate but the cache read during the hours Anthropic did not date", () => {
+    const before = at("2026-10-01T00:00:00Z")!;
+    expect(at("2026-10-07T12:00:00Z")).toEqual({
+      ...before,
+      id: "anthropic/claude-sonnet-5-5@2026-10-06",
+      validFrom: "2026-10-06T10:00:00Z",
+      validUntil: "2026-10-08T12:00:00Z",
+      cachedInputUsdPerMTok: null,
+      verifiedOn: "2026-12-16",
+    });
+  });
+
+  it("switches at the first instant it can be October 7 anywhere and the first it no longer is", () => {
+    // UTC+14 reaches October 7 at 2026-10-06T10:00Z; UTC−12 leaves it at
+    // 2026-10-08T12:00Z. Each edge is checked to the millisecond, both sides.
+    expect(at("2026-10-06T09:59:59.999Z")?.id).toBe("anthropic/claude-sonnet-5-5@2026-09-30");
+    expect(at("2026-10-06T10:00:00Z")?.id).toBe("anthropic/claude-sonnet-5-5@2026-10-06");
+    expect(at("2026-10-08T11:59:59.999Z")?.id).toBe("anthropic/claude-sonnet-5-5@2026-10-06");
+    expect(at("2026-10-08T12:00:00Z")?.id).toBe("anthropic/claude-sonnet-5-5@2026-10-07");
+  });
+
+  it("leaves no instant since verification without exactly one record", () => {
+    const records = AI_LIST_PRICE_RECORDS.filter((r) => r.providerModel === "claude-sonnet-5-5");
+    expect(records.map((r) => [r.validFrom, r.validUntil])).toEqual([
+      ["2026-09-30T00:00:00Z", "2026-10-06T10:00:00Z"],
+      ["2026-10-06T10:00:00Z", "2026-10-08T12:00:00Z"],
+      ["2026-10-08T12:00:00Z", null],
+    ]);
+  });
+
+  it("does not touch Claude Opus 5.5, whose cache-read rate is still $0.20", () => {
+    for (const iso of ["2026-10-01T00:00:00Z", "2026-10-07T12:00:00Z", "2026-12-17T00:00:00Z"]) {
+      expect(findAiListPriceRecord("anthropic", "claude-opus-5-5", new Date(iso))).toMatchObject({
+        id: "anthropic/claude-opus-5-5@2026-09-30",
+        cachedInputUsdPerMTok: "0.20",
+        validUntil: null,
+      });
     }
   });
 });
