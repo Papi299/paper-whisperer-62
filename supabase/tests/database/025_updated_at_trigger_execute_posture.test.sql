@@ -11,6 +11,9 @@
 -- else covers the eleven update_updated_at_column() triggers at runtime.
 --
 -- Asserted here, each so a failure names what broke:
+--   * lock order: before the GRANT below rewrites the twelve tables' pg_class
+--     rows, this transaction already holds SHARE ROW EXCLUSIVE on exactly the
+--     t025_rows tables (see "Lock order" below);
 --   * coverage: the live set of triggers bound to either function is exactly
 --     the twelve fixture rows below (BEFORE UPDATE FOR EACH ROW, enabled, no
 --     WHEN clause), and each fixture predicate selects exactly one row;
@@ -41,8 +44,51 @@
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials. Everything, the probe role included,
 -- is created inside the transaction and rolled back with it.
+--
+-- Lock order (DB-TEST-DEADLOCK-RELIABILITY-001B). The LOCK TABLE directly after
+-- BEGIN is this transaction's first lock on each of the twelve tables, in the
+-- strongest mode the suite needs on them: SHARE ROW EXCLUSIVE, which section
+-- 3's DISABLE/ENABLE TRIGGER requires. It has to come before:
+--   * the fixtures. They and section 2 lock these tables in weaker modes, so a
+--     later LOCK would upgrade a lock this transaction already holds, against
+--     PostgreSQL's advice that "the first lock acquired on an object in a
+--     transaction is the most restrictive mode that will be needed for that
+--     object";
+--   * the catalog modifications. The GRANT to zz_025_noexec rewrites the twelve
+--     tables' pg_class rows. A VACUUM or ANALYZE of one of them ends with an
+--     in-place update of that row, and since PostgreSQL 17.1 that update waits
+--     for this transaction to end, while holding SHARE UPDATE EXCLUSIVE on the
+--     table;
+--   * the trigger sensitivity control. Asking for SHARE ROW EXCLUSIVE only
+--     there, after the GRANT, waits for such a VACUUM or ANALYZE while it waits
+--     for this transaction: a deadlock (40P01). DB Tests on merge commit
+--     bc19efff hit a deadlock at that point (run 50807185056, attempt 1).
+-- Taken first, the lock can at most be delayed by a VACUUM or ANALYZE that
+-- already holds one of the tables: this transaction has not yet changed
+-- anything that one could wait for. One that starts later cannot get its lock
+-- until ROLLBACK, so it never reaches the pg_class update while this
+-- transaction is open: a manual VACUUM or ANALYZE waits for the lock, while
+-- autovacuum asks for it conditionally and skips the table until a later cycle
+-- (an anti-wraparound autovacuum waits instead). Section 0 asserts that the
+-- lock was held before the GRANT, and the db-tests harness
+-- (scripts/e2e-local.mjs, runSuite025LockOrderProbe) proves both directions:
+-- with this LOCK a concurrent manual VACUUM waits for it, and without it the
+-- same VACUUM and this suite deadlock.
 
 BEGIN;
+LOCK TABLE public.ai_model_catalog,
+           public.author_identities,
+           public.filter_presets,
+           public.internal_user_access,
+           public.papers,
+           public.profiles,
+           public.subscriptions,
+           public.usage_counters,
+           public.usage_credits,
+           public.user_ai_preferences,
+           public.user_entitlements,
+           public.user_storage_usage
+IN SHARE ROW EXCLUSIVE MODE;
 
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET LOCAL search_path TO extensions, public, pg_temp;
@@ -148,6 +194,26 @@ INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
   SELECT '02500000-0000-0000-0000-000000000001', min(id) FROM public.ai_model_catalog;
 INSERT INTO public.user_storage_usage (user_id) VALUES ('02500000-0000-0000-0000-000000000001');
 
+-- ── Lock-order evidence, captured before the GRANT below ────────────────────
+-- Every relation lock this backend holds in SHARE ROW EXCLUSIVE mode, and every
+-- lock any backend holds on a t025_rows table in a mode that conflicts with the
+-- SHARE UPDATE EXCLUSIVE lock VACUUM and ANALYZE take. A request that another
+-- backend is still waiting for is left out: a manual VACUUM or ANALYZE queued
+-- behind this transaction's lock is the intended outcome, not a fault. Section
+-- 0 compares the result with the set the LOCK after BEGIN must have produced.
+CREATE TEMP TABLE t025_lock_first AS
+  SELECT format('%I.%I', n.nspname, c.relname) AS rel, l.mode, l.granted,
+         l.pid = pg_backend_pid() AS this_backend
+    FROM pg_catalog.pg_locks l
+    JOIN pg_catalog.pg_class c ON c.oid = l.relation
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE l.locktype = 'relation'
+     AND l.database = (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = current_database())
+     AND ((l.pid = pg_backend_pid() AND l.mode = 'ShareRowExclusiveLock')
+          OR (l.granted
+              AND l.relation IN (SELECT to_regclass(format('public.%I', r.tbl)) FROM t025_rows r)
+              AND l.mode NOT IN ('AccessShareLock', 'RowShareLock', 'RowExclusiveLock')));
+
 -- The role with no EXECUTE: SELECT/UPDATE on the twelve tables, nothing else.
 -- postgres creates it with ADMIN only, so it grants itself SET to switch to it.
 CREATE ROLE zz_025_noexec NOLOGIN BYPASSRLS;
@@ -158,10 +224,28 @@ GRANT SELECT, UPDATE ON public.ai_model_catalog, public.author_identities, publi
                         public.usage_counters, public.usage_credits, public.user_ai_preferences,
                         public.user_entitlements, public.user_storage_usage TO zz_025_noexec;
 
--- 1 + 1 + 1 (coverage, fixtures, premise) + 12 (no-EXECUTE role) + 2 (disabled
--- control, re-enabled) + 4 (authenticated) + 6 (service_role refused) + 1 (RLS)
--- + 2 (direct calls) + 3 (contrast) = 33
-SELECT plan(33);
+-- 1 (lock order) + 1 + 1 + 1 (coverage, fixtures, premise) + 12 (no-EXECUTE
+-- role) + 2 (disabled control, re-enabled) + 4 (authenticated) + 6
+-- (service_role refused) + 1 (RLS) + 2 (direct calls) + 3 (contrast) = 34
+SELECT plan(34);
+
+-- ══ 0. Lock order: held before the GRANT ════════════════════════════════════
+-- The expected side resolves every t025_rows name to its schema-qualified
+-- relation, so a name that does not resolve can never match, and an empty
+-- t025_rows cannot pass either.
+SELECT is(
+  (SELECT coalesce(string_agg(line, ', ' ORDER BY line), '(none)')
+     FROM (SELECT rel || ' ' || mode || ' granted=' || granted::text || ' '
+                  || CASE WHEN this_backend THEN 'this backend' ELSE 'another backend' END AS line
+             FROM t025_lock_first) have),
+  (SELECT coalesce(string_agg(line, ', ' ORDER BY line), '(no t025_rows tables)')
+     FROM (SELECT CASE WHEN c.oid IS NULL THEN 'unresolved public.' || r.tbl
+                       ELSE format('%I.%I', n.nspname, c.relname) END
+                  || ' ShareRowExclusiveLock granted=true this backend' AS line
+             FROM t025_rows r
+             LEFT JOIN pg_catalog.pg_class c ON c.oid = to_regclass(format('public.%I', r.tbl))
+             LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace) want),
+  'lock order: before the GRANT rewrote their pg_class rows, this backend held SHARE ROW EXCLUSIVE, granted, on exactly the t025_rows tables');
 
 -- ══ 1. Coverage, fixtures and the premise ═══════════════════════════════════
 SELECT is(

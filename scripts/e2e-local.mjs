@@ -5216,6 +5216,620 @@ async function runMigrationCutoverProbe(container) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
+ * DB-TEST-DEADLOCK-RELIABILITY-001B — suite 025 lock-order probe
+ * ═══════════════════════════════════════════════════════════════════════════
+ *
+ * WHY THIS PROBE EXISTS. Suite 025's GRANT rewrites the pg_class rows of twelve
+ * tables, and its section 3 then disables their triggers, which needs SHARE ROW
+ * EXCLUSIVE. A VACUUM or ANALYZE of one of those tables ends with an in-place
+ * update of its pg_class row; since PostgreSQL 17.1 that update waits for the
+ * suite's transaction, while it holds SHARE UPDATE EXCLUSIVE on the table, and
+ * that lock blocks the suite's later SHARE ROW EXCLUSIVE request: a deadlock.
+ * DB Tests on merge commit bc19efff failed with 40P01 at that point (run
+ * 50807185056, attempt 1). The suite now takes SHARE ROW EXCLUSIVE on the
+ * twelve tables directly after BEGIN, and its first assertion checks that it
+ * did. A sequential pgTAP run cannot show that the order matters, because
+ * nothing competes with it, so this probe races the suite against a real
+ * VACUUM, three ways. Each case runs a copy derived from the committed file at
+ * run time, fed to psql on stdin with the settings pg_prove gives psql (no
+ * psqlrc, quiet, unaligned tuples only, ON_ERROR_STOP):
+ *
+ *   A — positive control: the committed suite, held at an advisory-lock barrier
+ *       just before section 3. It must hold SHARE ROW EXCLUSIVE, granted, on
+ *       exactly the tables its t025_rows fixture names. A `VACUUM (TRUNCATE
+ *       false) public.papers` started then must wait for the RELATION lock,
+ *       blocked by the suite alone, not for the suite's transaction. Released,
+ *       the suite passes every assertion, the VACUUM completes, and no deadlock
+ *       is counted.
+ *   B — deadlock negative control: the same, from a copy with only the LOCK
+ *       block removed. The VACUUM must hold its lock on papers and wait for the
+ *       suite's TRANSACTION, blocked by the suite alone, while the suite holds
+ *       no lock on papers that conflicts with it. Released, the suite asks for
+ *       SHARE ROW EXCLUSIVE on papers, and PostgreSQL must report one 40P01
+ *       whose detail names exactly these two sessions and these two waits, and
+ *       count exactly one deadlock. PostgreSQL may abort either session's
+ *       transaction; the other must then complete as that outcome requires.
+ *   C — lock-guard negative control: the LOCK-less copy alone, with no barrier
+ *       and no competitor. Exactly the lock-order assertion fails, and every
+ *       other assertion passes with the description it had in case A.
+ *
+ * DETERMINISM. Every wait has an explicit deadline and ends on a state the
+ * probe observes in the server's catalogs and statistics views (pg_locks,
+ * pg_stat_activity, pg_stat_user_tables, pg_class) or in a psql session's own
+ * output or exit. No fixed-time wait stands in for a state, nothing is retried,
+ * and deadlock_timeout is left alone. The one participant the probe does not
+ * start is autovacuum. Were it to vacuum or analyze one of the twelve tables
+ * while a LOCK-less copy holds their rewritten pg_class rows, it would join or
+ * replace the intended cycle. So before B and C the probe runs a manual
+ * `VACUUM (ANALYZE)` of the twelve tables, then waits until no VACUUM or
+ * ANALYZE holds or awaits a lock on any of them and none has dead tuples,
+ * inserts or changes that autovacuum's vacuum or analyze thresholds would act
+ * on. Autovacuum stays enabled: it is left no vacuum or analyze to do on those
+ * tables for the seconds a case runs, because the copy's own changes are not
+ * counted until its transaction ends. Case A runs without this preparation;
+ * holding the lock is the defence it proves.
+ *
+ * CLEANUP. Every session the probe starts is named with the S025_APP prefix.
+ * Whatever happens (success, a failed check, a deadline), every child is
+ * killed, every remaining backend with that prefix is terminated, and the probe
+ * then proves that no such session, no barrier lock, no zz_025_noexec role, no
+ * fixture user and no changed trigger state remain, and that the pgTAP state
+ * and the catalog fingerprint (CATALOG_FP_SQL) are what they were before it.
+ */
+const S025_SUITE = "supabase/tests/database/025_updated_at_trigger_execute_posture.test.sql";
+const S025_APP = "e2e-local-025-lock-order";
+const S025_BARRIER_KEY = 918273651; // distinct from every other probe's key.
+const S025_BARRIER_OBJID = S025_BARRIER_KEY & 0xffffffff;
+const S025_BARRIER_CLASSID = Math.floor(S025_BARRIER_KEY / 2 ** 32);
+// The barrier goes directly before this line: after the GRANT and section 2,
+// before section 3 asks for SHARE ROW EXCLUSIVE.
+const S025_SECTION3_MARKER =
+  "-- ══ 3. Sensitivity control: the same statements, triggers disabled ══════════";
+const S025_BARRIER_SQL = `SELECT pg_advisory_xact_lock(${S025_BARRIER_KEY}); -- lock-order probe barrier`;
+const S025_GUARD_PREFIX = "lock order:";
+const S025_COMPETITOR = "public.papers";
+const S025_VACUUM_SQL = `VACUUM (TRUNCATE false) ${S025_COMPETITOR};\nSELECT 'VACUUM_DONE';\n`;
+// Modes that do not conflict with SHARE UPDATE EXCLUSIVE, the lock VACUUM takes.
+const S025_WEAK_MODES = ["AccessShareLock", "RowShareLock", "RowExclusiveLock"];
+const S025_STEP_MS = 30000;  // each observable state must be reached within this.
+const S025_RUN_MS = 60000;   // a released or unbarriered suite copy must finish within this.
+const S025_DRAIN_MS = 15000; // the probe's sessions must be gone within this.
+
+/**
+ * The committed suite, and what this probe derives from it. Refuses to derive
+ * anything unless each mutation target occurs exactly once: the LOCK statement,
+ * directly after `BEGIN;`; the section-3 marker line; and plan(). The LOCK must
+ * name exactly the tables the t025_rows fixture names, so the lock set case A
+ * requires is the one the suite's own sensitivity control needs.
+ */
+function readSuite025() {
+  const src = readFileSync(resolve(ROOT, S025_SUITE), "utf8");
+  const refuse = (why) => {
+    throw new Error(`suite-025 lock-order probe: ${why} in ${S025_SUITE}; refusing to derive copies from it.`);
+  };
+
+  const lockStatements = (src.match(/^LOCK\b/gim) ?? []).length;
+  if (lockStatements !== 1) refuse(`${lockStatements} LOCK statements found where exactly one is expected`);
+  const lock = [...src.matchAll(/^BEGIN;\n(LOCK TABLE ([^;]+)\nIN SHARE ROW EXCLUSIVE MODE;\n)/gm)];
+  if (lock.length !== 1) refuse("the SHARE ROW EXCLUSIVE LOCK block was not found directly after BEGIN");
+  const lockTables = lock[0][2].split(",").map((name) => name.trim());
+  if (lockTables.some((name) => !/^public\.[a-z_][a-z0-9_]*$/.test(name))) {
+    refuse(`the LOCK block names an unexpected relation (${lockTables.join(", ")})`);
+  }
+
+  const rows = [...src.matchAll(/^INSERT INTO t025_rows VALUES\n([\s\S]*?);\n/gm)];
+  if (rows.length !== 1) refuse("the t025_rows fixture was not found exactly once");
+  const rowTables = [...rows[0][1].matchAll(/^\s*\('([a-z_][a-z0-9_]*)',/gm)].map((m) => `public.${m[1]}`);
+  const tables = [...new Set(rowTables)].sort();
+  if (tables.length === 0 || tables.length !== rowTables.length) refuse("t025_rows names no table, or one table twice");
+  const locked = [...new Set(lockTables)].sort();
+  if (locked.length !== lockTables.length || locked.join(",") !== tables.join(",")) {
+    refuse(`the LOCK block names [${lockTables.join(", ")}], not exactly the t025_rows tables [${tables.join(", ")}]`);
+  }
+
+  const markers = src.split("\n").filter((line) => line === S025_SECTION3_MARKER).length;
+  if (markers !== 1) refuse(`the section-3 marker occurs ${markers} times`);
+  const plans = [...src.matchAll(/^SELECT plan\((\d+)\);$/gm)];
+  if (plans.length !== 1) refuse(`${plans.length} plan() calls found where exactly one is expected`);
+
+  return { src, lockBlock: lock[0][1], tables, plan: Number(plans[0][1]) };
+}
+
+/** A copy with the barrier on its own line directly before the section-3 marker. */
+function s025WithBarrier(src) {
+  const lines = src.split("\n");
+  const at = lines.indexOf(S025_SECTION3_MARKER);
+  if (at < 0 || lines.lastIndexOf(S025_SECTION3_MARKER) !== at) {
+    throw new Error("suite-025 lock-order probe: the section-3 marker is not unique; no barrier inserted.");
+  }
+  lines.splice(at, 0, S025_BARRIER_SQL);
+  return lines.join("\n");
+}
+
+/** A copy with exactly the LOCK block removed, and nothing else. */
+function s025WithoutLock(src, lockBlock) {
+  const at = src.indexOf(lockBlock);
+  if (at < 0 || src.indexOf(lockBlock, at + 1) !== -1) {
+    throw new Error("suite-025 lock-order probe: the LOCK block is not unique; no LOCK-less copy derived.");
+  }
+  const copy = src.slice(0, at) + src.slice(at + lockBlock.length);
+  if (/^LOCK\b/im.test(copy)) throw new Error("suite-025 lock-order probe: the LOCK-less copy still contains a LOCK.");
+  return copy;
+}
+
+/**
+ * Start one named probe session: psql over stdin with pg_prove's flags (those
+ * of spawnDockerPsql), verbose errors so a failure carries its SQLSTATE and
+ * detail, and its backend pid printed first. Every handle is recorded in `live`
+ * so cleanup can reach it whatever happens.
+ */
+function s025Session(container, role, sql, live, { keepOpen = false } = {}) {
+  const handle = spawnDockerPsql(container);
+  handle.role = role;
+  handle.exited = null;
+  handle.done.then((res) => { handle.exited = res; });
+  live.add(handle);
+  handle.child.stdin.write(
+    "\\set VERBOSITY verbose\n" +
+      `SET application_name = '${S025_APP}:${role}';\n` +
+      "SELECT 'PID=' || pg_backend_pid();\n" +
+      sql,
+  );
+  if (!keepOpen) handle.child.stdin.end();
+  return handle;
+}
+
+/** A short, single-line excerpt of a session's output, for error messages. */
+function s025Excerpt(text) {
+  return `${text ?? ""}`.trim().replace(/\s+/g, " ").slice(0, 700) || "(no output)";
+}
+
+/** Poll `check` until it returns {ok: true, …}; at the deadline throw `message(last)`. */
+async function s025Until(check, ms, message) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const last = await check();
+    if (last.ok) return last;
+    if (Date.now() >= deadline) throw new Error(message(last));
+    await delay(150);
+  }
+}
+
+/** The pid a session reported; fails at once if it exited before reporting it. */
+async function s025Pid(handle, label) {
+  await s025Until(() => {
+    if (handle.exited) {
+      throw new Error(`${label}: the ${handle.role} session exited (code ${handle.exited.code}) before it started: ` +
+        s025Excerpt(handle.exited.err));
+    }
+    return { ok: plPid(handle.readOut()) !== null };
+  }, S025_STEP_MS, () => `${label}: the ${handle.role} session never reported its pid.`);
+  return plPid(handle.readOut());
+}
+
+/**
+ * One backend as the server sees it: its wait event, transaction id, the pids
+ * blocking it, and every lock it holds or awaits, with relations rendered as
+ * schema-qualified names.
+ */
+async function s025State(container, pid) {
+  return JSON.parse(await dbScalar(container,
+    "SELECT json_build_object(" +
+      `'wait', (SELECT wait_event_type || '/' || wait_event FROM pg_stat_activity WHERE pid = ${pid}), ` +
+      `'xid', (SELECT backend_xid::text FROM pg_stat_activity WHERE pid = ${pid}), ` +
+      `'blockers', to_json(pg_blocking_pids(${pid})), ` +
+      "'locks', (SELECT coalesce(json_agg(json_build_object(" +
+      "    'type', l.locktype, " +
+      "    'rel', CASE WHEN c.oid IS NULL THEN NULL ELSE format('%I.%I', n.nspname, c.relname) END, " +
+      "    'xid', l.transactionid::text, " +
+      "    'key', CASE WHEN l.locktype = 'advisory' THEN l.classid::text || ':' || l.objid::text END, " +
+      "    'mode', l.mode, 'granted', l.granted) ORDER BY l.granted, l.locktype, l.mode), '[]'::json) " +
+      "  FROM pg_locks l LEFT JOIN pg_class c ON c.oid = l.relation " +
+      "  LEFT JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      `  WHERE l.pid = ${pid}))::text;`));
+}
+
+/** One lock, as a phrase for messages. */
+function s025LockText(lock) {
+  const target = lock.type === "relation" ? lock.rel : lock.type === "transactionid" ? `transaction ${lock.xid}` : `${lock.type} ${lock.key ?? ""}`;
+  return `${lock.granted ? "holds" : "awaits"} ${lock.mode} on ${target}`;
+}
+
+/** Take the barrier in a session of its own, kept open until release. */
+async function s025HoldBarrier(container, label, live) {
+  const holder = s025Session(container, "barrier",
+    `SELECT pg_advisory_lock(${S025_BARRIER_KEY});\nSELECT 'BARRIER_HELD';\n`, live, { keepOpen: true });
+  await s025Until(() => {
+    if (holder.exited) throw new Error(`${label}: the barrier session exited before taking the barrier.`);
+    return { ok: /BARRIER_HELD/.test(holder.readOut()) };
+  }, S025_STEP_MS, () => `${label}: the barrier session never took the barrier.`);
+  return holder;
+}
+
+/** Release the barrier and require its session to end cleanly. */
+async function s025Release(holder, label) {
+  holder.child.stdin.write(`SELECT pg_advisory_unlock(${S025_BARRIER_KEY});\nSELECT 'BARRIER_RELEASED';\n`);
+  holder.child.stdin.end();
+  const res = await withTimeout(holder.done, S025_STEP_MS, `${label}: the barrier session`);
+  if (res.code !== 0 || res.signal !== null || !/BARRIER_RELEASED/.test(res.out)) {
+    throw new Error(`${label}: the barrier session did not release cleanly (code ${res.code}): ${s025Excerpt(res.err)}`);
+  }
+}
+
+/** Wait until the suite copy is blocked on the barrier; returns its state there. */
+async function s025AtBarrier(container, label, run, pid) {
+  const key = `${S025_BARRIER_CLASSID}:${S025_BARRIER_OBJID}`;
+  const { st } = await s025Until(async () => {
+    if (run.exited) {
+      throw new Error(`${label}: the suite copy ended (code ${run.exited.code}) before reaching the barrier: ` +
+        s025Excerpt(run.exited.err));
+    }
+    const state = await s025State(container, pid);
+    return { ok: state.locks.some((l) => l.type === "advisory" && l.key === key && !l.granted), st: state };
+  }, S025_STEP_MS, () => `${label}: the suite copy never reached the barrier.`);
+  return st;
+}
+
+/** Wait until the VACUUM is blocked on a lock; returns its state then. */
+async function s025VacuumWaiting(container, label, run, pid) {
+  const { st } = await s025Until(async () => {
+    if (run.exited) {
+      throw new Error(`${label}: the VACUUM finished (code ${run.exited.code}) without waiting for the suite: ` +
+        s025Excerpt(run.exited.err || run.exited.out));
+    }
+    const state = await s025State(container, pid);
+    const ok = typeof state.wait === "string" && state.wait.startsWith("Lock/") && state.locks.some((l) => !l.granted);
+    return { ok, st: state };
+  }, S025_STEP_MS, (last) => `${label}: the VACUUM never waited for a lock (last seen: ${JSON.stringify(last.st)}).`);
+  return st;
+}
+
+/**
+ * Leave autovacuum nothing to do on the twelve tables, and prove it: a manual
+ * VACUUM (ANALYZE), then wait until no VACUUM or ANALYZE holds or awaits a lock
+ * on any of them, none has more dead tuples than autovacuum's base threshold
+ * (its real threshold is never lower), none has an insert or a modification
+ * left uncounted by that VACUUM and ANALYZE, and none overrides the global
+ * autovacuum settings.
+ */
+async function s025Quiesce(container, tables, label) {
+  const vac = await dockerPsql(container,
+    `SET application_name = '${S025_APP}:quiesce';\nVACUUM (ANALYZE) ${tables.join(", ")};\n`);
+  if (vac.code !== 0 || /WARNING/.test(vac.err)) {
+    throw new Error(`${label}: the preparatory VACUUM (ANALYZE) of the twelve tables failed: ${s025Excerpt(vac.err)}`);
+  }
+  await s025Drain(container, label);
+  const list = tables.map((name) => `'${name}'::regclass`).join(", ");
+  await s025Until(async () => {
+    const pending = await dbScalar(container,
+      `WITH t(relid) AS (SELECT unnest(ARRAY[${list}]::oid[])) ` +
+        "SELECT coalesce(string_agg(x, '; ' ORDER BY x), '') FROM (" +
+        "  SELECT format('%s: %s %s by pid %s', l.relation::regclass, CASE WHEN l.granted THEN 'held' ELSE 'awaited' END, " +
+        "                l.mode, l.pid) AS x" +
+        "    FROM pg_locks l JOIN t ON t.relid = l.relation" +
+        "   WHERE l.locktype = 'relation' AND l.mode = 'ShareUpdateExclusiveLock'" +
+        "  UNION ALL" +
+        "  SELECT format('%s: dead=%s inserted=%s modified=%s', s.relid::regclass, s.n_dead_tup," +
+        "                s.n_ins_since_vacuum, s.n_mod_since_analyze)" +
+        "    FROM pg_stat_user_tables s JOIN t ON t.relid = s.relid" +
+        "   WHERE s.n_dead_tup > current_setting('autovacuum_vacuum_threshold')::bigint" +
+        "      OR s.n_ins_since_vacuum > 0 OR s.n_mod_since_analyze > 0" +
+        "  UNION ALL" +
+        "  SELECT format('%s: has its own storage parameters', c.oid::regclass)" +
+        "    FROM pg_class c JOIN t ON t.relid = c.oid WHERE c.reloptions IS NOT NULL" +
+        ") q;");
+    return { ok: pending === "", pending };
+  }, S025_STEP_MS, (last) => `${label}: after the preparatory VACUUM (ANALYZE), autovacuum could still act on ` +
+    `the twelve tables (${last.pending}); the negative control cannot be made deterministic.`);
+}
+
+/** Wait until no session the probe started remains on the server. */
+async function s025Drain(container, label) {
+  await s025Until(async () => {
+    const n = Number(await dbScalar(container,
+      `SELECT count(*) FROM pg_stat_activity WHERE starts_with(application_name, '${S025_APP}:');`));
+    return { ok: n === 0, n };
+  }, S025_DRAIN_MS, (last) => `${label}: ${last.n} probe session(s) still present on the server.`);
+}
+
+/** Deadlocks PostgreSQL has counted in this database (final once the sessions are gone). */
+async function s025Deadlocks(container) {
+  return Number(await dbScalar(container, "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database();"));
+}
+
+/** Everything the probe could leave behind, as one comparable snapshot. */
+async function s025Footprint(container) {
+  const fp = JSON.parse(await dbScalar(container,
+    "SELECT json_build_object(" +
+      `'sessions', (SELECT count(*) FROM pg_stat_activity WHERE starts_with(application_name, '${S025_APP}:')), ` +
+      "'barrier', (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' " +
+      `  AND classid = ${S025_BARRIER_CLASSID} AND objid = ${S025_BARRIER_OBJID}), ` +
+      "'role', (SELECT count(*) FROM pg_roles WHERE rolname = 'zz_025_noexec'), " +
+      "'users', (SELECT count(*) FROM auth.users WHERE id::text LIKE '02500000-%'), " +
+      "'triggers', (SELECT coalesce(string_agg(c.relname || '.' || t.tgname || '=' || t.tgenabled::text, ',' " +
+      "  ORDER BY c.relname, t.tgname), '') FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid " +
+      "  WHERE t.tgfoid IN (to_regprocedure('public.set_updated_at()'), " +
+      "                     to_regprocedure('public.update_updated_at_column()'))))::text;"));
+  fp.pgtap = await pgtapState(container);
+  fp.catalog = await captureCatalog(container);
+  return fp;
+}
+
+/** How a finished session ended: cleanly, by the induced deadlock, or otherwise. */
+function s025Outcome(res, doneMarker) {
+  const errors = (`${res.err}`.match(/ERROR:/g) ?? []).length;
+  if (res.code === 0 && res.signal === null && errors === 0 && (!doneMarker || doneMarker.test(res.out))) {
+    return "completed";
+  }
+  if (res.code !== 0 && res.signal === null && errors === 1 && /ERROR:\s+40P01: deadlock detected/.test(res.err)) {
+    return "deadlock";
+  }
+  return "other";
+}
+
+/** The wait-for edges a 40P01 detail reports, normalised and sorted. */
+function s025Edges(err) {
+  return [...`${err}`.matchAll(
+    /Process (\d+) waits for (\w+) on (relation \d+ of database \d+|transaction \d+); blocked by process (\d+)\./g)]
+    .map((m) => `${m[1]} waits for ${m[2]} on ${m[3]}; blocked by ${m[4]}`).sort();
+}
+
+/**
+ * Require a TAP stream of `plan` tests in which exactly the tests in `failing`
+ * fail, test 1 is the lock-order assertion, and (given `reference`) every
+ * description matches case A's. With `partial`, the stream may stop early, as
+ * it does when the suite itself is the deadlock victim.
+ */
+function s025RequireTap(label, out, plan, failing, { reference = null, partial = false } = {}) {
+  const tests = new Map();
+  let declared = null;
+  for (const line of `${out}`.split("\n")) {
+    const p = /^1\.\.(\d+)$/.exec(line);
+    if (p) {
+      if (declared !== null) throw new Error(`${label}: the suite declared its plan twice.`);
+      declared = Number(p[1]);
+      continue;
+    }
+    const t = /^(not ok|ok) (\d+)(?: - (.*))?$/.exec(line);
+    if (!t) continue;
+    const n = Number(t[2]);
+    if (tests.has(n)) throw new Error(`${label}: test ${n} was reported twice.`);
+    tests.set(n, { ok: t[1] === "ok", desc: t[3] ?? "" });
+  }
+  if (declared !== plan) throw new Error(`${label}: the suite declared plan ${declared}, expected ${plan}.`);
+  const ran = partial ? tests.size : plan;
+  if (ran < 1 || tests.size !== ran || (partial && ran >= plan)) {
+    throw new Error(`${label}: ${tests.size} of ${plan} tests reported, which is not ${partial ? "an interrupted run" : "a complete run"}.`);
+  }
+  for (let n = 1; n <= ran; n++) {
+    const t = tests.get(n);
+    if (!t) throw new Error(`${label}: test ${n} of ${plan} never ran.`);
+    if (t.ok === failing.has(n)) {
+      throw new Error(`${label}: test ${n} ("${t.desc}") ${t.ok ? "passed" : "failed"}; it was required to ${failing.has(n) ? "fail" : "pass"}.`);
+    }
+    if (reference && reference.get(n)?.desc !== t.desc) {
+      throw new Error(`${label}: test ${n} is "${t.desc}", but case A ran "${reference.get(n)?.desc}" there.`);
+    }
+  }
+  if (!tests.get(1).desc.startsWith(S025_GUARD_PREFIX)) {
+    throw new Error(`${label}: test 1 is "${tests.get(1).desc}", not the lock-order assertion.`);
+  }
+  return tests;
+}
+
+/** Case A: the committed suite holds its locks, and a VACUUM waits on the relation. */
+async function s025CaseA(container, suite, sql, live) {
+  const label = "suite-025 lock-order probe, case A (lock-first positive control)";
+  const deadlocksBefore = await s025Deadlocks(container);
+  const barrier = await s025HoldBarrier(container, label, live);
+  const run = s025Session(container, "suite-A", sql, live);
+  const suitePid = await s025Pid(run, label);
+  const atBarrier = await s025AtBarrier(container, label, run, suitePid);
+
+  const held = atBarrier.locks
+    .filter((l) => l.type === "relation" && l.mode === "ShareRowExclusiveLock" && l.granted)
+    .map((l) => l.rel).sort();
+  if (held.join(",") !== suite.tables.join(",")) {
+    throw new Error(`${label}: at the barrier the suite holds SHARE ROW EXCLUSIVE on [${held.join(", ")}], ` +
+      `not on exactly the t025_rows tables [${suite.tables.join(", ")}].`);
+  }
+
+  const vacuum = s025Session(container, "vacuum-A", S025_VACUUM_SQL, live);
+  const vacuumPid = await s025Pid(vacuum, label);
+  const st = await s025VacuumWaiting(container, label, vacuum, vacuumPid);
+  const waits = st.locks.filter((l) => !l.granted);
+  if (waits.length !== 1 || waits[0].type !== "relation" || waits[0].rel !== S025_COMPETITOR ||
+      waits[0].mode !== "ShareUpdateExclusiveLock" || st.wait !== "Lock/relation") {
+    throw new Error(`${label}: the VACUUM ${waits.map(s025LockText).join("; ") || "waits for nothing"} ` +
+      `(${st.wait}); it was required to await ShareUpdateExclusiveLock on ${S025_COMPETITOR} and nothing else.`);
+  }
+  if (st.blockers.join(",") !== String(suitePid)) {
+    throw new Error(`${label}: the VACUUM is blocked by [${st.blockers.join(", ")}], not by the suite (${suitePid}) alone.`);
+  }
+
+  await s025Release(barrier, label);
+  const [suiteRes, vacuumRes] = await Promise.all([
+    withTimeout(run.done, S025_RUN_MS, `${label}: the released suite`),
+    withTimeout(vacuum.done, S025_RUN_MS, `${label}: the waiting VACUUM`),
+  ]);
+  if (s025Outcome(suiteRes, null) !== "completed") {
+    throw new Error(`${label}: the suite did not complete cleanly (code ${suiteRes.code}): ${s025Excerpt(suiteRes.err)}`);
+  }
+  if (s025Outcome(vacuumRes, /VACUUM_DONE/) !== "completed") {
+    throw new Error(`${label}: the VACUUM did not complete cleanly (code ${vacuumRes.code}): ${s025Excerpt(vacuumRes.err)}`);
+  }
+  const tests = s025RequireTap(label, suiteRes.out, suite.plan, new Set());
+  await s025Drain(container, label);
+  const counted = (await s025Deadlocks(container)) - deadlocksBefore;
+  if (counted !== 0) throw new Error(`${label}: PostgreSQL counted ${counted} deadlock(s); none was allowed.`);
+  log(`${label} OK: the suite (pid ${suitePid}) held SHARE ROW EXCLUSIVE on all ${held.length} t025_rows tables at ` +
+    `the barrier; the VACUUM (pid ${vacuumPid}) awaited ShareUpdateExclusiveLock on ${S025_COMPETITOR}, blocked by ` +
+    `the suite alone, never its transaction; released, ${suite.plan}/${suite.plan} assertions passed, the VACUUM ` +
+    "completed and no deadlock was counted.");
+  return tests;
+}
+
+/** Case B: without the LOCK, the same VACUUM and the suite deadlock, exactly as designed. */
+async function s025CaseB(container, suite, sql, ids, reference, live) {
+  const label = "suite-025 lock-order probe, case B (deadlock negative control, LOCK removed)";
+  await s025Quiesce(container, suite.tables, label);
+  const deadlocksBefore = await s025Deadlocks(container);
+  const barrier = await s025HoldBarrier(container, label, live);
+  const run = s025Session(container, "suite-B", sql, live);
+  const suitePid = await s025Pid(run, label);
+  const atBarrier = await s025AtBarrier(container, label, run, suitePid);
+  const xid = atBarrier.xid;
+  if (!xid) throw new Error(`${label}: the suite has no transaction id at the barrier, so nothing could wait for it.`);
+  const strong = atBarrier.locks.filter((l) => l.type === "relation" && l.granted &&
+    (l.mode === "ShareRowExclusiveLock" || (l.rel === S025_COMPETITOR && !S025_WEAK_MODES.includes(l.mode))));
+  if (strong.length !== 0) {
+    throw new Error(`${label}: the LOCK-less copy ${strong.map(s025LockText).join("; ")} at the barrier, so it is not LOCK-less.`);
+  }
+
+  const vacuum = s025Session(container, "vacuum-B", S025_VACUUM_SQL, live);
+  const vacuumPid = await s025Pid(vacuum, label);
+  const st = await s025VacuumWaiting(container, label, vacuum, vacuumPid);
+  const waits = st.locks.filter((l) => !l.granted);
+  if (waits.length !== 1 || waits[0].type !== "transactionid" || waits[0].xid !== xid ||
+      waits[0].mode !== "ShareLock" || st.wait !== "Lock/transactionid") {
+    throw new Error(`${label}: the VACUUM ${waits.map(s025LockText).join("; ") || "waits for nothing"} (${st.wait}); ` +
+      `it was required to await ShareLock on the suite's transaction ${xid} and nothing else.`);
+  }
+  if (!st.locks.some((l) => l.granted && l.type === "relation" && l.rel === S025_COMPETITOR &&
+      l.mode === "ShareUpdateExclusiveLock")) {
+    throw new Error(`${label}: the VACUUM waits for the suite without holding ShareUpdateExclusiveLock on ${S025_COMPETITOR}.`);
+  }
+  if (st.blockers.join(",") !== String(suitePid)) {
+    throw new Error(`${label}: the VACUUM is blocked by [${st.blockers.join(", ")}], not by the suite (${suitePid}) alone.`);
+  }
+  await s025AtBarrier(container, label, run, suitePid); // still held there: nothing released it early.
+
+  await s025Release(barrier, label);
+  const [suiteRes, vacuumRes] = await Promise.all([
+    withTimeout(run.done, S025_RUN_MS, `${label}: the released suite`),
+    withTimeout(vacuum.done, S025_RUN_MS, `${label}: the waiting VACUUM`),
+  ]);
+  const suiteEnd = s025Outcome(suiteRes, null);
+  const vacuumEnd = s025Outcome(vacuumRes, /VACUUM_DONE/);
+  const unexpected = (why) => new Error(`${label}: UNEXPECTED harness failure, not the induced deadlock: ${why} ` +
+    `[suite ${suiteEnd}, code ${suiteRes.code}: ${s025Excerpt(suiteRes.err)}] ` +
+    `[VACUUM ${vacuumEnd}, code ${vacuumRes.code}: ${s025Excerpt(vacuumRes.err)}]`);
+
+  let victim;
+  if (suiteEnd === "deadlock" && vacuumEnd === "completed") victim = "suite";
+  else if (suiteEnd === "completed" && vacuumEnd === "deadlock") victim = "VACUUM";
+  else if (suiteEnd === "completed" && vacuumEnd === "completed") {
+    throw new Error(`${label}: no deadlock occurred without the LOCK; this negative control proves nothing.`);
+  } else throw unexpected("the sessions did not end as exactly one deadlock victim and one completed session.");
+
+  const report = victim === "suite" ? suiteRes.err : vacuumRes.err;
+  const edges = s025Edges(report);
+  const want = [
+    `${suitePid} waits for ShareRowExclusiveLock on relation ${ids.papers} of database ${ids.db}; blocked by ${vacuumPid}`,
+    `${vacuumPid} waits for ShareLock on transaction ${xid}; blocked by ${suitePid}`,
+  ].sort();
+  if (edges.join("\n") !== want.join("\n")) {
+    throw unexpected(`the 40P01 detail reports [${edges.join(" | ")}], not exactly [${want.join(" | ")}].`);
+  }
+  if (victim === "suite") {
+    if (!new RegExp(`ALTER TABLE ${S025_COMPETITOR.replace(".", "\\.")} DISABLE TRIGGER`).test(suiteRes.err)) {
+      throw unexpected("the suite's 40P01 does not come from section 3's DISABLE TRIGGER on papers.");
+    }
+    s025RequireTap(label, suiteRes.out, suite.plan, new Set([1]), { reference, partial: true });
+  } else {
+    if (!/while updating tuple \(\d+,\d+\) in relation "pg_class"/.test(vacuumRes.err)) {
+      throw unexpected("the VACUUM's 40P01 does not come from its update of the pg_class row.");
+    }
+    s025RequireTap(label, suiteRes.out, suite.plan, new Set([1]), { reference });
+  }
+  await s025Drain(container, label);
+  const counted = (await s025Deadlocks(container)) - deadlocksBefore;
+  if (counted !== 1) throw unexpected(`PostgreSQL counted ${counted} deadlocks; exactly one was induced.`);
+  log(`${label} OK: the induced deadlock occurred exactly as designed. The VACUUM (pid ${vacuumPid}) held ` +
+    `ShareUpdateExclusiveLock on ${S025_COMPETITOR} and awaited ShareLock on the suite's transaction ${xid}; the suite ` +
+    `(pid ${suitePid}), holding no conflicting lock, then requested ShareRowExclusiveLock on it. PostgreSQL reported ` +
+    `40P01 with exactly that cycle, counted one deadlock and aborted the ${victim}'s transaction; the ` +
+    `${victim === "suite" ? "VACUUM completed" : "suite completed with only its lock-order assertion failing"}.`);
+}
+
+/** Case C: without the LOCK, exactly the lock-order assertion fails. */
+async function s025CaseC(container, suite, sql, reference, live) {
+  const label = "suite-025 lock-order probe, case C (lock-order guard negative control, LOCK removed)";
+  await s025Quiesce(container, suite.tables, label);
+  const deadlocksBefore = await s025Deadlocks(container);
+  const run = s025Session(container, "suite-C", sql, live);
+  const res = await withTimeout(run.done, S025_RUN_MS, `${label}: the suite copy`);
+  if (s025Outcome(res, null) !== "completed") {
+    throw new Error(`${label}: the suite copy did not complete cleanly (code ${res.code}): ${s025Excerpt(res.err)}`);
+  }
+  s025RequireTap(label, res.out, suite.plan, new Set([1]), { reference });
+  await s025Drain(container, label);
+  const counted = (await s025Deadlocks(container)) - deadlocksBefore;
+  if (counted !== 0) throw new Error(`${label}: PostgreSQL counted ${counted} deadlock(s); none was allowed.`);
+  log(`${label} OK: exactly the lock-order assertion failed; the other ${suite.plan - 1} passed with case A's descriptions.`);
+}
+
+/** Stop every probe session, whatever state it is in, and wait until all are gone. */
+async function s025Cleanup(container, live) {
+  // Server side first: a psql blocked on a lock does not notice its client going away.
+  await dbScalar(container,
+    "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity " +
+      `WHERE starts_with(application_name, '${S025_APP}:') AND pid <> pg_backend_pid();`);
+  for (const handle of live) await killPsql(handle);
+  await s025Drain(container, "suite-025 lock-order probe cleanup");
+}
+
+/**
+ * DB-TEST-DEADLOCK-RELIABILITY-001B: cases A, B and C above, then cleanup and
+ * the proof that nothing was left behind, on every path.
+ */
+async function runSuite025LockOrderProbe(container) {
+  log("running suite-025 lock-order probe (positive control, deadlock and lock-guard negative controls)…");
+  const suite = readSuite025();
+  const withoutLock = s025WithoutLock(suite.src, suite.lockBlock);
+  const copies = { A: s025WithBarrier(suite.src), B: s025WithBarrier(withoutLock), C: withoutLock };
+
+  const before = await s025Footprint(container);
+  if (before.sessions !== 0 || before.barrier !== 0 || before.role !== 0 || before.users !== 0) {
+    throw new Error(`suite-025 lock-order probe: the database is not clean before the probe ` +
+      `(sessions ${before.sessions}, barrier locks ${before.barrier}, roles ${before.role}, fixture users ${before.users}).`);
+  }
+  const ids = JSON.parse(await dbScalar(container,
+    `SELECT json_build_object('papers', '${S025_COMPETITOR}'::regclass::oid::text, ` +
+      "'db', (SELECT oid::text FROM pg_database WHERE datname = current_database()))::text;"));
+
+  const live = new Set();
+  let primary = null;
+  try {
+    const reference = await s025CaseA(container, suite, copies.A, live);
+    await s025CaseB(container, suite, copies.B, ids, reference, live);
+    await s025CaseC(container, suite, copies.C, reference, live);
+  } catch (err) {
+    primary = err;
+  }
+
+  let cleanup = null;
+  try {
+    await s025Cleanup(container, live);
+    const after = await s025Footprint(container);
+    const changed = Object.keys(before).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+    if (changed.length !== 0) {
+      throw new Error(`suite-025 lock-order probe left residue: ${changed.map((k) =>
+        `${k} ${JSON.stringify(before[k])} -> ${JSON.stringify(after[k])}`).join("; ")}.`);
+    }
+  } catch (err) {
+    cleanup = err;
+  }
+  if (primary && cleanup) {
+    throw new AggregateError([primary, cleanup], "suite-025 lock-order probe failed, and so did its cleanup:");
+  }
+  if (primary) throw primary;
+  if (cleanup) throw cleanup;
+  log("suite-025 lock-order probe cleanup verified: no probe session, barrier lock, zz_025_noexec role, " +
+    "fixture user or trigger change remains; pgTAP state and catalog fingerprint unchanged.");
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
  * DATA-API-ACL-RECONCILIATION-001 — hosted-Production ACL parity lane
  * ═══════════════════════════════════════════════════════════════════════════
  *
@@ -7567,6 +8181,10 @@ async function cmdDbTests() {
     await runPreferenceLockProbe(container);
     await runAclParityProbe(container);
     await runMigrationCutoverProbe(container);
+    // DB-TEST-DEADLOCK-RELIABILITY-001B. Suite 025's lock order, raced against
+    // a real VACUUM: the committed suite (positive control) and copies without
+    // its LOCK (deadlock and lock-guard negative controls).
+    await runSuite025LockOrderProbe(container);
     await assertNoResidue(container, pgtapBefore, catalogBefore);
 
     // DATA-API-ACL-RECONCILIATION-001. Runs LAST because it resets the database
