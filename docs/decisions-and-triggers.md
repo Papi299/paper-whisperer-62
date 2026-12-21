@@ -663,6 +663,8 @@ The selection between Paddle and Lemon Squeezy is the topic of a separate small 
 
 *Reconsider required `db-tests` if* recurring false-red or infrastructure failures materially disrupt merges; `DB Tests` becomes cloud- or secret-dependent; its check identity (`db-tests`, app `15368`) changes; its runtime materially expands; or its test architecture is replaced.
 
+*2026-12-21:* the first merged-`main` failure of `db-tests` (`bc19efff`, PR #404) was a deadlock caused by suite `025`'s own lock order: a test-design defect, neither a product defect nor an infrastructure failure, and a single occurrence rather than a recurring pattern. It does not meet the trigger above; its cause and fix are C61.
+
 ## Product feature architecture (2026-08-23)
 
 ### C31. PubMed Search discovers PMIDs; the existing identifier importer imports them (2026-08-23)
@@ -2298,3 +2300,56 @@ Broader access — another account, BYOK, multi-user or commercial use — still
 - the canary or later use shows Consensus refusing, or ignoring, a filter on the owner's plan;
 - Consensus documents different parameter names or study-design values — notably the `exclude_preprints` / `excludePreprints` discrepancy recorded in [deployment.md](deployment.md) §7f;
 - a request for a study design outside the four-value allowlist, which needs the same two-source evidence or an owner-authorized live check.
+
+## Test reliability (2026-12-21)
+
+### C61. A test transaction takes the strongest lock it needs on a table before it changes that table's catalog row, and a failure inside a test workload is diagnosed, never retried automatically (2026-12-21)
+
+**Status: decided 2026-12-21.** `DB-TEST-DEADLOCK-RELIABILITY-001A` diagnosed the failure, and `-001B` delivers the fix together with this entry. The change is test-only: suite `025` and the `db-tests` harness (`scripts/e2e-local.mjs`). No migration, application code, Edge Function, workflow, Supabase configuration or dependency changes, so there is nothing to deploy.
+
+**What happened.** On merged `main` at `bc19efff` (PR #404), DB Tests failed on attempt 1: suite `025` stopped with `40P01` in section 3, its trigger sensitivity control. The owner separately authorized a re-run of the failed job, which passed ([deployment.md](deployment.md) §17.4, [pfa-c03-staging-and-security-test-plan.md](pfa-c03-staging-and-security-test-plan.md) §17.4).
+
+**The mechanism, reproduced.** 001A reproduced the failure locally, on the PostgreSQL 17.6 image the pinned Supabase CLI starts in CI, with its CI signature: the same two-edge DETAIL and CONTEXT, 15 assertions passed, psql exit 3.
+
+1. Suite `025` grants a probe role SELECT and UPDATE on twelve tables. The GRANT rewrites each table's `pg_class` row and takes no lock on the table.
+2. Since PostgreSQL 17.1, a VACUUM or ANALYZE ends with an in-place update of the table's `pg_class` row. That update waits for any open transaction that has changed the row, and meanwhile the VACUUM or ANALYZE still holds SHARE UPDATE EXCLUSIVE on the table.
+3. Section 3 then runs `ALTER TABLE … DISABLE TRIGGER`, which needs SHARE ROW EXCLUSIVE. That conflicts with SHARE UPDATE EXCLUSIVE, so each transaction waits for the other, and PostgreSQL aborts one of them with `40P01`.
+
+A manual VACUUM, a manual ANALYZE and a real autovacuum worker each closed the cycle. With autovacuum alone, under amplified conditions, the committed suite failed in all 38 runs that started while a worker was vacuuming `public.papers`.
+
+**What is not known.** The DB Tests job keeps no database server log, so the CI session on the other side of the deadlock (process 467) cannot be identified from CI data. Every other candidate was ruled out, and an autovacuum worker on `public.papers` fits the signature. That is a high-confidence hypothesis, not a confirmed fact. How often the race happens in CI cannot be measured either: this is the only failure of `025` in about 220 DB Tests jobs, and the race's other outcomes, in which the autovacuum worker is aborted as the deadlock victim or is cancelled, leave nothing in the job's output.
+
+**Decision.**
+
+- **Lock first.** Directly after `BEGIN`, suite `025` takes `LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE` on exactly the twelve tables its `t025_rows` fixture names, before its fixtures, its GRANT and section 3. That is the strongest mode it needs on them, so it never upgrades a lock while a rewritten `pg_class` row is open. A VACUUM or ANALYZE that already holds one of the tables can only delay the LOCK, because the suite has changed nothing yet. One that starts later cannot get its lock until the suite rolls back: a manual VACUUM or ANALYZE waits for it, while autovacuum asks for its lock conditionally and skips the table until a later cycle (an anti-wraparound autovacuum waits instead).
+- **A guard assertion.** Before the GRANT, the suite records every relation lock its backend holds in SHARE ROW EXCLUSIVE mode, and every lock held on the twelve tables in a mode that conflicts with SHARE UPDATE EXCLUSIVE. Its new first assertion requires exactly SHARE ROW EXCLUSIVE, granted, held by the suite's own backend, on exactly the `t025_rows` tables, compared by schema-qualified name. The plan goes from 33 to 34, and the 33 earlier assertions are unchanged and keep their order.
+- **A regression probe.** A sequential pgTAP run cannot show that the order matters, because nothing competes with it. So `runSuite025LockOrderProbe` (`scripts/e2e-local.mjs`, part of `npm run test:db:local`) races copies of the committed suite, held at an advisory-lock barrier before section 3, against a real `VACUUM (TRUNCATE false) public.papers`:
+  - **A, positive control:** the committed suite holds its locks, and the VACUUM waits for the relation lock, not for the suite's transaction. Released, all 34 assertions pass and no deadlock is counted.
+  - **B, deadlock negative control:** with only the LOCK removed, the VACUUM holds its lock and waits for the suite's transaction. Released, the suite asks for SHARE ROW EXCLUSIVE, and PostgreSQL must report exactly that two-edge cycle as one `40P01` and count one deadlock. Either transaction may be the one aborted, and the other must complete. Any other ending is reported as a harness failure, not as the induced deadlock.
+  - **C, guard negative control:** with only the LOCK removed and no competitor, exactly the guard assertion fails.
+
+  Every wait has a deadline and ends on a state the probe observes in the server's catalogs and statistics views (`pg_locks`, `pg_stat_activity`, `pg_stat_user_tables`, `pg_class`) or in a session's own output or exit. No fixed-time wait stands in for a state, nothing is retried, and `deadlock_timeout` is left alone. Autovacuum stays enabled: before B and C the probe vacuums and analyzes the twelve tables, then waits until none of them has dead tuples, inserts or changes that autovacuum's vacuum or analyze thresholds would act on. Every session the probe starts is cleaned up on every path, and the probe then proves that it left nothing behind.
+- **The rule for every suite.** A test transaction that changes a committed table's catalog row (GRANT, REVOKE and similar) must already hold the strongest lock it will take on that table. This follows PostgreSQL's advice that "the first lock acquired on an object in a transaction is the most restrictive mode that will be needed for that object", and the same principle as the derived cutover lock order in C37.
+
+**A failure inside a test workload is never retried automatically.** An assertion failure, an SQL error such as this `40P01`, or a timeout inside a suite or a lane is diagnosed on its own evidence, and a passing re-run does not make it a transient. Only an environment bring-up failure before the workload starts may be re-run on the same commit, with nothing changed and both attempts recorded ([pfa-c03-staging-and-security-test-plan.md](pfa-c03-staging-and-security-test-plan.md) §17.4). Any other re-run of a failed required job is an explicit owner decision, as PR #404's was. This deadlock was a test-design defect; that does not make every future `40P01` one.
+
+**Rejected alternatives:**
+
+- taking the LOCK just before the GRANT: a lock upgrade after the fixture inserts would remain;
+- reordering the suite, or moving section 3 into its own suite: the GRANT still has to come before the DISABLE;
+- column-level grants, or `session_replication_role` in place of DISABLE TRIGGER: they change or weaken what is tested;
+- turning autovacuum off, or vacuuming before the run: a manual VACUUM still deadlocks, and a worker can still start during the suite;
+- retrying the suite, raising `deadlock_timeout` or setting `lock_timeout`: retrying is prohibited, and the others only move the victim or turn the deadlock into a timeout;
+- a committed set-up outside the suite's transaction: it breaks the rule that every suite is one transaction that rolls back;
+- taking SHARE UPDATE EXCLUSIVE or ACCESS EXCLUSIVE first: the first still upgrades later, and the second is stronger than needed.
+
+**Deferred, each needing its own authorization:**
+
+- **a lock-order audit of the migrations.** A migration that GRANTs or REVOKEs on a table and later, in the same transaction, takes a lock that conflicts with VACUUM on it could meet autovacuum the same way. The migrations have not been scanned for this;
+- **keeping the database server log when DB Tests fails**, as a job artifact once its contents have been reviewed, so that the other session in a future failure can be identified.
+
+**Re-evaluation triggers:**
+
+- any suite or lane fails with `40P01` again;
+- a PostgreSQL release changes when VACUUM or ANALYZE waits for its `pg_class` update. Probe case B would then stop deadlocking and fail, and its negative control would need to be re-derived, not deleted;
+- a suite needs a GRANT or REVOKE before it can know which tables it will lock.
