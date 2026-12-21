@@ -9,6 +9,15 @@
 --     `openai/gpt-6.1-sol` — selectable AND open to manual reasoning — at
 --     final sort positions 50 / 60 / 70.
 --
+-- AI-MODEL-CATALOG-REFRESH-002D (20261220215316) later retired
+-- `openai/gpt-6.1-sol` and opened `openai/gpt-6.2-sol` at 70 in its place, after
+-- moving every saved preference across at its saved level (suite 035). This
+-- suite still asserts the FINAL catalog, so wherever Phase D left GPT-6.1 Sol it
+-- now names GPT-6.2 Sol. What Phase D itself left — GPT-6.1 Sol open at 70 — is
+-- asserted by the unedited copy of this file in
+-- `supabase/tests/catalog_checkpoints/20261001092335/`, which
+-- `runCatalogCutoverLane` runs at exactly that migration.
+--
 -- ## Where the boundary with the older suites is
 --
 -- Every database suite runs against the FINAL migration state, so the catalog
@@ -25,7 +34,9 @@
 --     staging of them proved; their FLAGS moved here, because opening them is
 --     this migration's act;
 --   * 029 owns the cutover itself: the exact final list, the two retirements,
---     and what the setters and the resolver do once only the final seven exist.
+--     and what the setters and the resolver do once only the final seven exist;
+--   * 034 owns what GPT-6.2 Sol IS, and 035 the 002D cutover that put it where
+--     GPT-6.1 Sol stood.
 --
 -- ## The property this suite exists to defend
 --
@@ -155,68 +166,64 @@ SELECT plan(69);
 -- 1. The final catalog, exactly — asserted before any fixture exists
 -- ════════════════════════════════════════════════════════════════════════════
 --
--- "Final" is what THIS cutover left. AI-MODEL-CATALOG-REFRESH-002A has since
--- staged one more row (suite 034), so the assertions that would count it read the
--- catalog without it. It is set aside by its exact id and nothing looser: any
--- other extra row, or a change to one of the seven, still fails here.
+-- "Final" is what this cutover and the 002D cutover left between them: seven
+-- rows, with GPT-6.2 Sol at 70 where Phase D opened GPT-6.1 Sol. Nothing is set
+-- aside any more — the row 002A staged is one of the seven — so any extra row,
+-- or a change to one of the seven, fails here.
 
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'), 7,
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
   'the catalog holds exactly seven rows after the cutover');
 
 -- Ordered by the two keys the Settings control itself orders by, so this is the
 -- order a user actually sees.
 SELECT is(
-  (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id <> 'openai/gpt-6.2-sol'),
+  (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
   'catalog ids are exactly the approved seven, ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5, Sol');
 SELECT is(
-  (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id <> 'openai/gpt-6.2-sol'),
+  (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['gemini-3.5-flash','gemini-3.6-flash','gemini-3.7-flash','gemini-3.8-flash',
-        'claude-sonnet-5-5','claude-opus-5-5','gpt-6.1-sol'],
+        'claude-sonnet-5-5','claude-opus-5-5','gpt-6.2-sol'],
   'provider model strings are exactly the seven approved wire models');
 SELECT is(
-  (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id <> 'openai/gpt-6.2-sol'),
+  (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['Gemini 3.5 Flash','Gemini 3.6 Flash','Gemini 3.7 Flash','Gemini 3.8 Flash',
-        'Claude Sonnet 5.5','Claude Opus 5.5','GPT-6.1 Sol'],
+        'Claude Sonnet 5.5','Claude Opus 5.5','GPT-6.2 Sol'],
   'display names are exactly the seven approved labels');
 SELECT is(
-  (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id <> 'openai/gpt-6.2-sol'),
+  (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['google','google','google','google','anthropic','anthropic','openai'],
   'each final model names one of the three registered provider adapters');
 -- Renumbered, deliberately: Phase D normalizes the paid rows to 50/60/70 now
--- that the two rows that held 50 and 60 are gone.
+-- that the two rows that held 50 and 60 are gone. 002D moved GPT-6.2 Sol from
+-- its staged 80 to the 70 that GPT-6.1 Sol vacated.
 SELECT is(
-  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id <> 'openai/gpt-6.2-sol'),
+  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY[10,20,30,40,50,60,70],
   'final sort positions are exactly 10 / 20 / 30 / 40 / 50 / 60 / 70');
 
 -- The three flags, each stated on its own so a failure names the property.
 SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog),
   'all seven final models are enabled');
-SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'),
+SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog),
   'all seven final models are selectable — the staged/current split is closed');
-SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'),
+SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog),
   'all seven final models are open to manual reasoning');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE enabled AND selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
   'the offered list is exactly the seven final models, in final order');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE reasoning_selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
   'manual reasoning is open on exactly the seven final models');
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -237,8 +244,7 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- leave the catalog at nine rows, which §1 already forbids — stated separately
 -- because "hidden" is the specific outcome this cutover rejected.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE (NOT enabled OR NOT selectable OR NOT reasoning_selectable)
-              AND id <> 'openai/gpt-6.2-sol'),
+            WHERE NOT enabled OR NOT selectable OR NOT reasoning_selectable),
   0, 'no row survives in a hidden, disabled or closed state');
 
 -- `off` and `none` left the product with the rows that offered them. Both are
@@ -283,24 +289,26 @@ SELECT is(
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
-        = ('openai/gpt-6.1-sol','openai','gpt-6.1-sol','GPT-6.1 Sol',
+        = ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',
            true,true,70,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
-  1, 'GPT-6.1 Sol is activated exactly as approved, at 70');
+  1, 'GPT-6.2 Sol holds 70, where Phase D opened GPT-6.1 Sol, exactly as approved');
 
 -- Their reasoning metadata is the Phase-A metadata, untouched by activation —
--- which is what makes the Phase-C evidence still describe these rows.
+-- which is what makes the Phase-C evidence still describe these rows. GPT-6.2
+-- Sol lists the same, as 002A staged it, which is what let 002D carry each saved
+-- GPT-6.1 Sol level across unchanged.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol')
+            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol')
               AND reasoning_levels = ARRAY['low','medium','high','xhigh','max']),
-  3, 'each replacement still exposes exactly low, medium, high, xhigh, max — in that order');
+  3, 'each paid row still exposes exactly low, medium, high, xhigh, max — in that order');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol')
+            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol')
               AND auto_analyze_reasoning_level = 'low'),
-  3, 'Automatic Analyze is still low on every replacement');
+  3, 'Automatic Analyze is still low on every paid row');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol')
+            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol')
               AND auto_suggest_reasoning_level = 'medium'),
-  3, 'Automatic Suggest is still medium on every replacement');
+  3, 'Automatic Suggest is still medium on every paid row');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 4. The four Gemini rows are untouched
@@ -343,7 +351,7 @@ SELECT throws_ok(
 SELECT throws_ok(
   $q$UPDATE public.ai_model_catalog
         SET reasoning_levels = ARRAY['ultra','low','medium','high','xhigh','max']
-      WHERE id = 'openai/gpt-6.1-sol'$q$,
+      WHERE id = 'openai/gpt-6.2-sol'$q$,
   '23514', NULL,
   'an invented level still cannot become a catalog reasoning level');
 
@@ -416,8 +424,8 @@ SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/cl
   'ok', 'the setter accepts Claude Sonnet 5.5 — closed during staging, open now');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-opus-5-5'),
   'ok', 'the setter accepts Claude Opus 5.5');
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-6.1-sol'),
-  'ok', 'the setter accepts GPT-6.1 Sol');
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-6.2-sol'),
+  'ok', 'the setter accepts GPT-6.2 Sol, in GPT-6.1 Sol''s place');
 
 -- ── And refuses both retired ids, as models that do not exist ──────────────
 -- `unknown_model`, not `model_disabled` or `model_not_selectable`: the rows are
@@ -428,7 +436,7 @@ SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/cl
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-5.6-terra'),
   'unknown_model', 'the setter refuses the retired GPT-5.6 Terra as unknown');
 SELECT is(pg_temp.pair('e2900000-0000-0000-0000-000000000001'::uuid),
-  'openai/gpt-6.1-sol:AUTOMATIC',
+  'openai/gpt-6.2-sol:AUTOMATIC',
   'the two refusals left the caller''s saved pair exactly where the last accepted call put it');
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -457,14 +465,14 @@ SELECT is(pg_temp.sweep('e2900000-0000-0000-0000-000000000001', pg_temp.forbidde
   pg_temp.all_refused('anthropic/claude-opus-5-5', 'max', pg_temp.forbidden_levels()),
   'Claude Opus 5.5 refuses off, none and minimal as unsupported, keeping max');
 
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-6.1-sol'),
-  'ok', 'pinning GPT-6.1 Sol for the reasoning sweep');
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-6.2-sol'),
+  'ok', 'pinning GPT-6.2 Sol for the reasoning sweep');
 SELECT is(pg_temp.sweep('e2900000-0000-0000-0000-000000000001', pg_temp.paid_levels()),
-  pg_temp.all_ok('openai/gpt-6.1-sol', pg_temp.paid_levels()),
-  'GPT-6.1 Sol accepts low, medium, high, xhigh and max');
+  pg_temp.all_ok('openai/gpt-6.2-sol', pg_temp.paid_levels()),
+  'GPT-6.2 Sol accepts low, medium, high, xhigh and max');
 SELECT is(pg_temp.sweep('e2900000-0000-0000-0000-000000000001', pg_temp.forbidden_levels()),
-  pg_temp.all_refused('openai/gpt-6.1-sol', 'max', pg_temp.forbidden_levels()),
-  'GPT-6.1 Sol refuses off, none and minimal as unsupported, keeping max');
+  pg_temp.all_refused('openai/gpt-6.2-sol', 'max', pg_temp.forbidden_levels()),
+  'GPT-6.2 Sol refuses off, none and minimal as unsupported, keeping max');
 
 -- An arbitrary string, and the literal `automatic`, are refused by the
 -- canonical-vocabulary gate BEFORE the catalog is consulted.
@@ -476,7 +484,7 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-
   $q$SELECT cleared::text FROM public.clear_current_user_ai_reasoning()$q$),
   'true', 'Automatic is reached by clearing, and still works on a final paid row');
 SELECT is(pg_temp.pair('e2900000-0000-0000-0000-000000000001'::uuid),
-  'openai/gpt-6.1-sol:AUTOMATIC',
+  'openai/gpt-6.2-sol:AUTOMATIC',
   'the clear kept the pinned model and returned reasoning to Automatic');
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -512,8 +520,10 @@ SELECT is(
   'anthropic/claude-sonnet-5-5@xhigh',
   'the shape a migrated Sonnet preference lands in resolves to claude-sonnet-5-5 at its preserved level');
 
+-- Phase D moved a Terra `none` preference to GPT-6.1 Sol on Automatic; 002D then
+-- moved it, still on Automatic, to GPT-6.2 Sol.
 UPDATE public.user_ai_preferences
-   SET preferred_model_id = 'openai/gpt-6.1-sol', preferred_reasoning_level = NULL
+   SET preferred_model_id = 'openai/gpt-6.2-sol', preferred_reasoning_level = NULL
  WHERE user_id = 'e2900000-0000-0000-0000-000000000001';
 SELECT is(
   (SELECT c.provider || '/' || c.provider_model || '@'
@@ -521,8 +531,8 @@ SELECT is(
      FROM public.user_ai_preferences p
      JOIN public.ai_model_catalog c ON c.id = p.preferred_model_id
     WHERE p.user_id = 'e2900000-0000-0000-0000-000000000001' AND c.enabled),
-  'openai/gpt-6.1-sol@low/medium',
-  'the shape a migrated Terra `none` preference lands in resolves to Sol on Automatic low / medium');
+  'openai/gpt-6.2-sol@low/medium',
+  'the shape a migrated Terra `none` preference lands in after both cutovers resolves to GPT-6.2 Sol on Automatic low / medium');
 
 UPDATE public.user_ai_preferences
    SET preferred_model_id = 'anthropic/claude-opus-5-5', preferred_reasoning_level = NULL
@@ -558,7 +568,7 @@ SELECT is(
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.1-sol}',
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
   'a signed-in user is offered exactly the seven final models, in final order');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000002'),
   $q$SELECT count(*)::text FROM public.ai_model_catalog
@@ -572,7 +582,7 @@ SELECT is(pg_temp.errcode_as('anon','',
   $q$SELECT count(*) FROM public.ai_model_catalog$q$),
   '42501', 'anon still cannot reach the catalog at all');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000001'),
-  $q$UPDATE public.ai_model_catalog SET selectable = false WHERE id = 'openai/gpt-6.1-sol'$q$),
+  $q$UPDATE public.ai_model_catalog SET selectable = false WHERE id = 'openai/gpt-6.2-sol'$q$),
   '42501', 'an entitled user cannot close a final model by writing the catalog');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000001'),
   $q$DELETE FROM public.ai_model_catalog WHERE id = 'anthropic/claude-opus-5-5'$q$),

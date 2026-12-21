@@ -1,25 +1,28 @@
--- AI-MODEL-CATALOG-REFRESH-002A suite 034: GPT-6.2 Sol, staged.
+-- AI-MODEL-CATALOG-REFRESH-002A suite 034: GPT-6.2 Sol.
 --
--- Owns the one row 20261216221906 inserted: what it is, that staging it moved
--- nothing a user can see or choose, and that no client role can reach it. The
--- older catalog suites keep their own subjects — 012 still owns the catalog as a
--- list, and 028/029 still describe what the 001 refresh left, setting this one
--- row aside by its exact id.
+-- Owns the one row 20261216221906 inserted: what it is, and that no client role
+-- can point an account at it except through the setters. The older catalog
+-- suites keep their own subjects — 012 still owns the catalog as a list, and
+-- 028/029 still describe what the 001 refresh left.
 --
--- ## The property this suite exists to defend
+-- ## Staged, then opened
 --
--- The row is ENABLED, because a canary has to route to it, and it is refused at
--- every client entry point: the model setter, the reasoning setter, and a direct
--- write to either table. So only an operator can point an account at it.
+-- 20261216221906 staged the row ENABLED, so a canary could route to it, and
+-- refused it at every client entry point: the model setter, the reasoning
+-- setter, and a direct write to either table. 20261220215316 (002D) then moved
+-- every saved GPT-6.1 Sol preference onto it, retired GPT-6.1 Sol and opened this
+-- row at 70. The staging gates in §3–§5 are therefore historical: this suite
+-- asserts their inverted form, and suite 035 owns that cutover end to end. The
+-- staged form itself, every gate included, is asserted by the unedited copy of
+-- this file in `supabase/tests/catalog_checkpoints/20261216221906/`, which
+-- `runCatalogStagingLane` runs on a populated database at exactly that
+-- migration.
 --
--- When a later cutover opens the row, §3 and §4 are what must change with it.
---
--- What a replay against an EMPTY database cannot show — that the migration leaves
--- real preferences, entitlements, counters, credits and telemetry alone, and that
--- it refuses a catalog it was not reviewed against — is proved by the populated
--- lane in `scripts/e2e-local.mjs` (`runCatalogStagingLane`), which then runs this
--- same file on that populated database. Nothing here may therefore assume an
--- empty table.
+-- What a replay against an EMPTY database cannot show — that the cutover moved
+-- each saved preference at its own level and left everything else alone — is
+-- proved by the populated lane in `scripts/e2e-local.mjs`
+-- (`runGpt62CutoverLane`), which then runs this same file on that populated
+-- database. Nothing here may therefore assume an empty table.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -89,17 +92,19 @@ $hlp$;
 SELECT plan(37);
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 1. The staged row, exactly
+-- 1. The row, exactly
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- Identity and reasoning metadata are what 002A staged; the two flags and the
+-- sort position are what 002D changed, and nothing else.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
         = ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',
-           true,false,80,ARRAY['low','medium','high','xhigh','max'],'low','medium',false)),
-  1, 'GPT-6.2 Sol is staged exactly as reviewed: enabled, not selectable, reasoning closed, at 80');
+           true,true,70,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
+  1, 'GPT-6.2 Sol is open exactly as approved: enabled, selectable, reasoning open, at 70');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider_model = 'gpt-6.2-sol' OR id ILIKE '%gpt-6.2%' OR display_name ILIKE '%GPT-6.2%'),
   1, 'it is the only row naming GPT-6.2 in any form');
@@ -109,7 +114,7 @@ SELECT ok((SELECT NOT reasoning_levels && ARRAY['none','off','minimal'] FROM pub
   'it lists no level the provider rejects');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 2. The seven live rows are unchanged, as whole rows
+-- 2. The six other rows are unchanged, as whole rows
 -- ════════════════════════════════════════════════════════════════════════════
 
 SELECT is(
@@ -128,44 +133,42 @@ SELECT is(
       ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',true,true,50,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',true,true,60,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('openai/gpt-6.1-sol','openai','gpt-6.1-sol','GPT-6.1 Sol',true,true,70,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
-  7, 'the seven live rows are exactly as the 001 cutover left them, GPT-6.1 Sol included');
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 8,
-  'and with the staged row they are the whole catalog');
+  6, 'the six other live rows are exactly as the 001 cutover left them');
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
+  'and with GPT-6.2 Sol they are the whole catalog — GPT-6.1 Sol is gone');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 3. What a signed-in user is offered
 -- ════════════════════════════════════════════════════════════════════════════
 
 -- Read as `authenticated`, with the predicates the Settings controls filter on.
--- The staged row's metadata is readable, as every catalog row's is; what matters
--- is that neither list contains it.
+-- While staged, neither list contained the row; now it stands last in both,
+-- where GPT-6.1 Sol stood, so the lists keep their length and order.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.1-sol}',
-  'the models offered are exactly the seven live ones, in their existing order');
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
+  'the models offered are the seven, with GPT-6.2 Sol where GPT-6.1 Sol was');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE reasoning_selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.1-sol}',
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
   'manual reasoning is open on exactly the same seven');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 4. No client role can reach the staged model
+-- 4. Only the setters can point an account at it
 -- ════════════════════════════════════════════════════════════════════════════
 
 --
 -- Four accounts: entitled, unentitled, entitled but inactive, and one whose
--- preference an operator wrote.
+-- preference arrives the way the cutover writes it.
 
 INSERT INTO auth.users (id, email) VALUES
   ('e3400000-0000-0000-0000-000000000001','suite034-entitled@paperlume.test'),
   ('e3400000-0000-0000-0000-000000000002','suite034-unentitled@paperlume.test'),
   ('e3400000-0000-0000-0000-000000000003','suite034-inactive@paperlume.test'),
-  ('e3400000-0000-0000-0000-000000000004','suite034-operator-pinned@paperlume.test');
+  ('e3400000-0000-0000-0000-000000000004','suite034-moved@paperlume.test');
 UPDATE public.user_entitlements
    SET plan = 'pro', plan_status = 'active', ai_model_selection_enabled = true
  WHERE user_id IN ('e3400000-0000-0000-0000-000000000001', 'e3400000-0000-0000-0000-000000000004');
@@ -173,23 +176,24 @@ UPDATE public.user_entitlements
    SET plan = 'pro', plan_status = 'past_due', ai_model_selection_enabled = true
  WHERE user_id = 'e3400000-0000-0000-0000-000000000003';
 
--- A saved pair that every refusal below must leave alone.
+-- The staged form refused this model and kept GPT-6.1 Sol choosable. Inverted:
+-- the model it replaced is gone, and this one is an ordinary choice.
 SELECT is(pg_temp.set_model('e3400000-0000-0000-0000-000000000001','openai/gpt-6.1-sol'),
-  'ok', 'GPT-6.1 Sol is still selectable while its replacement is staged');
-SELECT is(pg_temp.set_level('e3400000-0000-0000-0000-000000000001','xhigh'),
-  'ok', 'and still accepts a manual level');
+  'unknown_model', 'the model it replaced is refused as one that does not exist');
 SELECT is(pg_temp.set_model('e3400000-0000-0000-0000-000000000001','openai/gpt-6.2-sol'),
-  'model_not_selectable', 'an entitled caller is refused the staged model');
--- The setter takes a catalog id, so the bare wire name is no way around it.
+  'ok', 'an entitled caller can now choose it');
+SELECT is(pg_temp.set_level('e3400000-0000-0000-0000-000000000001','xhigh'),
+  'ok', 'and a manual level on it');
+-- The setter takes a catalog id, so the bare wire name is no way in either.
 SELECT is(pg_temp.set_model('e3400000-0000-0000-0000-000000000001','gpt-6.2-sol'),
-  'unknown_model', 'the bare provider model name is refused too');
-SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000001'::uuid), 'openai/gpt-6.1-sol:xhigh',
-  'both refusals left the saved pair untouched');
+  'unknown_model', 'the bare provider model name is refused');
+SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000001'::uuid), 'openai/gpt-6.2-sol:xhigh',
+  'the refusals left the saved pair exactly where the accepted calls put it');
 
 SELECT is(pg_temp.set_model('e3400000-0000-0000-0000-000000000002','openai/gpt-6.2-sol'),
-  'not_entitled', 'an unentitled caller is refused at the entitlement gate');
+  'not_entitled', 'an unentitled caller is still refused at the entitlement gate');
 SELECT is(pg_temp.set_model('e3400000-0000-0000-0000-000000000003','openai/gpt-6.2-sol'),
-  'inactive_entitlement', 'an entitled caller whose plan is not active is refused');
+  'inactive_entitlement', 'an entitled caller whose plan is not active is still refused');
 SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000002'::uuid) || ' ' || pg_temp.pair('e3400000-0000-0000-0000-000000000003'::uuid), 'NO_ROW NO_ROW',
   'neither refusal created a preference');
 SELECT is(pg_temp.errcode_as('anon','',
@@ -204,28 +208,29 @@ SELECT is(pg_temp.errcode_as('anon','',
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000001'),
   $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'openai/gpt-6.2-sol'
       WHERE user_id = 'e3400000-0000-0000-0000-000000000001'$q$),
-  '42501', 'an entitled caller cannot point their own preference at it directly');
+  '42501', 'an entitled caller still cannot write their own preference directly');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000002'),
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
      VALUES ('e3400000-0000-0000-0000-000000000002','openai/gpt-6.2-sol')$q$),
   '42501', 'nor insert a preference naming it');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000001'),
-  $q$UPDATE public.ai_model_catalog SET selectable = true, reasoning_selectable = true
+  $q$UPDATE public.ai_model_catalog SET selectable = false, reasoning_selectable = false
       WHERE id = 'openai/gpt-6.2-sol'$q$),
-  '42501', 'nor open the row');
+  '42501', 'nor close the row');
 SELECT is(pg_temp.errcode_as('service_role', '',
-  $q$UPDATE public.ai_model_catalog SET selectable = true WHERE id = 'openai/gpt-6.2-sol'$q$),
-  '42501', 'the service role an Edge Function holds cannot open it either');
-SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000001'::uuid), 'openai/gpt-6.1-sol:xhigh',
+  $q$UPDATE public.ai_model_catalog SET selectable = false WHERE id = 'openai/gpt-6.2-sol'$q$),
+  '42501', 'the service role an Edge Function holds cannot close it either');
+SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000001'::uuid), 'openai/gpt-6.2-sol:xhigh',
   'the saved pair is still exactly what the entitled caller chose');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 5. An operator-written preference routes to it, and stays on Automatic
+-- 5. A preference the cutover moved routes to it, and keeps working
 -- ════════════════════════════════════════════════════════════════════════════
 
 --
--- The canary path: the join the runtime resolver performs, with its `enabled`
--- requirement. The runtime half is pinned by gpt62SolStaging.test.ts.
+-- The shape 002D leaves an Automatic GPT-6.1 Sol preference in, written here by
+-- the table owner as the migration does. The join is the one the runtime
+-- resolver performs, with its `enabled` requirement.
 
 INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
 VALUES ('e3400000-0000-0000-0000-000000000004','openai/gpt-6.2-sol');
@@ -236,16 +241,17 @@ SELECT is(
      JOIN public.ai_model_catalog c ON c.id = p.preferred_model_id
     WHERE p.user_id = 'e3400000-0000-0000-0000-000000000004' AND c.enabled),
   'openai/gpt-6.2-sol@low/medium',
-  'an operator-written preference resolves to gpt-6.2-sol on Automatic low / medium');
+  'a moved Automatic preference resolves to gpt-6.2-sol on Automatic low / medium');
+-- Inverted from the staged form, which refused this as reasoning_not_selectable.
 SELECT is(pg_temp.set_level('e3400000-0000-0000-0000-000000000004','high'),
-  'reasoning_not_selectable', 'a manual level is refused even on an account already pinned to it');
-SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000004'::uuid), 'openai/gpt-6.2-sol:AUTOMATIC',
-  'and the refusal left that account on Automatic');
--- Leaving is always possible: clearing removes the row, so a canary account is
--- returned to the system default without an operator.
+  'ok', 'a manual level is now accepted on an account already on it');
+SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000004'::uuid), 'openai/gpt-6.2-sol:high',
+  'and saved with the model kept');
+-- Leaving is always possible: clearing removes the row, so the account returns to
+-- the system default without an operator.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000004'),
   $q$SELECT cleared::text FROM public.clear_current_user_ai_model()$q$),
-  'true', 'the pinned account can clear the preference itself');
+  'true', 'the account can clear the preference itself');
 SELECT is(pg_temp.pair('e3400000-0000-0000-0000-000000000004'::uuid), 'NO_ROW', 'which returns it to the system default');
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -300,7 +306,7 @@ SELECT is(
   'the four preference RPCs are executable by authenticated only');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 8. Telemetry attributes the staged model to itself
+-- 8. Telemetry attributes the model to itself
 -- ════════════════════════════════════════════════════════════════════════════
 
 --

@@ -154,17 +154,18 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 
 -- Nothing ELSE arrived under either provider: the catalog is the allowlist, so
 -- a stray sibling model would be a route nobody approved. Each provider's rows
--- are asserted as an exact set rather than as a count, and after Phase D those
--- sets are exactly the three replacements (suites 028 and 029) plus GPT-6.2 Sol,
--- which 002A staged beside the model it is meant to replace (suite 034).
+-- are asserted as an exact set rather than as a count. After Phase D those sets
+-- were exactly the three replacements (suites 028 and 029); 002A then staged
+-- GPT-6.2 Sol beside GPT-6.1 Sol, and 002D's cutover (20261220215316) retired
+-- GPT-6.1 Sol in its favour (suites 034 and 035), so the OpenAI set is one row.
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'anthropic'$$,
   ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
   'the anthropic rows are exactly the two Claude 5.5 models');
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'openai'$$,
-  ARRAY['openai/gpt-6.1-sol','openai/gpt-6.2-sol'],
-  'the openai rows are exactly GPT-6.1 Sol and the staged GPT-6.2 Sol');
+  ARRAY['openai/gpt-6.2-sol'],
+  'the openai row is exactly GPT-6.2 Sol, which replaced GPT-6.1 Sol');
 
 -- The provider/provider_model pair is what the adapter actually sends, so it is
 -- asserted exactly rather than by pattern — now for the successors.
@@ -172,25 +173,27 @@ SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'anthro
   'claude-sonnet-5-5', 'the Sonnet successor sends provider model claude-sonnet-5-5');
 SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'anthropic/claude-opus-5-5'),
   'claude-opus-5-5', 'the Opus row sends provider model claude-opus-5-5');
-SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'openai/gpt-6.1-sol'),
-  'gpt-6.1-sol', 'the Terra successor sends provider model gpt-6.1-sol');
+-- On the OpenAI side the successor is now GPT-6.2 Sol: Terra's own successor,
+-- GPT-6.1 Sol, was retired by 002D.
+SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'openai/gpt-6.2-sol'),
+  'gpt-6.2-sol', 'the OpenAI successor sends provider model gpt-6.2-sol');
 SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'anthropic/claude-sonnet-5-5'),
   'Claude Sonnet 5.5', 'the Sonnet successor carries its approved label');
-SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'openai/gpt-6.1-sol'),
-  'GPT-6.1 Sol', 'the Terra successor carries its approved label');
+SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'openai/gpt-6.2-sol'),
+  'GPT-6.2 Sol', 'the OpenAI successor carries its approved label');
 
 -- ── enabled AND selectable, on every paid row that remains ─────────────────
 -- `enabled` is still asserted separately from `selectable` because they still
 -- mean different things: `enabled` is what makes a saved preference ROUTABLE,
 -- `selectable` is what lets a user acquire that preference in the first place.
--- Phase D made both true for every paid row at once; staging GPT-6.2 Sol makes it
--- the one exception, named here rather than allowed for.
+-- Phase D made both true for every paid row at once. Staged GPT-6.2 Sol was the
+-- one exception until 002D opened it, so the claim is again every paid row.
 SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog
             WHERE provider <> 'google'),
   'every remaining paid model is enabled, so a saved preference for one is routable');
-SELECT ok((SELECT bool_and(selectable = (id <> 'openai/gpt-6.2-sol')) FROM public.ai_model_catalog
+SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog
             WHERE provider <> 'google'),
-  'every paid model but the staged GPT-6.2 Sol is selectable, and GPT-6.2 Sol is not');
+  'every remaining paid model is selectable — 002D opened GPT-6.2 Sol, the last staged row');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. The C41 reasoning metadata, exactly and in order
@@ -220,9 +223,9 @@ SELECT is((SELECT reasoning_levels FROM public.ai_model_catalog
   ARRAY['low','medium','high','xhigh','max'],
   'Claude Sonnet 5.5 reasoning levels are low/medium/high/xhigh/max, in order');
 SELECT is((SELECT reasoning_levels FROM public.ai_model_catalog
-            WHERE id = 'openai/gpt-6.1-sol'),
+            WHERE id = 'openai/gpt-6.2-sol'),
   ARRAY['low','medium','high','xhigh','max'],
-  'GPT-6.1 Sol reasoning levels are low/medium/high/xhigh/max, in order');
+  'GPT-6.2 Sol reasoning levels are low/medium/high/xhigh/max, in order');
 
 -- The spellings are still NOT interchangeable, and the guard is still worth
 -- stating: collapsing the vocabularies would let an adapter be handed the
@@ -237,10 +240,10 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- values; every successor uses the lowest tier it really offers.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND auto_analyze_reasoning_level = 'low'),
-  4, 'Automatic Analyze is low on every remaining paid model');
+  3, 'Automatic Analyze is low on every remaining paid model');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND auto_suggest_reasoning_level = 'medium'),
-  4, 'Automatic Suggest is medium on every remaining paid model');
+  3, 'Automatic Suggest is medium on every remaining paid model');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE auto_analyze_reasoning_level IN ('off','none')
                OR auto_suggest_reasoning_level IN ('off','none')),
@@ -258,7 +261,7 @@ SELECT is(
        true,true,50,ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',
        true,true,60,ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('openai/gpt-6.1-sol','openai','gpt-6.1-sol','GPT-6.1 Sol',
+      ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',
        true,true,70,ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
   3, 'each remaining paid row matches its approved metadata as a whole row');
 
@@ -374,11 +377,11 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-
   $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-5')$q$),
   'ok', 'the setter accepts the Sonnet successor for an entitled caller');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('openai/gpt-6.1-sol')$q$),
-  'ok', 'the setter accepts the Terra successor for an entitled caller');
+  $q$SELECT reason FROM public.set_current_user_ai_model('openai/gpt-6.2-sol')$q$),
+  'ok', 'the setter accepts the current OpenAI successor for an entitled caller');
 SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
             WHERE user_id = 'e8000000-0000-0000-0000-000000000001'),
-  'openai/gpt-6.1-sol', 'the caller''s saved model is now GPT-6.1 Sol');
+  'openai/gpt-6.2-sol', 'the caller''s saved model is now GPT-6.2 Sol');
 
 -- ── Entitlement is untouched by activation ────────────────────────────────
 -- The corollary that matters most: making a model choosable did not make
@@ -395,8 +398,8 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-
   $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-5')$q$),
   'not_entitled', 'an unentitled caller is refused Claude Sonnet 5.5 as not entitled');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000002'),
-  $q$SELECT saved::text FROM public.set_current_user_ai_model('openai/gpt-6.1-sol')$q$),
-  'false', 'an unentitled caller cannot save GPT-6.1 Sol either');
+  $q$SELECT saved::text FROM public.set_current_user_ai_model('openai/gpt-6.2-sol')$q$),
+  'false', 'an unentitled caller cannot save GPT-6.2 Sol either');
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
             WHERE user_id = 'e8000000-0000-0000-0000-000000000002'),
   0, 'the refused unentitled caller has no saved preference at all');
