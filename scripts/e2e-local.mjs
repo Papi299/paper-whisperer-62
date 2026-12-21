@@ -56,8 +56,12 @@
  */
 
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync, rmSync } from "node:fs";
-import { resolve, dirname } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  readFileSync, existsSync, rmSync, mkdtempSync, mkdirSync, copyFileSync, readdirSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { seedLocalStack } from "./e2e-local-seed.mjs";
 import {
@@ -1069,6 +1073,11 @@ async function assertDbTestFlags() {
   const up = await runCapture("supabase", ["migration", "up", "--help"]);
   if (up.code !== 0 || !/--local\b/.test(up.out)) {
     throw new Error("`supabase migration up` does not support --local; the hosted ACL parity lane cannot apply the migration under test.");
+  }
+  // The catalog lanes stop a replay at a historical checkpoint by pointing the
+  // CLI at a copy of the migrations folder that ends there (`migrationUpTo`).
+  if (!/--workdir\b/.test(up.out)) {
+    throw new Error("`supabase migration up` does not support --workdir; the catalog lanes cannot stop a replay at their checkpoint.");
   }
 }
 
@@ -5803,20 +5812,75 @@ const SVC_REFUSAL_CASES = [
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Catalog checkpoints — replaying to a migration that is no longer the newest
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// `supabase migration up` applies EVERY pending migration. Each catalog lane
+// below tests one migration as it stood when it was the newest: 001D's lane at
+// 20261001092335, 002A's at 20261216221906. A plain `migration up` would now
+// carry their populated databases straight past that point — 002D moves the
+// very GPT-6.1 Sol preferences 001D's lane checks. `migrationUpTo` stops the
+// replay at the checkpoint instead, and the lane runs the suite that described
+// the catalog AT that checkpoint: a frozen, byte-identical copy under
+// supabase/tests/catalog_checkpoints/<version>/, pinned by SHA-256 so it cannot
+// be edited into agreement with a later catalog. The suites in
+// supabase/tests/database/ describe the catalog after the newest migration.
+
+/**
+ * Apply the pending migrations up to and including `version`, and none after.
+ * Copies supabase/config.toml and those migration files into a temporary
+ * project folder and runs the same CLI against the same local database with
+ * `--workdir`: only the list of files is shorter. Callers assert the ledger.
+ * Returns runCapture's {code,out,err} when `capture`, else the exit code.
+ */
+async function migrationUpTo(version, { capture = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-local-checkpoint-"));
+  try {
+    const from = resolve(ROOT, "supabase/migrations");
+    const to = join(dir, "supabase", "migrations");
+    mkdirSync(to, { recursive: true });
+    copyFileSync(resolve(ROOT, "supabase/config.toml"), join(dir, "supabase", "config.toml"));
+    const files = readdirSync(from).filter((f) => /^\d{14}_.+\.sql$/.test(f) && f.slice(0, 14) <= version).sort();
+    if (!files.some((f) => f.startsWith(`${version}_`))) {
+      throw new Error(`migrationUpTo: there is no migration ${version} to stop at.`);
+    }
+    for (const f of files) copyFileSync(join(from, f), join(to, f));
+    const args = ["migration", "up", "--local", "--workdir", dir];
+    return capture ? await runCapture("supabase", args) : await runInherit("supabase", args);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Run a frozen checkpoint suite, refusing a copy that is not byte-identical to its pin. */
+async function runCheckpointSuite(rel, sha256) {
+  const abs = resolve(ROOT, rel);
+  if (!existsSync(abs)) throw new Error(`missing checkpoint suite ${rel}.`);
+  const got = createHash("sha256").update(readFileSync(abs)).digest("hex");
+  if (got !== sha256) {
+    throw new Error(`${rel} is not the frozen copy (sha256 ${got}, pinned ${sha256}); a checkpoint suite is never edited.`);
+  }
+  return runDbSuite(rel);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // AI-MODEL-CATALOG-REFRESH-001D (C59, Phase D) — populated cutover replay
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// Suite 029 asserts the FINAL seven-row catalog, but it cannot assert the
-// PREFERENCE MIGRATION: by the time any pgTAP suite runs, the cutover has
-// already replayed against an empty database, so there was nothing to migrate.
-// This lane supplies the missing half. It resets to the staged nine-row
-// baseline, seeds a saved preference at EVERY level each retiring row ever
-// offered, applies the real migration file through the real CLI, and checks
-// each mapping exactly — plus the refusal controls, which likewise need a
-// pre-cutover database to inject drift into.
+// Suite 029 asserted the seven-row catalog this cutover produced, but it could
+// not assert the PREFERENCE MIGRATION: by the time any pgTAP suite runs, the
+// cutover has already replayed against an empty database, so there was nothing
+// to migrate. This lane supplies the missing half. It resets to the staged
+// nine-row baseline, seeds a saved preference at EVERY level each retiring row
+// ever offered, applies the real migration file through the real CLI — and no
+// migration after it — and checks each mapping exactly, plus the refusal
+// controls, which likewise need a pre-cutover database to inject drift into.
+// Suite 029 has since been rewritten for the catalog 002D leaves, so this lane
+// runs the copy frozen at this checkpoint.
 const CUT_MIGRATION = "supabase/migrations/20261001092335_cutover_ai_model_catalog_refresh.sql";
 const CUT_BASELINE_VERSION = "20260930203613";
-const CUT_SUITE = "supabase/tests/database/029_ai_model_catalog_refresh_cutover.test.sql";
+const CUT_SUITE = "supabase/tests/catalog_checkpoints/20261001092335/029_ai_model_catalog_refresh_cutover.test.sql";
+const CUT_SUITE_SHA256 = "b82bfd2af071f46a7694ba4c47f321d11435f2b7a5a7b6feae250b203b8fde71";
 const CUT_UID = (n) => `ca700000-0000-0000-0000-0000000000${n}`;
 const CUT_VERSION = CUT_MIGRATION.split("/").pop().split("_")[0];
 
@@ -5970,7 +6034,7 @@ async function runCutoverRefusalControl(container, c) {
     if (injected === clean && injectedPrefs === cleanPrefs) {
       throw new Error(`catalog cutover lane (${c.id}): the injection changed neither the catalog nor any preference, so the control would prove nothing.`);
     }
-    const up = await runCapture("supabase", ["migration", "up", "--local"]);
+    const up = await migrationUpTo(CUT_VERSION, { capture: true });
     const said = `${up.out}\n${up.err}`;
     if (up.code === 0) {
       throw new Error(`catalog cutover lane (${c.id}): the migration ACCEPTED ${c.what}. It must refuse it before changing anything.`);
@@ -6048,11 +6112,14 @@ async function runCatalogCutoverLane() {
   log(`catalog cutover lane: seeded ${seededCount} preferences across ${users.length} accounts (one with none).`);
 
   // ── 2. Apply the real migration file, through the real CLI path ───────────
-  const upCode = await runInherit("supabase", ["migration", "up", "--local"]);
+  // …and nothing after it: the checkpoint is this cutover, not today's catalog.
+  const upCode = await migrationUpTo(CUT_VERSION);
   if (upCode !== 0) throw new Error("catalog cutover lane: `supabase migration up --local` failed on the populated database.");
   const applied = await dbScalar(container,
-    `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${CUT_VERSION}';`);
-  if (applied !== "1") throw new Error(`catalog cutover lane: ${CUT_VERSION} is not in the ledger after \`migration up\`.`);
+    `SELECT count(*)::text || '|' || max(version) FROM supabase_migrations.schema_migrations WHERE version >= '${CUT_VERSION}';`);
+  if (applied !== `1|${CUT_VERSION}`) {
+    throw new Error(`catalog cutover lane: the ledger after \`migration up\` is ${applied}, expected 1|${CUT_VERSION} (this cutover, and nothing after it).`);
+  }
 
   // ── 3. Every mapping, exactly ─────────────────────────────────────────────
   const want = CUT_PREF_MATRIX
@@ -6102,19 +6169,17 @@ async function runCatalogCutoverLane() {
     "(SELECT count(*)::text FROM public.ai_model_catalog WHERE enabled AND selectable AND reasoning_selectable) || '|' || " +
     "(SELECT count(*)::text FROM public.ai_model_catalog WHERE id IN ('anthropic/claude-sonnet-5','openai/gpt-5.6-terra')) " +
     "FROM public.ai_model_catalog;");
-  // `migration up` also applies what came after the cutover, so the eighth row is
-  // the one 002A staged — and it must not be among the seven open ones.
-  if (shape !== "8|7|0") {
-    throw new Error(`catalog cutover lane: after the cutover the catalog is ${shape}, expected 8|7|0 (rows|fully-open|retired-survivors).`);
+  if (shape !== "7|7|0") {
+    throw new Error(`catalog cutover lane: after the cutover the catalog is ${shape}, expected 7|7|0 (rows|fully-open|retired-survivors).`);
   }
-  const suite = await runDbSuite(CUT_SUITE);
+  const suite = await runCheckpointSuite(CUT_SUITE, CUT_SUITE_SHA256);
   if (!suite.passed) {
     throw new Error(
       `catalog cutover lane: ${CUT_SUITE} fails against the populated cutover ` +
         `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`,
     );
   }
-  log("catalog cutover lane: suite 029 passes against the POPULATED cutover, not only an empty replay.");
+  log("catalog cutover lane: suite 029, as frozen at this checkpoint, passes against the POPULATED cutover, not only an empty replay.");
 
   // ── 5. Refusal controls, each on a fresh staged baseline ─────────────────
   for (const c of CUT_REFUSAL_CASES) {
@@ -6126,9 +6191,16 @@ async function runCatalogCutoverLane() {
   const finalReset = await runInherit("supabase", ["db", "reset", "--local", "--no-seed"]);
   if (finalReset !== 0) throw new Error("catalog cutover lane: the final full reset failed.");
   const finalContainer = await resolveLocalDbContainer();
-  const finalShape = await dbScalar(finalContainer, "SELECT count(*)::text FROM public.ai_model_catalog;");
-  if (finalShape !== "8") throw new Error(`catalog cutover lane: the clean replay ends with ${finalShape} catalog rows, expected 8 (seven live, one staged).`);
-  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, clean replay ends at eight rows.`);
+  // After 002D: seven rows, all open, GPT-6.2 Sol at 70 and no retired model.
+  const finalShape = await dbScalar(finalContainer,
+    "SELECT count(*)::text || '|' || " +
+    "count(*) FILTER (WHERE enabled AND selectable AND reasoning_selectable)::text || '|' || " +
+    "count(*) FILTER (WHERE id IN ('anthropic/claude-sonnet-5','openai/gpt-5.6-terra','openai/gpt-6.1-sol'))::text || '|' || " +
+    "count(*) FILTER (WHERE id = 'openai/gpt-6.2-sol' AND sort_order = 70)::text FROM public.ai_model_catalog;");
+  if (finalShape !== "7|7|0|1") {
+    throw new Error(`catalog cutover lane: the clean replay ends as ${finalShape}, expected 7|7|0|1 (rows|fully-open|retired-survivors|GPT-6.2 Sol at 70).`);
+  }
+  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, clean replay ends at the seven-row catalog.`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6143,7 +6215,10 @@ async function runCatalogCutoverLane() {
 // then applies the real file through the real CLI to the same populated data.
 const STG_MIGRATION = "supabase/migrations/20261216221906_stage_gpt_6_2_sol_catalog_model.sql";
 const STG_BASELINE_VERSION = "20261017155445";
-const STG_SUITE = "supabase/tests/database/034_gpt_6_2_sol_catalog_staging.test.sql";
+// Suite 034 now describes the row as 002D opened it; this lane runs the copy
+// frozen at the staging checkpoint.
+const STG_SUITE = "supabase/tests/catalog_checkpoints/20261216221906/034_gpt_6_2_sol_catalog_staging.test.sql";
+const STG_SUITE_SHA256 = "8937f308dbd8d7477c93e35f10044a578157084c42bfb1ddfc8d79452b86a8c6";
 const STG_VERSION = STG_MIGRATION.split("/").pop().split("_")[0];
 const STG_UID = (n) => `ca800000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
 
@@ -6290,7 +6365,7 @@ async function runStagingRefusalControl(container, c) {
     if (stgWithout(injected, "rows").join("\n") === stgWithout(clean, "rows").join("\n")) {
       throw new Error(`catalog staging lane (${c.id}): the injection changed nothing the lane compares, so the control would prove nothing.`);
     }
-    const up = await runCapture("supabase", ["migration", "up", "--local"]);
+    const up = await migrationUpTo(STG_VERSION, { capture: true });
     const said = `${up.out}\n${up.err}`;
     if (up.code === 0) throw new Error(`catalog staging lane (${c.id}): the migration ACCEPTED ${c.what}. It must refuse it.`);
     if (!c.refusal.test(said)) {
@@ -6370,24 +6445,805 @@ async function runCatalogStagingLane() {
       throw new Error(`catalog staging lane: public.${table} is empty, so "unchanged" would prove nothing about it.`);
     }
   }
-  const up = await runInherit("supabase", ["migration", "up", "--local"]);
+  const up = await migrationUpTo(STG_VERSION);
   if (up !== 0) throw new Error("catalog staging lane: `supabase migration up --local` failed on the populated database.");
   const applied = await dbScalar(container,
-    `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${STG_VERSION}';`);
-  if (applied !== "1") throw new Error(`catalog staging lane: ${STG_VERSION} is not in the ledger after \`migration up\`.`);
+    `SELECT count(*)::text || '|' || max(version) FROM supabase_migrations.schema_migrations WHERE version >= '${STG_VERSION}';`);
+  if (applied !== `1|${STG_VERSION}`) {
+    throw new Error(`catalog staging lane: the ledger after \`migration up\` is ${applied}, expected 1|${STG_VERSION} (the staging, and nothing after it).`);
+  }
   const after = await stgState(container);
   if (!after.includes("staged|1")) throw new Error("catalog staging lane: the migration did not stage exactly one GPT-6.2 Sol row.");
   assertStgSame("staging changed something other than the new row.", stgWithout(before, "staged"), stgWithout(after, "staged"));
   log(`catalog staging lane: one row added; seven catalog rows, ${STG_PREFS.length} preferences, entitlements, counters, credits, telemetry, RLS, grants and functions unchanged.`);
 
-  const suite = await runDbSuite(STG_SUITE);
+  const suite = await runCheckpointSuite(STG_SUITE, STG_SUITE_SHA256);
   if (!suite.passed) {
     throw new Error(
       `catalog staging lane: ${STG_SUITE} fails against the populated database ` +
         `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`,
     );
   }
-  log(`catalog staging lane OK: ${STG_REFUSAL_CASES.length} refusal controls, populated replay exact, suite 034 passes on it.`);
+  log(`catalog staging lane OK: ${STG_REFUSAL_CASES.length} refusal controls, populated replay exact, suite 034 as frozen at this checkpoint passes on it.`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AI-MODEL-CATALOG-REFRESH-002D — populated GPT-6.2 Sol cutover replay
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Suites 034 and 035 assert the catalog 20261220215316 leaves, but by the time
+// any pgTAP suite runs, the cutover has replayed against an empty database:
+// there was no preference to move, no drift to refuse and no caller to race.
+// This lane resets once to the staged eight-row checkpoint, seeds a GPT-6.1 Sol
+// preference in each of the six shapes a setter could have saved together with
+// every table the cutover must leave alone, runs each refusal control on that
+// populated database, and then applies the real file through the real CLI
+// while callers use the preference RPCs against it.
+const SOL_MIGRATION = "supabase/migrations/20261220215316_cutover_gpt_6_2_sol_catalog_model.sql";
+const SOL_BASELINE_VERSION = "20261216221906";
+const SOL_VERSION = SOL_MIGRATION.split("/").pop().split("_")[0];
+// The suites that describe the final catalog and tolerate a populated database
+// (028 asserts empty tables, so it runs on the empty replay only).
+const SOL_SUITES = [
+  "supabase/tests/database/029_ai_model_catalog_refresh_cutover.test.sql",
+  "supabase/tests/database/034_gpt_6_2_sol_catalog_staging.test.sql",
+  "supabase/tests/database/035_gpt_6_2_sol_catalog_cutover.test.sql",
+];
+const SOL_UID = (n) => `ca900000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
+const SOL_PAPER = "ca9a0000-0000-0000-0000-000000000001";
+const SOL_PROJECT = "ca9b0000-0000-0000-0000-000000000001";
+const SOL_TAG = "ca9c0000-0000-0000-0000-000000000001";
+const SOL_OLD = "openai/gpt-6.1-sol";
+const SOL_NEW = "openai/gpt-6.2-sol";
+const SOL_GATE_KEY = 918273650; // the ledger gate's advisory key, distinct from every probe's.
+const SOL_GATE_MS = 30000;      // bound on reaching, and passing, the gate.
+
+/**
+ * Users 01–06: a GPT-6.1 Sol preference in each shape a setter could have
+ * saved — Automatic, and each level the row lists. Each must come out on
+ * GPT-6.2 Sol with the same owner, level and created_at.
+ */
+const SOL_MOVING = [null, "low", "medium", "high", "xhigh", "max"].map((level, i) => [i + 1, level]);
+/**
+ * Users 07–12: preferences that must come out byte-identical, updated_at
+ * included — the other providers, and two written straight onto the staged row
+ * the way the 002C canary preference was.
+ */
+const SOL_UNRELATED = [
+  [7, "google/gemini-3.5-flash", "minimal"],
+  [8, "google/gemini-3.8-flash", null],
+  [9, "anthropic/claude-sonnet-5-5", "xhigh"],
+  [10, "anthropic/claude-opus-5-5", null],
+  [11, SOL_NEW, null],
+  [12, SOL_NEW, "max"],
+];
+/** Users 13 and 14 have no preference, and must not gain one. */
+const SOL_NO_PREF = [13, 14];
+
+/**
+ * The concurrent callers (users 21–27), covering all four preference RPCs.
+ * Each makes one call while the migration holds its locks and has not
+ * committed. A `waitsOn` caller must be seen blocked BY the migration's
+ * backend — on that lock, holding `catalog` on ai_model_catalog while it
+ * waits — and return only after the commit; the last one must return before
+ * it. `result` and `final` are what each returns and leaves behind.
+ */
+const SOL_RACERS = [
+  {
+    n: 21, start: [SOL_OLD, "high"], what: "a GPT-6.1 Sol save over a saved GPT-6.1 Sol preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${SOL_OLD}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23503", final: `${SOL_NEW}:high`,
+  },
+  {
+    n: 22, start: null, what: "a GPT-6.1 Sol save by an account with no preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${SOL_OLD}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23503", final: "NO_ROW",
+  },
+  {
+    n: 23, start: ["google/gemini-3.7-flash", "low"], what: "a GPT-6.1 Sol save away from another model",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${SOL_OLD}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23503", final: "google/gemini-3.7-flash:low",
+  },
+  {
+    n: 24, start: [SOL_OLD, "low"], what: "a reasoning save on a GPT-6.1 Sol preference",
+    sql: "SELECT reason FROM public.set_current_user_ai_reasoning('max')",
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "",
+    result: "ok", final: `${SOL_NEW}:max`,
+  },
+  {
+    n: 25, start: [SOL_OLD, "medium"], what: "clearing a GPT-6.1 Sol preference",
+    sql: "SELECT reason FROM public.clear_current_user_ai_model()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: "NO_ROW",
+  },
+  {
+    n: 26, start: [SOL_OLD, "xhigh"], what: "returning a GPT-6.1 Sol preference to Automatic",
+    sql: "SELECT reason FROM public.clear_current_user_ai_reasoning()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: `${SOL_NEW}:AUTOMATIC`,
+  },
+  {
+    n: 27, start: ["google/gemini-3.8-flash", null], what: "choosing GPT-6.2 Sol before the commit",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${SOL_NEW}')`,
+    waitsOn: null, catalog: null,
+    result: "model_not_selectable", final: "google/gemini-3.8-flash:AUTOMATIC",
+  },
+];
+const SOL_RACER_LIST = SOL_RACERS.map((r) => `'${SOL_UID(r.n)}'`).join(",");
+
+/** Every table the cutover must not write, fingerprinted with and without timestamps. */
+const SOL_TABLES = [
+  "auth.users", "public.user_entitlements", "public.usage_counters", "public.usage_credits",
+  "public.internal_user_access", "public.ai_provider_usage_events", "public.papers", "public.projects",
+  "public.tags", "public.paper_projects", "public.paper_tags",
+];
+
+/**
+ * Everything the lane compares, one fact per line. `pref` and `cat` lines are
+ * whole rows ending in created_at|updated_at — the racers' preferences are
+ * left out, because their own calls change them and they are checked one by
+ * one. `rows` and `core` fingerprint every other table the cutover must not
+ * write. Then the structure the migration relies on: RLS, grants, policies,
+ * defaults, triggers and constraints on the two tables, every foreign key into
+ * the catalog, every public function's body and grants, and any trigger on the
+ * migration ledger.
+ */
+const SOL_STATE_SQL = [
+  "SELECT 'pref|' || p.user_id || '|' || p.preferred_model_id || '|' || COALESCE(p.preferred_reasoning_level, 'AUTOMATIC') " +
+    `|| '|' || p.created_at || '|' || p.updated_at FROM public.user_ai_preferences p WHERE p.user_id NOT IN (${SOL_RACER_LIST});`,
+  "SELECT 'cat|' || c.id || '|' || c.provider || '|' || c.provider_model || '|' || c.display_name || '|' || c.enabled " +
+    "|| '|' || c.selectable || '|' || c.reasoning_selectable || '|' || c.sort_order || '|' || array_to_string(c.reasoning_levels, ',') " +
+    "|| '|' || c.auto_analyze_reasoning_level || '|' || c.auto_suggest_reasoning_level || '|' || c.created_at || '|' || c.updated_at " +
+    "FROM public.ai_model_catalog c;",
+  ...SOL_TABLES.flatMap((t) => [
+    `SELECT 'rows|${t}|' || count(*) || '|' || md5(COALESCE(string_agg(x::text, '|' ORDER BY x::text), '')) FROM ${t} x;`,
+    `SELECT 'core|${t}|' || count(*) || '|' || md5(COALESCE(string_agg(j, '|' ORDER BY j), '')) ` +
+      `FROM (SELECT (to_jsonb(x) - 'created_at' - 'updated_at')::text AS j FROM ${t} x) s;`,
+  ]),
+  ...["ai_model_catalog", "user_ai_preferences"].flatMap((table) => [
+    `SELECT 'rel|${table}|' || relrowsecurity || '|' || relforcerowsecurity || '|' || COALESCE(relacl::text, '') ` +
+      `FROM pg_class WHERE oid = 'public.${table}'::regclass;`,
+    `SELECT 'pol|${table}|' || polname || '|' || md5(p::text) FROM pg_policy p WHERE polrelid = 'public.${table}'::regclass;`,
+    `SELECT 'def|${table}|' || a.attname || '|' || pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d ` +
+      `JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.${table}'::regclass;`,
+    `SELECT 'trg|${table}|' || tgname || '|' || tgenabled::text || '|' || tgtype || '|' || tgfoid::regprocedure::text ` +
+      `FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'public.${table}'::regclass;`,
+    `SELECT 'con|${table}|' || conname || '|' || pg_get_constraintdef(oid) || '|' || condeferrable || '|' || convalidated ` +
+      `FROM pg_constraint WHERE conrelid = 'public.${table}'::regclass;`,
+  ]),
+  "SELECT 'ref|' || conrelid::regclass::text || '|' || conname || '|' || pg_get_constraintdef(oid) " +
+    "FROM pg_constraint WHERE contype = 'f' AND confrelid = 'public.ai_model_catalog'::regclass;",
+  "SELECT 'fn|' || p.oid::regprocedure || '|' || md5(pg_get_functiondef(p.oid)) || '|' || COALESCE(p.proacl::text, '') " +
+    "FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f';",
+  "SELECT 'ledger-trigger|' || tgname FROM pg_trigger " +
+    "WHERE NOT tgisinternal AND tgrelid = 'supabase_migrations.schema_migrations'::regclass;",
+].join("\n");
+
+async function solState(container) {
+  const r = await dockerPsql(container, SOL_STATE_SQL);
+  if (r.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: state capture failed: ${r.err.trim() || "(no stderr)"}`);
+  const lines = r.out.split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  // A comparison of two empty sections would pass while proving nothing.
+  for (const kind of ["pref", "cat", "rows", "core", "rel", "pol", "def", "trg", "con", "ref", "fn"]) {
+    if (!lines.some((line) => line.startsWith(`${kind}|`))) {
+      throw new Error(`GPT-6.2 Sol cutover lane: the state capture returned no "${kind}" line.`);
+    }
+  }
+  return lines;
+}
+
+/** The same facts without timestamps: an inject-and-undo moves updated_at on a row it rewrote. */
+const solTimeless = (lines) => lines
+  .filter((line) => !line.startsWith("rows|"))
+  .map((line) => (/^(pref|cat)\|/.test(line) ? line.split("|").slice(0, -2).join("|") : line));
+
+/** Throws naming every line that differs. */
+function assertSolSame(label, before, after) {
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  if (gone.length > 0 || came.length > 0 || before.length !== after.length) {
+    throw new Error(`GPT-6.2 Sol cutover lane: ${label}\n  before: ${gone.join(" ; ") || "none"}\n  after:  ${came.join(" ; ") || "none"}`);
+  }
+}
+
+const solTail = (r) => `${r.out}\n${r.err}`.trim().split("\n").slice(-6).join("\n");
+
+/**
+ * Each injects ONE unreviewed state into the populated staged checkpoint, and
+ * the migration must refuse it by name. SOL-NC13 to SOL-NC16 fail only after
+ * the cutover has written — at the opening UPDATE, at the final write check,
+ * or at the CLI's ledger INSERT once the block has finished — so what they
+ * prove is that the whole transaction rolled back. The others, SOL-NC20 and
+ * SOL-NC21 included, are refused before any write. SOL-NC21 keeps one policy
+ * per table, so a policy check that only counted them would let it through.
+ */
+const SOL_REFUSAL_CASES = [
+  {
+    id: "SOL-NC1", what: "a missing staged GPT-6.2 Sol row",
+    inject:
+      `CREATE TABLE lane_sol.nc1_cat AS SELECT * FROM public.ai_model_catalog WHERE id = '${SOL_NEW}';\n` +
+      `CREATE TABLE lane_sol.nc1_pref AS SELECT * FROM public.user_ai_preferences WHERE preferred_model_id = '${SOL_NEW}';\n` +
+      `DELETE FROM public.user_ai_preferences WHERE preferred_model_id = '${SOL_NEW}';\n` +
+      `DELETE FROM public.ai_model_catalog WHERE id = '${SOL_NEW}';`,
+    undo:
+      "INSERT INTO public.ai_model_catalog SELECT * FROM lane_sol.nc1_cat;\n" +
+      "INSERT INTO public.user_ai_preferences SELECT * FROM lane_sol.nc1_pref;\n" +
+      "DROP TABLE lane_sol.nc1_cat, lane_sol.nc1_pref;",
+    refusal: /the staged GPT-6\.2 Sol row is missing/,
+  },
+  {
+    id: "SOL-NC2", what: "a staged row already opened to users",
+    inject: `UPDATE public.ai_model_catalog SET selectable = true WHERE id = '${SOL_NEW}';`,
+    undo: `UPDATE public.ai_model_catalog SET selectable = false WHERE id = '${SOL_NEW}';`,
+    refusal: /the GPT-6\.2 Sol row is not in its exact staged state/,
+  },
+  {
+    id: "SOL-NC3", what: "a staged row whose Automatic Suggest level drifted",
+    inject: `UPDATE public.ai_model_catalog SET auto_suggest_reasoning_level = 'high' WHERE id = '${SOL_NEW}';`,
+    undo: `UPDATE public.ai_model_catalog SET auto_suggest_reasoning_level = 'medium' WHERE id = '${SOL_NEW}';`,
+    refusal: /the GPT-6\.2 Sol row is not in its exact staged state/,
+  },
+  {
+    id: "SOL-NC4", what: "a missing GPT-6.1 Sol row to retire",
+    inject:
+      `CREATE TABLE lane_sol.nc4_cat AS SELECT * FROM public.ai_model_catalog WHERE id = '${SOL_OLD}';\n` +
+      `CREATE TABLE lane_sol.nc4_pref AS SELECT * FROM public.user_ai_preferences WHERE preferred_model_id = '${SOL_OLD}';\n` +
+      `DELETE FROM public.user_ai_preferences WHERE preferred_model_id = '${SOL_OLD}';\n` +
+      `DELETE FROM public.ai_model_catalog WHERE id = '${SOL_OLD}';`,
+    undo:
+      "INSERT INTO public.ai_model_catalog SELECT * FROM lane_sol.nc4_cat;\n" +
+      "INSERT INTO public.user_ai_preferences SELECT * FROM lane_sol.nc4_pref;\n" +
+      "DROP TABLE lane_sol.nc4_cat, lane_sol.nc4_pref;",
+    refusal: /the GPT-6\.1 Sol row to retire is missing/,
+  },
+  {
+    id: "SOL-NC5", what: "a GPT-6.1 Sol row already closed to users",
+    inject: `UPDATE public.ai_model_catalog SET selectable = false WHERE id = '${SOL_OLD}';`,
+    undo: `UPDATE public.ai_model_catalog SET selectable = true WHERE id = '${SOL_OLD}';`,
+    refusal: /the GPT-6\.1 Sol row is not in its exact reviewed live state/,
+  },
+  {
+    id: "SOL-NC6", what: "an unexpected ninth catalog row",
+    inject:
+      `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash',` +
+      "'Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);",
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-9.9-flash';",
+    refusal: /catalog holds 9 row\(s\); expected exactly the 8 reviewed rows/,
+  },
+  {
+    id: "SOL-NC7", what: "a drifted unrelated row (Gemini 3.7 Flash relabelled)",
+    inject: "UPDATE public.ai_model_catalog SET display_name = 'Gemini 3.7 Flash (drifted)' WHERE id = 'google/gemini-3.7-flash';",
+    undo: "UPDATE public.ai_model_catalog SET display_name = 'Gemini 3.7 Flash' WHERE id = 'google/gemini-3.7-flash';",
+    refusal: /the six other catalog rows are not in their exact reviewed state \(5 of 6\)/,
+  },
+  {
+    // The table's CHECK admits the whole canonical vocabulary, so `minimal` and
+    // `none` are storable on a GPT-6.1 Sol preference although no setter could
+    // have saved them and GPT-6.2 Sol does not list them.
+    id: "SOL-NC8", what: "GPT-6.1 Sol preferences at levels neither row lists",
+    inject:
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${SOL_UID(13)}','${SOL_OLD}','minimal'), ('${SOL_UID(14)}','${SOL_OLD}','none');`,
+    undo: `DELETE FROM public.user_ai_preferences WHERE user_id IN ('${SOL_UID(13)}','${SOL_UID(14)}');`,
+    refusal: /2 GPT-6\.1 Sol preference\(s\) carry a level neither row lists; refusing to normalize, reset or drop it/,
+  },
+  {
+    id: "SOL-NC9", what: "a preference foreign key that would cascade the DELETE into saved choices",
+    inject:
+      "ALTER TABLE public.user_ai_preferences DROP CONSTRAINT user_ai_preferences_preferred_model_id_fkey;\n" +
+      "ALTER TABLE public.user_ai_preferences ADD CONSTRAINT user_ai_preferences_preferred_model_id_fkey " +
+      "FOREIGN KEY (preferred_model_id) REFERENCES public.ai_model_catalog(id) ON DELETE CASCADE;",
+    undo:
+      "ALTER TABLE public.user_ai_preferences DROP CONSTRAINT user_ai_preferences_preferred_model_id_fkey;\n" +
+      "ALTER TABLE public.user_ai_preferences ADD CONSTRAINT user_ai_preferences_preferred_model_id_fkey " +
+      "FOREIGN KEY (preferred_model_id) REFERENCES public.ai_model_catalog(id);",
+    refusal: /the preference foreign key is not the reviewed NO ACTION, immediate, validated key on preferred_model_id/,
+  },
+  {
+    id: "SOL-NC10", what: "a disabled preference updated_at trigger",
+    inject: "ALTER TABLE public.user_ai_preferences DISABLE TRIGGER update_user_ai_preferences_updated_at;",
+    undo: "ALTER TABLE public.user_ai_preferences ENABLE TRIGGER update_user_ai_preferences_updated_at;",
+    refusal: /the updated_at triggers are not the two reviewed, enabled BEFORE UPDATE triggers/,
+  },
+  {
+    id: "SOL-NC11", what: "a client role able to write saved preferences directly",
+    inject: "GRANT UPDATE ON public.user_ai_preferences TO authenticated;",
+    undo: "REVOKE UPDATE ON public.user_ai_preferences FROM authenticated;",
+    refusal: /the API roles' table privileges are not the reviewed SELECT-for-authenticated-only posture/,
+  },
+  {
+    id: "SOL-NC12", what: "a service_role grant on the catalog",
+    inject: "GRANT SELECT ON public.ai_model_catalog TO service_role;",
+    undo: "REVOKE SELECT ON public.ai_model_catalog FROM service_role;",
+    refusal: /the API roles' table privileges are not the reviewed SELECT-for-authenticated-only posture/,
+  },
+  {
+    // Fails at step 6, opening GPT-6.2 Sol — after the preferences moved and
+    // GPT-6.1 Sol was deleted.
+    id: "SOL-NC13", what: "a constraint that refuses to open GPT-6.2 Sol",
+    inject: `ALTER TABLE public.ai_model_catalog ADD CONSTRAINT lane_sol_nc13 CHECK (id <> '${SOL_NEW}' OR NOT selectable);`,
+    undo: "ALTER TABLE public.ai_model_catalog DROP CONSTRAINT lane_sol_nc13;",
+    refusal: /violates check constraint \\?"lane_sol_nc13\\?"/,
+  },
+  {
+    // Fails at step 8: the DELETE cascades into a table the migration does not
+    // know, and its own write counters see it.
+    id: "SOL-NC14", what: "a table whose foreign key cascades the GPT-6.1 Sol DELETE",
+    inject:
+      "CREATE TABLE public.lane_sol_nc14 (model_id text REFERENCES public.ai_model_catalog(id) ON DELETE CASCADE);\n" +
+      `INSERT INTO public.lane_sol_nc14 VALUES ('${SOL_OLD}');`,
+    undo: "DROP TABLE public.lane_sol_nc14;",
+    refusal: /this transaction's writes are not exactly the cutover's \(inserted\/updated\/deleted\): public\.lane_sol_nc14 0\/0\/1/,
+  },
+  {
+    // Step 6 never finishes: a 30-second CHECK meets the file's 15-second
+    // statement_timeout.
+    id: "SOL-NC15", what: "a statement that outlasts the file's statement_timeout",
+    inject:
+      "CREATE FUNCTION lane_sol.nc15_slow(text) RETURNS boolean LANGUAGE sql AS $f$ SELECT true FROM pg_sleep(30) $f$;\n" +
+      "ALTER TABLE public.ai_model_catalog ADD CONSTRAINT lane_sol_nc15 CHECK (lane_sol.nc15_slow(id)) NOT VALID;",
+    undo: "ALTER TABLE public.ai_model_catalog DROP CONSTRAINT lane_sol_nc15;\nDROP FUNCTION lane_sol.nc15_slow(text);",
+    refusal: /canceling statement due to statement timeout/,
+    minMs: 15000, maxMs: 29000,
+  },
+  {
+    // The block has completed; the CLI's ledger INSERT, in the same
+    // transaction, fails — and takes the whole cutover back with it.
+    id: "SOL-NC16", what: "a ledger row that cannot be written after the cutover block",
+    inject:
+      "CREATE FUNCTION lane_sol.nc16_refuse() RETURNS trigger LANGUAGE plpgsql AS $f$\n" +
+      `BEGIN\n  IF NEW.version = '${SOL_VERSION}' THEN\n` +
+      "    RAISE EXCEPTION 'lane_sol: ledger insert refused for %', NEW.version;\n  END IF;\n  RETURN NEW;\nEND\n$f$;\n" +
+      "CREATE TRIGGER lane_sol_nc16 BEFORE INSERT ON supabase_migrations.schema_migrations " +
+      "FOR EACH ROW EXECUTE FUNCTION lane_sol.nc16_refuse();",
+    undo: "DROP TRIGGER lane_sol_nc16 ON supabase_migrations.schema_migrations;\nDROP FUNCTION lane_sol.nc16_refuse();",
+    refusal: new RegExp(`lane_sol: ledger insert refused for ${SOL_VERSION}[\\s\\S]*At statement: 5`),
+  },
+  {
+    id: "SOL-NC20", what: "a second policy, letting a client update its own saved preference",
+    inject: "CREATE POLICY lane_sol_nc20 ON public.user_ai_preferences FOR UPDATE TO authenticated " +
+      "USING (auth.uid() = user_id);",
+    undo: "DROP POLICY lane_sol_nc20 ON public.user_ai_preferences;",
+    refusal: /the policies on the two tables are not exactly one read policy each, for authenticated/,
+  },
+  {
+    id: "SOL-NC21", what: "the preference read policy widened to anon, still one policy per table",
+    inject: 'ALTER POLICY "Users can view their own AI model preference" ON public.user_ai_preferences TO anon, authenticated;',
+    undo: 'ALTER POLICY "Users can view their own AI model preference" ON public.user_ai_preferences TO authenticated;',
+    refusal: /the policies on the two tables are not exactly one read policy each, for authenticated \(ai_model_catalog:r:\{authenticated\},user_ai_preferences:r:\{[a-z_,]*anon[a-z_,]*\}\)/,
+  },
+];
+
+/** One refusal control: inject, require the named refusal, prove nothing moved, undo. */
+async function runSolRefusalControl(container, c) {
+  const clean = await solState(container);
+  const inject = await dockerPsql(container, c.inject);
+  if (inject.code !== 0) {
+    throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): could not inject ${c.what}: ${inject.err.trim() || "(no stderr)"}`);
+  }
+  try {
+    const injected = await solState(container);
+    if (injected.join("\n") === clean.join("\n")) {
+      throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the injection changed nothing the lane compares, so the control would prove nothing.`);
+    }
+    const started = Date.now();
+    const up = await migrationUpTo(SOL_VERSION, { capture: true });
+    const ms = Date.now() - started;
+    if (up.code === 0) throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the migration ACCEPTED ${c.what}. It must refuse it.`);
+    if (!c.refusal.test(`${up.out}\n${up.err}`)) {
+      throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the migration failed, but not with the expected refusal — it failed for the wrong reason:\n${solTail(up)}`);
+    }
+    if ((c.minMs && ms < c.minMs) || (c.maxMs && ms > c.maxMs)) {
+      throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the refusal took ${ms} ms, outside ${c.minMs}–${c.maxMs} ms.`);
+    }
+    const inLedger = await dbScalar(container,
+      `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${SOL_VERSION}';`);
+    if (inLedger !== "0") throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the refused migration is in the ledger.`);
+    assertSolSame(`(${c.id}) the refused migration did not roll back completely.`, injected, await solState(container));
+    log(`${c.id} OK: the migration refused ${c.what}${c.minMs ? ` after ${ms} ms` : ""} — not in the ledger, nothing changed.`);
+  } finally {
+    const undo = await dockerPsql(container, c.undo);
+    if (undo.code !== 0) {
+      throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): could not remove the injected state: ${undo.err.trim() || "(no stderr)"}`);
+    }
+  }
+  assertSolSame(`(${c.id}) the control's clean-up did not restore the baseline.`,
+    solTimeless(clean), solTimeless(await solState(container)));
+}
+
+/**
+ * Lock contention. An open transaction holds a lock the migration needs; the
+ * migration must be seen waiting on exactly that lock — holding, meanwhile,
+ * only the locks taken before it — then give up after the file's 5-second
+ * lock_timeout and change nothing.
+ */
+const SOL_LOCK_CASES = [
+  {
+    id: "SOL-NC17", what: "a preference row held FOR UPDATE by an open transaction",
+    hold: `SELECT 'HELD=' || user_id FROM public.user_ai_preferences WHERE user_id = '${SOL_UID(1)}' FOR UPDATE;`,
+    // The first lock: nothing is held yet.
+    seen: "user_ai_preferences:ExclusiveLock|",
+  },
+  {
+    id: "SOL-NC18", what: "the catalog held in ROW EXCLUSIVE mode by an open transaction",
+    hold: "LOCK TABLE public.ai_model_catalog IN ROW EXCLUSIVE MODE;\nSELECT 'HELD=catalog';",
+    // The second lock, waited for while holding the first: preferences, then catalog.
+    seen: "ai_model_catalog:ExclusiveLock|user_ai_preferences",
+  },
+];
+
+async function runSolLockControl(container, c) {
+  const clean = await solState(container);
+  let holder = null;
+  let attempt = null;
+  try {
+    holder = spawnDockerPsql(container);
+    holder.child.stdin.write(`SELECT 'PID=' || pg_backend_pid();\nBEGIN;\n${c.hold}\n`);
+    await waitUntil(() => /HELD=/.test(holder.readOut()), PROBE_WORKER_MS,
+      `GPT-6.2 Sol cutover lane (${c.id}): the holder never took its lock.`);
+    const holderPid = plPid(holder.readOut());
+    if (holderPid === null) throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the holder never reported its pid.`);
+
+    const started = Date.now();
+    let done = null;
+    attempt = migrationUpTo(SOL_VERSION, { capture: true }).then((r) => (done = r));
+    // Which lock the migration waits on, and which EXCLUSIVE locks it holds while waiting.
+    let seen = "";
+    await waitUntil(async () => {
+      if (done) return true;
+      seen = await dbScalar(container,
+        "SELECT COALESCE((SELECT l.relation::regclass::text || ':' || l.mode || '|' || " +
+        "COALESCE((SELECT string_agg(h.relation::regclass::text, ',' ORDER BY h.relation::regclass::text) " +
+        "FROM pg_locks h WHERE h.pid = l.pid AND h.granted AND h.locktype = 'relation' AND h.mode = 'ExclusiveLock'), '') " +
+        `FROM pg_locks l WHERE NOT l.granted AND l.locktype = 'relation' AND ${holderPid} = ANY (pg_blocking_pids(l.pid)) LIMIT 1), '');`);
+      return seen !== "";
+    }, SOL_GATE_MS, `GPT-6.2 Sol cutover lane (${c.id}): the migration was never seen waiting on the held lock.`);
+    const up = await withTimeout(attempt, SOL_GATE_MS, `GPT-6.2 Sol cutover lane (${c.id}) migration attempt`);
+    attempt = null;
+    const ms = Date.now() - started;
+    if (seen !== c.seen) {
+      throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the migration waited as "${seen}", expected "${c.seen}" (waiting lock|EXCLUSIVE locks held).`);
+    }
+    if (up.code === 0) throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the migration ran despite ${c.what}.`);
+    if (!/canceling statement due to lock timeout/.test(`${up.out}\n${up.err}`)) {
+      throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the migration failed, but not on its lock_timeout:\n${solTail(up)}`);
+    }
+    if (ms < 5000 || ms > 14000) {
+      throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): it gave up after ${ms} ms; the file's lock_timeout is 5 s.`);
+    }
+    const inLedger = await dbScalar(container,
+      `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${SOL_VERSION}';`);
+    if (inLedger !== "0") throw new Error(`GPT-6.2 Sol cutover lane (${c.id}): the timed-out migration is in the ledger.`);
+    assertSolSame(`(${c.id}) the timed-out migration changed something.`, clean, await solState(container));
+    log(`${c.id} OK: with ${c.what}, the migration waited on ${seen.split("|")[0]} and gave up after ${ms} ms — not in the ledger, nothing changed.`);
+  } finally {
+    if (holder) {
+      try { holder.child.stdin.write("ROLLBACK;\n"); holder.child.stdin.end(); } catch { /* noop */ }
+      try { await withTimeout(holder.done, PROBE_KILL_WAIT_MS, `${c.id} holder exit`); } catch { await killPsql(holder); }
+    }
+    if (attempt) { try { await withTimeout(attempt, SOL_GATE_MS, `${c.id} migration attempt`); } catch { /* reported above */ } }
+  }
+}
+
+/** A caller's session: its claims, its pid, and a wrapper that returns a call's error as ERR:<sqlstate>. */
+function solSessionSql(uid) {
+  return (
+    `SELECT set_config('request.jwt.claims','{"sub":"${uid}","role":"authenticated"}', false);\n` +
+    "SELECT 'PID=' || pg_backend_pid();\n" +
+    "CREATE FUNCTION pg_temp.sol_call(p_sql text) RETURNS text LANGUAGE plpgsql AS $f$\n" +
+    "DECLARE v text;\nBEGIN\n  EXECUTE 'SET LOCAL ROLE authenticated';\n" +
+    "  BEGIN\n    EXECUTE p_sql INTO v;\n  EXCEPTION WHEN others THEN\n    v := 'ERR:' || SQLSTATE;\n  END;\n" +
+    "  RESET ROLE;\n  RETURN v;\nEND\n$f$;\n"
+  );
+}
+
+/** One RPC call as that caller, in its own transaction, printed as `${tag}=…`. */
+const solCallSql = (tag, sql) => `BEGIN;\nSELECT '${tag}=' || pg_temp.sol_call($q$${sql}$q$);\nCOMMIT;\n`;
+
+/** One-shot calls as `uid`, returned in order, comma-joined. */
+async function solCalls(container, uid, sqls) {
+  const r = await dockerPsql(container, solSessionSql(uid) + sqls.map((sql) => solCallSql("CALL", sql)).join(""));
+  if (r.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: a call as ${uid} failed: ${r.err.trim() || "(no stderr)"}`);
+  return plOutcome(r.out, "CALL");
+}
+
+/**
+ * The real apply, raced. A BEFORE INSERT trigger on the migration ledger makes
+ * the CLI's ledger INSERT — which runs in the migration's transaction, after
+ * the cutover block — wait on an advisory lock this lane holds. The cutover is
+ * then complete but uncommitted, with both EXCLUSIVE locks held: exactly the
+ * window concurrent callers can meet. Each caller is started in that window,
+ * the gate is released, and every result and final row is checked.
+ */
+async function runSolRacedApply(container) {
+  const gate = await dockerPsql(container,
+    "CREATE FUNCTION lane_sol.gate() RETURNS trigger LANGUAGE plpgsql AS $f$\n" +
+    `BEGIN\n  IF NEW.version = '${SOL_VERSION}' THEN\n    PERFORM pg_advisory_xact_lock(${SOL_GATE_KEY});\n  END IF;\n` +
+    "  RETURN NEW;\nEND\n$f$;\n" +
+    "CREATE TRIGGER lane_sol_gate BEFORE INSERT ON supabase_migrations.schema_migrations " +
+    "FOR EACH ROW EXECUTE FUNCTION lane_sol.gate();");
+  if (gate.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: could not install the ledger gate: ${gate.err.trim() || "(no stderr)"}`);
+
+  let coord = null;
+  let attempt = null;
+  const racers = [];
+  try {
+    coord = spawnDockerPsql(container);
+    coord.child.stdin.write(`SELECT pg_advisory_lock(${SOL_GATE_KEY});\nSELECT 'GATE_HELD';\n`);
+    await waitUntil(() => /GATE_HELD/.test(coord.readOut()), PROBE_COORD_ACQUIRE_MS,
+      "GPT-6.2 Sol cutover lane: the gate session never took the advisory lock.");
+
+    let done = null;
+    attempt = migrationUpTo(SOL_VERSION, { capture: true }).then((r) => (done = r));
+    let migPid = null;
+    await waitUntil(async () => {
+      if (done) throw new Error(`GPT-6.2 Sol cutover lane: the migration ended before reaching the ledger gate (code ${done.code}):\n${solTail(done)}`);
+      const pid = await dbScalar(container,
+        "SELECT COALESCE((SELECT pid::text FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 " +
+        `AND objid = ${SOL_GATE_KEY} AND objsubid = 1 AND NOT granted LIMIT 1), '');`);
+      if (pid) migPid = Number(pid);
+      return migPid !== null;
+    }, SOL_GATE_MS, "GPT-6.2 Sol cutover lane: the migration never reached the ledger gate.");
+
+    // It holds the two EXCLUSIVE locks — and no lock at all on any other
+    // application table.
+    const held = await dbScalar(container,
+      "SELECT COALESCE(string_agg(DISTINCT c.relname, ',' ORDER BY c.relname) FILTER (WHERE l.mode = 'ExclusiveLock'), '') || '|' || " +
+      "COALESCE(string_agg(DISTINCT n.nspname || '.' || c.relname, ',' ORDER BY n.nspname || '.' || c.relname), '') " +
+      "FROM pg_locks l JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace " +
+      `WHERE l.pid = ${migPid} AND l.granted AND l.locktype = 'relation' AND c.relkind IN ('r','p') ` +
+      "AND n.nspname IN ('public','auth','storage');");
+    if (held !== "ai_model_catalog,user_ai_preferences|public.ai_model_catalog,public.user_ai_preferences") {
+      throw new Error(`GPT-6.2 Sol cutover lane: in the window the migration holds "${held}", expected EXCLUSIVE on the two tables and no other application-table lock.`);
+    }
+    // A reader is not blocked, and sees the catalog and preferences as they were.
+    const read = await dbScalar(container,
+      "SET statement_timeout = '5s';\n" +
+      "SELECT (SELECT string_agg(id || ':' || selectable, ',' ORDER BY id) FROM public.ai_model_catalog WHERE provider = 'openai') " +
+      `|| '|' || (SELECT preferred_model_id || ':' || COALESCE(preferred_reasoning_level, 'AUTOMATIC') FROM public.user_ai_preferences WHERE user_id = '${SOL_UID(1)}');`);
+    if (read !== `${SOL_OLD}:true,${SOL_NEW}:false|${SOL_OLD}:AUTOMATIC`) {
+      throw new Error(`GPT-6.2 Sol cutover lane: a reader in the window saw "${read}", expected the pre-commit state.`);
+    }
+    log(`GPT-6.2 Sol cutover lane: the cutover is done but uncommitted (backend ${migPid}): EXCLUSIVE on the two tables, ` +
+      "no other application-table lock, and a reader still sees GPT-6.1 Sol live — unblocked.");
+
+    for (const r of SOL_RACERS) {
+      const h = spawnDockerPsql(container);
+      h.child.stdin.write(solSessionSql(SOL_UID(r.n)) + solCallSql("OUTCOME", r.sql) + "SELECT 'DONE';\n");
+      h.child.stdin.end();
+      racers.push({ r, h });
+    }
+    for (const { r, h } of racers) {
+      await waitUntil(() => plPid(h.readOut()) !== null, PROBE_WORKER_MS,
+        `GPT-6.2 Sol cutover lane: the caller making ${r.what} never reported its pid.`);
+      const pid = plPid(h.readOut());
+      if (r.waitsOn === null) {
+        await waitUntil(() => /OUTCOME=/.test(h.readOut()), PROBE_WORKER_MS,
+          `GPT-6.2 Sol cutover lane: ${r.what} did not return while the migration held its locks.`);
+        continue;
+      }
+      await waitUntil(async () => (await dbScalar(container,
+        `SELECT (pg_blocking_pids(${pid}) = ARRAY[${migPid}])::text;`)) === "true",
+      PROBE_BARRIER_MS, `GPT-6.2 Sol cutover lane: ${r.what} was never seen blocked by the migration.`);
+      const locks = await dbScalar(container,
+        "SELECT COALESCE((SELECT string_agg(relation::regclass::text || ':' || mode, ',' ORDER BY relation::regclass::text) " +
+        `FROM pg_locks WHERE pid = ${pid} AND NOT granted AND locktype = 'relation'), '') || '|' || ` +
+        "COALESCE((SELECT string_agg(mode, ',' ORDER BY mode) FROM pg_locks " +
+        `WHERE pid = ${pid} AND granted AND locktype = 'relation' AND relation = 'public.ai_model_catalog'::regclass), '');`);
+      if (locks !== `${r.waitsOn}|${r.catalog}`) {
+        throw new Error(`GPT-6.2 Sol cutover lane: ${r.what} waits as "${locks}", expected "${r.waitsOn}|${r.catalog}" (waiting lock|catalog locks held).`);
+      }
+    }
+    for (const { r, h } of racers) {
+      const said = plOutcome(h.readOut(), "OUTCOME");
+      if (r.waitsOn !== null && said !== "") {
+        throw new Error(`GPT-6.2 Sol cutover lane: ${r.what} returned "${said}" while the migration was still uncommitted.`);
+      }
+      if (r.waitsOn === null && said !== r.result) {
+        throw new Error(`GPT-6.2 Sol cutover lane: ${r.what} returned "${said}" in the window, expected "${r.result}".`);
+      }
+    }
+    log(`GPT-6.2 Sol cutover lane: ${racers.filter((x) => x.r.waitsOn).length} callers blocked by the migration on ` +
+      "user_ai_preferences (none holding more than ACCESS SHARE on the catalog); GPT-6.2 Sol refused as model_not_selectable without waiting.");
+
+    // Open the gate: the ledger row is written and the transaction commits.
+    coord.child.stdin.write(`SELECT pg_advisory_unlock(${SOL_GATE_KEY});\nSELECT 'GATE_RELEASED';\n`);
+    coord.child.stdin.end();
+    const up = await withTimeout(attempt, SOL_GATE_MS, "GPT-6.2 Sol cutover lane: the migration after the gate opened");
+    attempt = null;
+    const cr = await withTimeout(coord.done, PROBE_COORD_EXIT_MS, "GPT-6.2 Sol cutover lane: the gate session's exit");
+    coord = null;
+    if (up.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: \`supabase migration up\` failed on the populated database:\n${solTail(up)}`);
+    if (cr.code !== 0 || !/GATE_RELEASED/.test(cr.out)) throw new Error("GPT-6.2 Sol cutover lane: the gate session did not release cleanly.");
+
+    while (racers.length > 0) {
+      const { r, h } = racers.shift();
+      const res = await withTimeout(h.done, PROBE_WORKER_MS, `GPT-6.2 Sol cutover lane: ${r.what} exit`);
+      const said = plOutcome(res.out, "OUTCOME");
+      const final = await plState(container, SOL_UID(r.n));
+      if (res.code !== 0 || !/DONE/.test(res.out) || said !== r.result || final !== r.final) {
+        throw new Error(
+          `GPT-6.2 Sol cutover lane: ${r.what} gave "${said}" and left ${final} (exit ${res.code}); ` +
+            `expected "${r.result}" and ${r.final}.`);
+      }
+      log(`GPT-6.2 Sol cutover lane: ${r.what} → ${said}, leaving ${final}.`);
+    }
+  } catch (err) {
+    for (const { h } of racers) await killPsql(h);
+    await killPsql(coord);
+    if (attempt) { try { await withTimeout(attempt, SOL_GATE_MS, "migration attempt"); } catch { /* reported by err */ } }
+    throw err;
+  } finally {
+    const drop = await dockerPsql(container,
+      "DROP TRIGGER IF EXISTS lane_sol_gate ON supabase_migrations.schema_migrations;\nDROP FUNCTION IF EXISTS lane_sol.gate();");
+    if (drop.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: could not remove the ledger gate: ${drop.err.trim() || "(no stderr)"}`);
+  }
+}
+
+/** The lane. Resets to a migration checkpoint, so it runs with the replay lanes. */
+async function runGpt62CutoverLane() {
+  log("running GPT-6.2 Sol catalog cutover lane (AI-MODEL-CATALOG-REFRESH-002D)…");
+  for (const rel of [SOL_MIGRATION, ...SOL_SUITES]) {
+    if (!existsSync(resolve(ROOT, rel))) throw new Error(`GPT-6.2 Sol cutover lane: missing ${rel}.`);
+  }
+  if (!(SOL_VERSION > SOL_BASELINE_VERSION)) {
+    throw new Error(`GPT-6.2 Sol cutover lane: ${SOL_VERSION} is not after the checkpoint ${SOL_BASELINE_VERSION}.`);
+  }
+
+  // ── 1. The checkpoint Production is at: GPT-6.2 Sol staged, GPT-6.1 Sol live ─
+  const code = await runInherit(
+    "supabase", ["db", "reset", "--local", "--no-seed", "--version", SOL_BASELINE_VERSION]);
+  if (code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: \`supabase db reset --version ${SOL_BASELINE_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const start = await dbScalar(container,
+    "SELECT max(version) || '|' || (SELECT count(*) FROM public.ai_model_catalog) || '|' || " +
+    `count(*) FILTER (WHERE version = '${SOL_VERSION}') FROM supabase_migrations.schema_migrations;`);
+  if (start !== `${SOL_BASELINE_VERSION}|8|0`) {
+    throw new Error(`GPT-6.2 Sol cutover lane: the checkpoint is ${start}, expected ${SOL_BASELINE_VERSION}|8|0 (ledger|catalog rows|cutover applied).`);
+  }
+
+  // ── 2. Populate: the six shapes that move, and everything that must not ────
+  const lit = (v) => (v === null ? "NULL" : `'${v}'`);
+  const users = [
+    ...SOL_MOVING.map(([n]) => n), ...SOL_UNRELATED.map(([n]) => n), ...SOL_NO_PREF, ...SOL_RACERS.map((r) => r.n),
+  ];
+  const prefs = [
+    ...SOL_MOVING.map(([n, level]) => [n, SOL_OLD, level]),
+    ...SOL_UNRELATED,
+    ...SOL_RACERS.filter((r) => r.start).map((r) => [r.n, ...r.start]),
+  ];
+  const entitled = [1, 9, ...SOL_RACERS.map((r) => r.n)].map((n) => `'${SOL_UID(n)}'`).join(",");
+  const seeded = await dockerPsql(container, [
+    ...users.map((n) => `INSERT INTO auth.users (id, email) VALUES ('${SOL_UID(n)}','sol-${n}@paperlume.test');`),
+    ...prefs.map(([n, model, level]) =>
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) " +
+      `VALUES ('${SOL_UID(n)}','${model}',${lit(level)});`),
+    // The callers use the RPCs as themselves, so they need the entitlement.
+    `UPDATE public.user_entitlements SET plan = 'pro', plan_status = 'active', ai_model_selection_enabled = true WHERE user_id IN (${entitled});`,
+    "INSERT INTO public.usage_counters (user_id, feature, period_type, period_start, used, reserved) VALUES " +
+      `('${SOL_UID(1)}','ai_analysis','monthly','2026-12-01T00:00:00Z',3,0), ('${SOL_UID(9)}','ai_analysis','lifetime','2026-01-01T00:00:00Z',7,1);`,
+    `INSERT INTO public.usage_credits (user_id, source, quantity_granted, quantity_remaining) VALUES ('${SOL_UID(9)}','manual_grant',50,12);`,
+    `INSERT INTO public.internal_user_access (user_id, role) VALUES ('${SOL_UID(10)}','owner');`,
+    `INSERT INTO public.papers (id, user_id, title, insert_order) VALUES ('${SOL_PAPER}','${SOL_UID(9)}','Sol lane paper',1);`,
+    `INSERT INTO public.projects (id, user_id, name) VALUES ('${SOL_PROJECT}','${SOL_UID(9)}','Sol lane project');`,
+    `INSERT INTO public.tags (id, user_id, name) VALUES ('${SOL_TAG}','${SOL_UID(9)}','Sol lane tag');`,
+    `INSERT INTO public.paper_projects (paper_id, project_id) VALUES ('${SOL_PAPER}','${SOL_PROJECT}');`,
+    `INSERT INTO public.paper_tags (paper_id, tag_id) VALUES ('${SOL_PAPER}','${SOL_TAG}');`,
+    "INSERT INTO public.ai_provider_usage_events (occurred_at, user_id, telemetry_version, operation, provider, provider_model, " +
+      "model_selection_source, reasoning_source, resolved_reasoning_level, provider_outcome, provider_attempts, operation_outcome, " +
+      "usage_status, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens, " +
+      "provider_total_tokens, has_unmodeled_usage, cost_status, list_price_estimate_usd, price_record_id, input_usd_per_mtok, " +
+      "cached_input_usd_per_mtok, cache_write_input_usd_per_mtok, output_usd_per_mtok) VALUES " +
+      // The retiring model under its own record, the successor under its own
+      // record, and an unrelated provider.
+      `('2026-10-05T12:00:00Z','${SOL_UID(1)}',1,'analyze','openai','gpt-6.1-sol','user_preference','manual','xhigh','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,1200,false,'estimated',0.004,'openai/gpt-6.1-sol@2026-09-30',2.00,0.10,2.50,10.00), " +
+      `('2026-12-20T16:30:00Z','${SOL_UID(11)}',1,'suggest','openai','gpt-6.2-sol','user_preference','automatic','medium','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,1200,false,'estimated',0.004,'openai/gpt-6.2-sol@2026-12-16',2.00,0.10,2.50,10.00), " +
+      `('2026-10-05T12:00:00Z','${SOL_UID(9)}',1,'suggest','anthropic','claude-sonnet-5-5','user_preference','automatic','medium','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.004,'anthropic/claude-sonnet-5-5@2026-09-30',2.00,0.20,NULL,10.00);",
+    // The lane's own scaffolding lives outside public, auth and storage.
+    "CREATE SCHEMA lane_sol;",
+  ].join("\n"));
+  if (seeded.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: seeding failed: ${seeded.err.trim() || "(no stderr)"}`);
+  log(`GPT-6.2 Sol cutover lane: seeded ${prefs.length} preferences across ${users.length} accounts, ` +
+    `entitlements, counters, a credit, internal access, a paper with a project and a tag, and three telemetry events.`);
+
+  // ── 3. Refusal controls on that populated checkpoint ───────────────────────
+  // Each restores it, proved fact by fact, so one reset serves them all.
+  for (const c of SOL_REFUSAL_CASES) await runSolRefusalControl(container, c);
+  for (const c of SOL_LOCK_CASES) await runSolLockControl(container, c);
+
+  // ── 4. The real file, through the real CLI path, with callers racing it ────
+  const before = await solState(container);
+  for (const table of SOL_TABLES) {
+    if (before.some((line) => line.startsWith(`rows|${table}|0|`))) {
+      throw new Error(`GPT-6.2 Sol cutover lane: ${table} is empty, so "unchanged" would prove nothing about it.`);
+    }
+  }
+  await runSolRacedApply(container);
+  const ledger = await dbScalar(container,
+    `SELECT max(version) || '|' || count(*) FILTER (WHERE version = '${SOL_VERSION}') FROM supabase_migrations.schema_migrations;`);
+  if (ledger !== `${SOL_VERSION}|1`) throw new Error(`GPT-6.2 Sol cutover lane: the ledger after the apply is ${ledger}, expected ${SOL_VERSION}|1.`);
+
+  // Every moved preference: same owner, level and created_at, now on GPT-6.2
+  // Sol, with the cutover's own timestamp — the one the trigger gave the
+  // opened row. GPT-6.1 Sol is gone; GPT-6.2 Sol moved only its three flags
+  // and its position. Everything else is byte-identical, timestamps included.
+  const stamp = await dbScalar(container, `SELECT updated_at::text FROM public.ai_model_catalog WHERE id = '${SOL_NEW}';`);
+  const moving = new Set(SOL_MOVING.map(([n]) => SOL_UID(n)));
+  const want = before.flatMap((line) => {
+    const f = line.split("|");
+    if (f[0] === "pref" && moving.has(f[1])) return [["pref", f[1], SOL_NEW, f[3], f[4], stamp].join("|")];
+    if (f[0] === "cat" && f[1] === SOL_OLD) return [];
+    if (f[0] === "cat" && f[1] === SOL_NEW) return [[...f.slice(0, 6), "true", "true", "70", ...f.slice(9, 13), stamp].join("|")];
+    return [line];
+  }).sort();
+  assertSolSame("the cutover changed something other than the six moved preferences and the two GPT-6.x rows.",
+    want, await solState(container));
+  log(`GPT-6.2 Sol cutover lane: ${SOL_MOVING.length} preferences moved with their levels and created_at kept; ` +
+    "six other catalog rows, six unrelated preferences, entitlements, counters, credits, internal access, papers, " +
+    "projects, tags, junctions, auth users, telemetry, RLS, grants, policies, triggers, constraints and functions unchanged.");
+
+  // After the commit the retired id is unknown and the successor is an
+  // ordinary choice — reasoning included.
+  const late = [
+    [21, [`SELECT reason FROM public.set_current_user_ai_model('${SOL_OLD}')`], "unknown_model", `${SOL_NEW}:high`],
+    [27, [`SELECT reason FROM public.set_current_user_ai_model('${SOL_NEW}')`,
+      "SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')"], "ok,ok", `${SOL_NEW}:xhigh`],
+  ];
+  for (const [n, sqls, result, final] of late) {
+    const said = await solCalls(container, SOL_UID(n), sqls);
+    const left = await plState(container, SOL_UID(n));
+    if (said !== result || left !== final) {
+      throw new Error(`GPT-6.2 Sol cutover lane: after the commit user ${n} got "${said}" and ${left}, expected "${result}" and ${final}.`);
+    }
+  }
+  log("GPT-6.2 Sol cutover lane: after the commit GPT-6.1 Sol is unknown_model, and GPT-6.2 Sol is saved and takes xhigh.");
+
+  // ── 5. A second run refuses by name and changes nothing ───────────────────
+  const settled = await solState(container);
+  const unrecord = await dockerPsql(container,
+    `CREATE TABLE lane_sol.ledger_row AS SELECT * FROM supabase_migrations.schema_migrations WHERE version = '${SOL_VERSION}';\n` +
+    `DELETE FROM supabase_migrations.schema_migrations WHERE version = '${SOL_VERSION}';`);
+  if (unrecord.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: could not set the ledger row aside: ${unrecord.err.trim()}`);
+  try {
+    const again = await migrationUpTo(SOL_VERSION, { capture: true });
+    if (again.code === 0) throw new Error("GPT-6.2 Sol cutover lane (SOL-NC19): a second run on the cut-over catalog was ACCEPTED.");
+    if (!/the catalog is already cut over \(GPT-6\.1 Sol absent, GPT-6\.2 Sol selectable\); refusing to run again/.test(`${again.out}\n${again.err}`)) {
+      throw new Error(`GPT-6.2 Sol cutover lane (SOL-NC19): the second run failed for the wrong reason:\n${solTail(again)}`);
+    }
+    assertSolSame("(SOL-NC19) the refused second run changed something.", settled, await solState(container));
+  } finally {
+    const restore = await dockerPsql(container,
+      "INSERT INTO supabase_migrations.schema_migrations SELECT * FROM lane_sol.ledger_row;\nDROP TABLE lane_sol.ledger_row;");
+    if (restore.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: could not restore the ledger row: ${restore.err.trim()}`);
+  }
+  log("SOL-NC19 OK: run again on the cut-over catalog, the migration refused as already cut over — nothing changed.");
+
+  // ── 6. The suites that describe the final catalog, on this populated database
+  for (const suitePath of SOL_SUITES) {
+    const suite = await runDbSuite(suitePath);
+    if (!suite.passed) {
+      throw new Error(`GPT-6.2 Sol cutover lane: ${suitePath} fails against the populated cutover ` +
+        `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
+    }
+  }
+
+  // ── 7. Remove the lane's scaffolding, and prove it gone ────────────────────
+  const scaffold = await dockerPsql(container, "DROP SCHEMA lane_sol CASCADE;");
+  if (scaffold.code !== 0) throw new Error(`GPT-6.2 Sol cutover lane: could not drop its scaffolding: ${scaffold.err.trim()}`);
+  const residue = await dbScalar(container,
+    "SELECT (SELECT count(*) FROM pg_namespace WHERE nspname = 'lane_sol') || '|' || " +
+    "(SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'supabase_migrations.schema_migrations'::regclass) || '|' || " +
+    "(SELECT count(*) FROM pg_class WHERE relname LIKE 'lane_sol%') || '|' || " +
+    "(SELECT count(*) FROM pg_constraint WHERE conname LIKE 'lane_sol%');");
+  if (residue !== "0|0|0|0") throw new Error(`GPT-6.2 Sol cutover lane: scaffolding remains (schema|ledger triggers|relations|constraints = ${residue}).`);
+  log(`GPT-6.2 Sol cutover lane OK: ${SOL_REFUSAL_CASES.length + SOL_LOCK_CASES.length + 1} refusal controls, ` +
+    `${SOL_RACERS.length} concurrent callers, populated cutover exact, suites 029, 034 and 035 pass on it.`);
 }
 
 
@@ -6728,6 +7584,11 @@ async function cmdDbTests() {
     // GPT-6.2 Sol staging. It runs before the cutover lane because that one ends
     // with the full reset that leaves the schema complete again.
     await runCatalogStagingLane();
+
+    // AI-MODEL-CATALOG-REFRESH-002D. Resets once to the GPT-6.2 Sol staging
+    // checkpoint and replays the cutover on a populated database. Like the
+    // staging lane, it runs before the 001D lane for that lane's final reset.
+    await runGpt62CutoverLane();
 
     // AI-MODEL-CATALOG-REFRESH-001D (C59). Resets to the staged nine-row
     // baseline and replays forward nine times (once populated, seven refusal

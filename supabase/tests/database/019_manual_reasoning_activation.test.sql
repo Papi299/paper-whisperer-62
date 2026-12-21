@@ -171,23 +171,25 @@ SELECT plan(83);
 -- 20260919075655 opened six. AI-MODEL-CATALOG-REFRESH-001A then staged three
 -- rows deliberately CLOSED, and 001D's Phase-D cutover (20261001092335) retired
 -- the two 001E rows and opened the three replacements — so the open set is the
--- seven live models. 002A staged GPT-6.2 Sol closed, the only row that is. Both
--- halves are asserted as exact sets rather than weakened to a count.
+-- seven live models. 002A staged GPT-6.2 Sol closed; 002D's cutover
+-- (20261220215316) then retired GPT-6.1 Sol and opened GPT-6.2 Sol in its place,
+-- so the open set is seven rows again and no row is closed. Both halves are
+-- asserted exactly rather than weakened to a count.
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE reasoning_selectable$$,
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.1-sol'],
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
   'exactly the seven approved models offer manual reasoning');
--- Nothing but the staged row is closed, so no row activation opened has since
--- been closed again.
+-- No row is closed, so no row activation opened has since been closed again.
 SELECT is((SELECT array_agg(id) FROM public.ai_model_catalog WHERE NOT reasoning_selectable),
-  ARRAY['openai/gpt-6.2-sol'], 'the only row closed to manual reasoning is the staged GPT-6.2 Sol');
+  NULL::text[], 'no row is closed to manual reasoning: 002D opened GPT-6.2 Sol, the last closed row');
 
 -- Whole-row identity: `reasoning_selectable` is the only field activation moved,
 -- and Phase D moved only it, `selectable` and `sort_order` on the three
--- replacements. The vocabulary (order included) and the Automatic matrix are
--- exactly what 001C and 001A staged.
+-- replacements; 002D moved the same three on GPT-6.2 Sol, to 70. The vocabulary
+-- (order included) and the Automatic matrix are exactly what 001C, 001A and
+-- 002A staged.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -205,7 +207,7 @@ SELECT is(
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',true,true,60,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('openai/gpt-6.1-sol','openai','gpt-6.1-sol','GPT-6.1 Sol',true,true,70,
+      ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',true,true,70,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
   7, 'all seven rows match their approved metadata as whole rows, all reasoning_selectable');
 
@@ -399,25 +401,25 @@ SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['off','non
   pg_temp.all_refused('anthropic/claude-opus-5-5', 'max', ARRAY['off','none','minimal']),
   'Claude Opus 5.5 refuses off, none and minimal, and keeps max');
 
--- ── GPT-6.1 Sol: low | medium | high | xhigh | max ──────────────────────────
-SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'openai/gpt-6.1-sol'),
+-- ── GPT-6.2 Sol: low | medium | high | xhigh | max ──────────────────────────
+SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'openai/gpt-6.2-sol'),
   'ok:false', 'switching Opus 5.5 -> Sol keeps max, which both list');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['low','medium','high','xhigh','max']),
-  pg_temp.all_ok('openai/gpt-6.1-sol', ARRAY['low','medium','high','xhigh','max']),
-  'GPT-6.1 Sol accepts low, medium, high, xhigh and max');
+  pg_temp.all_ok('openai/gpt-6.2-sol', ARRAY['low','medium','high','xhigh','max']),
+  'GPT-6.2 Sol accepts low, medium, high, xhigh and max');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['off','none','minimal']),
-  pg_temp.all_refused('openai/gpt-6.1-sol', 'max', ARRAY['off','none','minimal']),
-  'GPT-6.1 Sol refuses off, none and minimal, and keeps max');
+  pg_temp.all_refused('openai/gpt-6.2-sol', 'max', ARRAY['off','none','minimal']),
+  'GPT-6.2 Sol refuses off, none and minimal, and keeps max');
 
 -- ── The shape of a successful save ───────────────────────────────────────────
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e9000000-0000-0000-0000-000000000001'),
   $q$SELECT saved::text || ':' || reason || ':' || preferred_model_id || ':' || preferred_reasoning_level
        FROM public.set_current_user_ai_reasoning('low')$q$),
-  'true:ok:openai/gpt-6.1-sol:low',
+  'true:ok:openai/gpt-6.2-sol:low',
   'a save reports saved = true with the model it was validated against and the stored level');
 -- Setting the level it already holds is an ordinary save: same answer, same pair.
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000001', 'low'),
-  'ok>openai/gpt-6.1-sol:low', 'saving the same level again is safe and changes nothing');
+  'ok>openai/gpt-6.2-sol:low', 'saving the same level again is safe and changes nothing');
 SELECT is(pg_temp.set_level('e9000000-0000-0000-0000-000000000001', 'automatic'),
   'invalid_reasoning_level', '"automatic" is still not a level — Automatic is the clear RPC');
 
@@ -426,7 +428,7 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e9000000-0000-0000-
   $q$SELECT reason FROM public.clear_current_user_ai_reasoning()$q$),
   'ok', 'clear_current_user_ai_reasoning returns the caller to Automatic');
 SELECT is(pg_temp.pair('e9000000-0000-0000-0000-000000000001'),
-  'openai/gpt-6.1-sol:AUTOMATIC', 'Automatic is NULL, and the saved model survived the clear');
+  'openai/gpt-6.2-sol:AUTOMATIC', 'Automatic is NULL, and the saved model survived the clear');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e9000000-0000-0000-0000-000000000001'),
   $q$SELECT reason FROM public.clear_current_user_ai_reasoning()$q$),
   'no_reasoning_preference', 'clearing again is an idempotent no-op');
@@ -546,20 +548,20 @@ SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'max'),
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-opus-5-5'),
   'ok:false>anthropic/claude-opus-5-5:max',
   'Sonnet 5.5 max -> Opus 5.5: kept, because both Claude rows list max');
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt-6.1-sol'),
-  'ok:false>openai/gpt-6.1-sol:max',
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt-6.2-sol'),
+  'ok:false>openai/gpt-6.2-sol:max',
   'Opus 5.5 max -> Sol: kept across providers, because all three paid rows list max');
 
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'xhigh'),
-  'ok>openai/gpt-6.1-sol:xhigh', 'setup: choose manual xhigh on Sol');
+  'ok>openai/gpt-6.2-sol:xhigh', 'setup: choose manual xhigh on Sol');
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-3.7-flash'),
   'ok:true>google/gemini-3.7-flash:AUTOMATIC',
   'Sol xhigh -> Gemini 3.7: reset, because no Gemini model lists xhigh');
 
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'low'),
   'ok>google/gemini-3.7-flash:low', 'setup: choose manual low on Gemini 3.7');
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt-6.1-sol'),
-  'ok:false>openai/gpt-6.1-sol:low',
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt-6.2-sol'),
+  'ok:false>openai/gpt-6.2-sol:low',
   'Gemini 3.7 low -> Sol: kept across providers, because both list low');
 
 -- The surviving cross-family divergence, in the other direction: Google's

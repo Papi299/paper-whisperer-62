@@ -182,6 +182,22 @@ const LIVE_SEVEN_AND_STAGED_SOL = [
   GPT_62_SOL,
 ];
 
+/**
+ * The catalog `20261220215316` leaves (AI-MODEL-CATALOG-REFRESH-002D): GPT-6.1
+ * Sol's row deleted and GPT-6.2 Sol opened in its place, at sort order 70, with
+ * the levels and Automatic policy it was staged with.
+ */
+const GPT_62_SOL_OPENED = { ...GPT_62_SOL, ...OPENED, sort_order: 70 };
+const CUTOVER_SEVEN = [
+  GEMINI_35,
+  GEMINI_36,
+  GEMINI_37,
+  GEMINI_38,
+  { ...CLAUDE_SONNET_55, ...OPENED, sort_order: 50 },
+  { ...CLAUDE_OPUS_55, ...OPENED, sort_order: 60 },
+  GPT_62_SOL_OPENED,
+];
+
 type Result = { data: unknown; error: unknown };
 
 /** `.select().order().order()` — thenable at the end of the chain. */
@@ -738,6 +754,31 @@ describe("useAiModelSettings — reads", () => {
     });
     expect(result.current.savedReasoning).toEqual({ status: "automatic" });
     expect(result.current.options.map((o) => o.id)).not.toContain(GPT_62_SOL.id);
+  });
+
+  it("offers GPT-6.2 Sol in GPT-6.1 Sol's place after the cutover, keeping a moved level", async () => {
+    // AI-MODEL-CATALOG-REFRESH-002D ships no frontend change either. The
+    // migration moves a GPT-6.1 Sol preference to GPT-6.2 Sol with the same
+    // level, so this is what that user's Settings reads next.
+    mockTables(rows(...CUTOVER_SEVEN), prefRow(GPT_62_SOL.id, "xhigh"));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual([
+      "Gemini 3.5 Flash",
+      "Gemini 3.6 Flash",
+      "Gemini 3.7 Flash",
+      "Gemini 3.8 Flash",
+      "Claude Sonnet 5.5",
+      "Claude Opus 5.5",
+      "GPT-6.2 Sol",
+    ]);
+    expect(result.current.saved).toEqual({
+      status: "active",
+      modelId: GPT_62_SOL.id,
+      displayName: "GPT-6.2 Sol",
+      selectable: true,
+      option: optionOf(GPT_62_SOL_OPENED),
+    });
+    expect(result.current.savedReasoning).toEqual({ status: "manual", level: "xhigh" });
   });
 
   it("drops a catalog level this build cannot name, rather than offering it", async () => {

@@ -195,14 +195,16 @@ SELECT ok(
 -- and 001D's Phase-D cutover (20261001092335) then RETIRED claude-sonnet-5 and
 -- gpt-5.6-terra by deletion. Both are dropped from the exception list rather
 -- than left in it: an exception for a row that no longer exists would silently
--- re-admit either model if a future seed brought it back unreviewed. Suites 028
--- and 029 assert the three survivors exhaustively. AI-MODEL-CATALOG-REFRESH-002A
--- added gpt-6.2-sol under the same review, staged; suite 034 asserts it.
+-- re-admit either model if a future seed brought it back unreviewed.
+-- AI-MODEL-CATALOG-REFRESH-002A added gpt-6.2-sol under the same review, staged,
+-- and 002D's cutover (20261220215316) opened it and retired gpt-6.1-sol by
+-- deletion, so gpt-6.1-sol leaves the exception list for the same reason. Suite
+-- 028 asserts the two Claude rows exhaustively; 034 and 035 the GPT-6.2 Sol row.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE provider_model ~* '(claude|gpt|o[0-9]|preview|latest)'
       AND id NOT IN ('anthropic/claude-sonnet-5-5', 'anthropic/claude-opus-5-5',
-                     'openai/gpt-6.1-sol', 'openai/gpt-6.2-sol')),
+                     'openai/gpt-6.2-sol')),
   0, 'no unreviewed Claude / GPT / o-series / preview / -latest model reached the catalog');
 
 -- The catalog is product metadata. Its column set is pinned so a future change
