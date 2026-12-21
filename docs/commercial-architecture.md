@@ -213,7 +213,7 @@ The server-controlled **allowlist** of AI models Paperlume has explicitly approv
 | 60 | `anthropic/claude-opus-5-5` | `claude-opus-5-5` | Claude Opus 5.5 | `low, medium, high, xhigh, max` | `low` / `medium` | `20260930203613` (C59), opened by `20261001092335` |
 | 70 | `openai/gpt-6.1-sol` | `gpt-6.1-sol` | GPT-6.1 Sol | `low, medium, high, xhigh, max` | `low` / `medium` | `20260930203613` (C59), opened by `20261001092335` |
 
-An eighth row, `openai/gpt-6.2-sol` at sort 80, is staged in the repository by `20261216221906` (`AI-MODEL-CATALOG-REFRESH-002A`) and **not applied**. Once applied it is `enabled` but neither `selectable` nor `reasoning_selectable`, so no user can choose it until a later cutover replaces GPT-6.1 Sol ([deployment.md](deployment.md) §17).
+An eighth row, `openai/gpt-6.2-sol` at sort 80, has been staged in Production since 2026-12-17 by `20261216221906` (`AI-MODEL-CATALOG-REFRESH-002A`, applied by `002B`). It is `enabled` but neither `selectable` nor `reasoning_selectable`, so no user can choose it. The cutover that replaces GPT-6.1 Sol with it, `20261220215316` (`002D`), is prepared in the repository and **not applied** ([deployment.md](deployment.md) §17).
 
 Selecting any row still requires `can_select_ai_model`; being in this table never grants entitlement. **No surviving row offers `off` or `none`**, and only the two Gemini 3.5/3.6 rows offer `minimal` — so those three values are not current options on any paid model.
 
