@@ -5269,12 +5269,31 @@ async function runMigrationCutoverProbe(container) {
  * counted until its transaction ends. Case A runs without this preparation;
  * holding the lock is the defence it proves.
  *
- * CLEANUP. Every session the probe starts is named with the S025_APP prefix.
- * Whatever happens (success, a failed check, a deadline), every child is
- * killed, every remaining backend with that prefix is terminated, and the probe
- * then proves that no such session, no barrier lock, no zz_025_noexec role, no
+ * DEADLINES (001B1). A deadline here ends the operation it bounds; it is not a
+ * check made once the operation has returned. Every query the probe runs, and
+ * the preparatory VACUUM, is a psql session of its own (s025Bounded) under two
+ * limits of the same length: the harness stops waiting and kills the client,
+ * and the server cancels the statement (statement_timeout, set in that session
+ * only). The harness's limit ends the client at once. The server's limit
+ * starts with the statement, not with the session, so it ends a statement that
+ * is still running a moment after that. A poll gives each observation the time
+ * the poll has left, so a stalled observation ends at the poll's deadline. The
+ * suite copies, the competing VACUUM and the barrier session get no
+ * statement_timeout: they run as pg_prove would run them, and the harness
+ * bounds its wait for them.
+ *
+ * CLEANUP. Every psql the probe starts goes through s025Session, which names
+ * the session with the S025_APP prefix and records the child. Whatever happens
+ * (success, a failed check, a deadline), the cleanup then makes four attempts,
+ * each with its own deadline and none depending on the one before: terminate
+ * every backend with that prefix; kill every recorded child; wait until no such
+ * session is left; and prove that no barrier lock, no zz_025_noexec role, no
  * fixture user and no changed trigger state remain, and that the pgTAP state
- * and the catalog fingerprint (CATALOG_FP_SQL) are what they were before it.
+ * and the catalog fingerprint (CATALOG_FP_SQL) are what they were before the
+ * probe. (A probe that stopped before its first case, because it could not
+ * read that earlier state or found it not clean, has nothing to compare, and
+ * makes the first three attempts only.) Every failure among them is reported,
+ * next to the failure that led there when there is one.
  */
 const S025_SUITE = "supabase/tests/database/025_updated_at_trigger_execute_posture.test.sql";
 const S025_APP = "e2e-local-025-lock-order";
@@ -5294,6 +5313,7 @@ const S025_WEAK_MODES = ["AccessShareLock", "RowShareLock", "RowExclusiveLock"];
 const S025_STEP_MS = 30000;  // each observable state must be reached within this.
 const S025_RUN_MS = 60000;   // a released or unbarriered suite copy must finish within this.
 const S025_DRAIN_MS = 15000; // the probe's sessions must be gone within this.
+const S025_QUERY_MS = 15000; // a probe query outside a poll must answer within this.
 
 /**
  * The committed suite, and what this probe derives from it. Refuses to derive
@@ -5361,7 +5381,8 @@ function s025WithoutLock(src, lockBlock) {
  * Start one named probe session: psql over stdin with pg_prove's flags (those
  * of spawnDockerPsql), verbose errors so a failure carries its SQLSTATE and
  * detail, and its backend pid printed first. Every handle is recorded in `live`
- * so cleanup can reach it whatever happens.
+ * so cleanup can reach it whatever happens. Nothing else in this probe starts a
+ * process.
  */
 function s025Session(container, role, sql, live, { keepOpen = false } = {}) {
   const handle = spawnDockerPsql(container);
@@ -5384,13 +5405,68 @@ function s025Excerpt(text) {
   return `${text ?? ""}`.trim().replace(/\s+/g, " ").slice(0, 700) || "(no output)";
 }
 
-/** Poll `check` until it returns {ok: true, …}; at the deadline throw `message(last)`. */
+/** A probe operation that missed its deadline. It is never anything's result. */
+class S025DeadlineError extends Error {}
+
+/**
+ * One bounded operation (a probe query, or the preparatory VACUUM) as a named
+ * session of its own, recorded in `live` like every other. Two limits of the
+ * same length apply. The harness waits `ms` for the session to end, then kills
+ * its client. And the server cancels a statement of that session that has run
+ * for `ms` (statement_timeout, which no other session of this probe sets):
+ * killing a client does not stop a backend that is running a statement or
+ * waiting for a lock, and a cancelled statement ends the session, because psql
+ * stops at the first error. Either way the outcome is an S025DeadlineError, and
+ * any other failure throws as itself. Whatever a killed client leaves on the
+ * server carries the S025_APP prefix, so the cleanup terminates it and counts
+ * it.
+ */
+async function s025Bounded(container, role, what, sql, ms, live) {
+  const budget = Math.max(1, Math.ceil(ms));
+  const handle = s025Session(container, role, `SET statement_timeout = ${budget};\n${sql}`, live);
+  let res;
+  try {
+    res = await withTimeout(handle.done, budget, what);
+  } catch {
+    await killPsql(handle);
+    throw new S025DeadlineError(`${what} did not complete within ${budget}ms; the harness killed its client` +
+      (handle.exited ? "." : `, which had not exited ${PROBE_KILL_WAIT_MS}ms later.`));
+  }
+  if (/ERROR:\s+57014: canceling statement due to statement timeout/.test(res.err)) {
+    throw new S025DeadlineError(`${what} did not complete within ${budget}ms; the server cancelled it.`);
+  }
+  if (res.code !== 0 || res.signal !== null) {
+    throw new Error(`${what} failed (code ${res.code}): ${s025Excerpt(res.err)}`);
+  }
+  return res;
+}
+
+/** The one value a bounded probe query prints, after the pid line every probe session prints first. */
+async function s025Scalar(container, what, sql, ms, live) {
+  const res = await s025Bounded(container, "query", what, sql, ms, live);
+  return res.out.replace(/^PID=\d+\n/, "").trim();
+}
+
+/**
+ * Poll `check` until it returns {ok: true, …}; at the deadline throw
+ * `message(last)`. The deadline bounds the checks as well: each is given the
+ * time that is left and must end within it, as a query through s025Scalar
+ * does. A check cut off there is the deadline arriving, and is reported with
+ * the last observation that completed; if none ever did, its own error says so.
+ */
 async function s025Until(check, ms, message) {
   const deadline = Date.now() + ms;
+  let last = null;
   for (;;) {
-    const last = await check();
+    const left = deadline - Date.now();
+    if (last && left <= 0) throw new Error(message(last));
+    try {
+      last = await check(Math.max(1, left));
+    } catch (err) {
+      if (err instanceof S025DeadlineError && last) throw new Error(`${message(last)} (${err.message})`);
+      throw err;
+    }
     if (last.ok) return last;
-    if (Date.now() >= deadline) throw new Error(message(last));
     await delay(150);
   }
 }
@@ -5412,8 +5488,8 @@ async function s025Pid(handle, label) {
  * blocking it, and every lock it holds or awaits, with relations rendered as
  * schema-qualified names.
  */
-async function s025State(container, pid) {
-  return JSON.parse(await dbScalar(container,
+async function s025State(container, pid, what, ms, live) {
+  return JSON.parse(await s025Scalar(container, what,
     "SELECT json_build_object(" +
       `'wait', (SELECT wait_event_type || '/' || wait_event FROM pg_stat_activity WHERE pid = ${pid}), ` +
       `'xid', (SELECT backend_xid::text FROM pg_stat_activity WHERE pid = ${pid}), ` +
@@ -5426,7 +5502,7 @@ async function s025State(container, pid) {
       "    'mode', l.mode, 'granted', l.granted) ORDER BY l.granted, l.locktype, l.mode), '[]'::json) " +
       "  FROM pg_locks l LEFT JOIN pg_class c ON c.oid = l.relation " +
       "  LEFT JOIN pg_namespace n ON n.oid = c.relnamespace " +
-      `  WHERE l.pid = ${pid}))::text;`));
+      `  WHERE l.pid = ${pid}))::text;`, ms, live));
 }
 
 /** One lock, as a phrase for messages. */
@@ -5457,27 +5533,27 @@ async function s025Release(holder, label) {
 }
 
 /** Wait until the suite copy is blocked on the barrier; returns its state there. */
-async function s025AtBarrier(container, label, run, pid) {
+async function s025AtBarrier(container, label, run, pid, live) {
   const key = `${S025_BARRIER_CLASSID}:${S025_BARRIER_OBJID}`;
-  const { st } = await s025Until(async () => {
+  const { st } = await s025Until(async (left) => {
     if (run.exited) {
       throw new Error(`${label}: the suite copy ended (code ${run.exited.code}) before reaching the barrier: ` +
         s025Excerpt(run.exited.err));
     }
-    const state = await s025State(container, pid);
+    const state = await s025State(container, pid, `${label}: reading the suite copy's state`, left, live);
     return { ok: state.locks.some((l) => l.type === "advisory" && l.key === key && !l.granted), st: state };
   }, S025_STEP_MS, () => `${label}: the suite copy never reached the barrier.`);
   return st;
 }
 
 /** Wait until the VACUUM is blocked on a lock; returns its state then. */
-async function s025VacuumWaiting(container, label, run, pid) {
-  const { st } = await s025Until(async () => {
+async function s025VacuumWaiting(container, label, run, pid, live) {
+  const { st } = await s025Until(async (left) => {
     if (run.exited) {
       throw new Error(`${label}: the VACUUM finished (code ${run.exited.code}) without waiting for the suite: ` +
         s025Excerpt(run.exited.err || run.exited.out));
     }
-    const state = await s025State(container, pid);
+    const state = await s025State(container, pid, `${label}: reading the VACUUM's state`, left, live);
     const ok = typeof state.wait === "string" && state.wait.startsWith("Lock/") && state.locks.some((l) => !l.granted);
     return { ok, st: state };
   }, S025_STEP_MS, (last) => `${label}: the VACUUM never waited for a lock (last seen: ${JSON.stringify(last.st)}).`);
@@ -5492,16 +5568,14 @@ async function s025VacuumWaiting(container, label, run, pid) {
  * left uncounted by that VACUUM and ANALYZE, and none overrides the global
  * autovacuum settings.
  */
-async function s025Quiesce(container, tables, label) {
-  const vac = await dockerPsql(container,
-    `SET application_name = '${S025_APP}:quiesce';\nVACUUM (ANALYZE) ${tables.join(", ")};\n`);
-  if (vac.code !== 0 || /WARNING/.test(vac.err)) {
-    throw new Error(`${label}: the preparatory VACUUM (ANALYZE) of the twelve tables failed: ${s025Excerpt(vac.err)}`);
-  }
-  await s025Drain(container, label);
+async function s025Quiesce(container, tables, label, live) {
+  const what = `${label}: the preparatory VACUUM (ANALYZE) of the twelve tables`;
+  const vac = await s025Bounded(container, "quiesce", what, `VACUUM (ANALYZE) ${tables.join(", ")};\n`, S025_STEP_MS, live);
+  if (/WARNING/.test(vac.err)) throw new Error(`${what} failed: ${s025Excerpt(vac.err)}`);
+  await s025Drain(container, label, live);
   const list = tables.map((name) => `'${name}'::regclass`).join(", ");
-  await s025Until(async () => {
-    const pending = await dbScalar(container,
+  await s025Until(async (left) => {
+    const pending = await s025Scalar(container, `${label}: reading what autovacuum could still act on`,
       `WITH t(relid) AS (SELECT unnest(ARRAY[${list}]::oid[])) ` +
         "SELECT coalesce(string_agg(x, '; ' ORDER BY x), '') FROM (" +
         "  SELECT format('%s: %s %s by pid %s', l.relation::regclass, CASE WHEN l.granted THEN 'held' ELSE 'awaited' END, " +
@@ -5517,31 +5591,40 @@ async function s025Quiesce(container, tables, label) {
         "  UNION ALL" +
         "  SELECT format('%s: has its own storage parameters', c.oid::regclass)" +
         "    FROM pg_class c JOIN t ON t.relid = c.oid WHERE c.reloptions IS NOT NULL" +
-        ") q;");
+        ") q;", left, live);
     return { ok: pending === "", pending };
   }, S025_STEP_MS, (last) => `${label}: after the preparatory VACUUM (ANALYZE), autovacuum could still act on ` +
     `the twelve tables (${last.pending}); the negative control cannot be made deterministic.`);
 }
 
-/** Wait until no session the probe started remains on the server. */
-async function s025Drain(container, label) {
-  await s025Until(async () => {
-    const n = Number(await dbScalar(container,
-      `SELECT count(*) FROM pg_stat_activity WHERE starts_with(application_name, '${S025_APP}:');`));
+/** Wait until no session the probe started remains on the server, other than the one asking. */
+async function s025Drain(container, label, live) {
+  await s025Until(async (left) => {
+    const n = Number(await s025Scalar(container, `${label}: counting the probe's sessions`,
+      "SELECT count(*) FROM pg_stat_activity " +
+        `WHERE starts_with(application_name, '${S025_APP}:') AND pid <> pg_backend_pid();`, left, live));
     return { ok: n === 0, n };
   }, S025_DRAIN_MS, (last) => `${label}: ${last.n} probe session(s) still present on the server.`);
 }
 
 /** Deadlocks PostgreSQL has counted in this database (final once the sessions are gone). */
-async function s025Deadlocks(container) {
-  return Number(await dbScalar(container, "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database();"));
+async function s025Deadlocks(container, live) {
+  return Number(await s025Scalar(container, "suite-025 lock-order probe: reading the deadlock counter",
+    "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database();", S025_QUERY_MS, live));
 }
 
-/** Everything the probe could leave behind, as one comparable snapshot. */
-async function s025Footprint(container) {
-  const fp = JSON.parse(await dbScalar(container,
+/**
+ * Everything the probe could leave behind, as one comparable snapshot from one
+ * query: the pgTAP state as pgtapState reads it, and the catalog fingerprint
+ * captureCatalog computes. `sessions` leaves out the probe's query sessions:
+ * the one before this may still be leaving the server, and s025Drain, which
+ * polls, is what counts those.
+ */
+async function s025Footprint(container, what, live) {
+  return JSON.parse(await s025Scalar(container, what,
     "SELECT json_build_object(" +
-      `'sessions', (SELECT count(*) FROM pg_stat_activity WHERE starts_with(application_name, '${S025_APP}:')), ` +
+      "'sessions', (SELECT count(*) FROM pg_stat_activity " +
+      `  WHERE starts_with(application_name, '${S025_APP}:') AND application_name <> '${S025_APP}:query'), ` +
       "'barrier', (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' " +
       `  AND classid = ${S025_BARRIER_CLASSID} AND objid = ${S025_BARRIER_OBJID}), ` +
       "'role', (SELECT count(*) FROM pg_roles WHERE rolname = 'zz_025_noexec'), " +
@@ -5549,10 +5632,10 @@ async function s025Footprint(container) {
       "'triggers', (SELECT coalesce(string_agg(c.relname || '.' || t.tgname || '=' || t.tgenabled::text, ',' " +
       "  ORDER BY c.relname, t.tgname), '') FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid " +
       "  WHERE t.tgfoid IN (to_regprocedure('public.set_updated_at()'), " +
-      "                     to_regprocedure('public.update_updated_at_column()'))))::text;"));
-  fp.pgtap = await pgtapState(container);
-  fp.catalog = await captureCatalog(container);
-  return fp;
+      "                     to_regprocedure('public.update_updated_at_column()'))), " +
+      "'pgtap', coalesce((SELECT extnamespace::regnamespace::text || ' ' || extversion " +
+      "  FROM pg_extension WHERE extname = 'pgtap'), 'absent'), " +
+      `'catalog', (${CATALOG_FP_SQL}))::text;`, S025_QUERY_MS, live));
 }
 
 /** How a finished session ended: cleanly, by the induced deadlock, or otherwise. */
@@ -5620,11 +5703,11 @@ function s025RequireTap(label, out, plan, failing, { reference = null, partial =
 /** Case A: the committed suite holds its locks, and a VACUUM waits on the relation. */
 async function s025CaseA(container, suite, sql, live) {
   const label = "suite-025 lock-order probe, case A (lock-first positive control)";
-  const deadlocksBefore = await s025Deadlocks(container);
+  const deadlocksBefore = await s025Deadlocks(container, live);
   const barrier = await s025HoldBarrier(container, label, live);
   const run = s025Session(container, "suite-A", sql, live);
   const suitePid = await s025Pid(run, label);
-  const atBarrier = await s025AtBarrier(container, label, run, suitePid);
+  const atBarrier = await s025AtBarrier(container, label, run, suitePid, live);
 
   const held = atBarrier.locks
     .filter((l) => l.type === "relation" && l.mode === "ShareRowExclusiveLock" && l.granted)
@@ -5636,7 +5719,7 @@ async function s025CaseA(container, suite, sql, live) {
 
   const vacuum = s025Session(container, "vacuum-A", S025_VACUUM_SQL, live);
   const vacuumPid = await s025Pid(vacuum, label);
-  const st = await s025VacuumWaiting(container, label, vacuum, vacuumPid);
+  const st = await s025VacuumWaiting(container, label, vacuum, vacuumPid, live);
   const waits = st.locks.filter((l) => !l.granted);
   if (waits.length !== 1 || waits[0].type !== "relation" || waits[0].rel !== S025_COMPETITOR ||
       waits[0].mode !== "ShareUpdateExclusiveLock" || st.wait !== "Lock/relation") {
@@ -5659,8 +5742,8 @@ async function s025CaseA(container, suite, sql, live) {
     throw new Error(`${label}: the VACUUM did not complete cleanly (code ${vacuumRes.code}): ${s025Excerpt(vacuumRes.err)}`);
   }
   const tests = s025RequireTap(label, suiteRes.out, suite.plan, new Set());
-  await s025Drain(container, label);
-  const counted = (await s025Deadlocks(container)) - deadlocksBefore;
+  await s025Drain(container, label, live);
+  const counted = (await s025Deadlocks(container, live)) - deadlocksBefore;
   if (counted !== 0) throw new Error(`${label}: PostgreSQL counted ${counted} deadlock(s); none was allowed.`);
   log(`${label} OK: the suite (pid ${suitePid}) held SHARE ROW EXCLUSIVE on all ${held.length} t025_rows tables at ` +
     `the barrier; the VACUUM (pid ${vacuumPid}) awaited ShareUpdateExclusiveLock on ${S025_COMPETITOR}, blocked by ` +
@@ -5672,12 +5755,12 @@ async function s025CaseA(container, suite, sql, live) {
 /** Case B: without the LOCK, the same VACUUM and the suite deadlock, exactly as designed. */
 async function s025CaseB(container, suite, sql, ids, reference, live) {
   const label = "suite-025 lock-order probe, case B (deadlock negative control, LOCK removed)";
-  await s025Quiesce(container, suite.tables, label);
-  const deadlocksBefore = await s025Deadlocks(container);
+  await s025Quiesce(container, suite.tables, label, live);
+  const deadlocksBefore = await s025Deadlocks(container, live);
   const barrier = await s025HoldBarrier(container, label, live);
   const run = s025Session(container, "suite-B", sql, live);
   const suitePid = await s025Pid(run, label);
-  const atBarrier = await s025AtBarrier(container, label, run, suitePid);
+  const atBarrier = await s025AtBarrier(container, label, run, suitePid, live);
   const xid = atBarrier.xid;
   if (!xid) throw new Error(`${label}: the suite has no transaction id at the barrier, so nothing could wait for it.`);
   const strong = atBarrier.locks.filter((l) => l.type === "relation" && l.granted &&
@@ -5688,7 +5771,7 @@ async function s025CaseB(container, suite, sql, ids, reference, live) {
 
   const vacuum = s025Session(container, "vacuum-B", S025_VACUUM_SQL, live);
   const vacuumPid = await s025Pid(vacuum, label);
-  const st = await s025VacuumWaiting(container, label, vacuum, vacuumPid);
+  const st = await s025VacuumWaiting(container, label, vacuum, vacuumPid, live);
   const waits = st.locks.filter((l) => !l.granted);
   if (waits.length !== 1 || waits[0].type !== "transactionid" || waits[0].xid !== xid ||
       waits[0].mode !== "ShareLock" || st.wait !== "Lock/transactionid") {
@@ -5702,7 +5785,7 @@ async function s025CaseB(container, suite, sql, ids, reference, live) {
   if (st.blockers.join(",") !== String(suitePid)) {
     throw new Error(`${label}: the VACUUM is blocked by [${st.blockers.join(", ")}], not by the suite (${suitePid}) alone.`);
   }
-  await s025AtBarrier(container, label, run, suitePid); // still held there: nothing released it early.
+  await s025AtBarrier(container, label, run, suitePid, live); // still held there: nothing released it early.
 
   await s025Release(barrier, label);
   const [suiteRes, vacuumRes] = await Promise.all([
@@ -5742,8 +5825,8 @@ async function s025CaseB(container, suite, sql, ids, reference, live) {
     }
     s025RequireTap(label, suiteRes.out, suite.plan, new Set([1]), { reference });
   }
-  await s025Drain(container, label);
-  const counted = (await s025Deadlocks(container)) - deadlocksBefore;
+  await s025Drain(container, label, live);
+  const counted = (await s025Deadlocks(container, live)) - deadlocksBefore;
   if (counted !== 1) throw unexpected(`PostgreSQL counted ${counted} deadlocks; exactly one was induced.`);
   log(`${label} OK: the induced deadlock occurred exactly as designed. The VACUUM (pid ${vacuumPid}) held ` +
     `ShareUpdateExclusiveLock on ${S025_COMPETITOR} and awaited ShareLock on the suite's transaction ${xid}; the suite ` +
@@ -5755,28 +5838,66 @@ async function s025CaseB(container, suite, sql, ids, reference, live) {
 /** Case C: without the LOCK, exactly the lock-order assertion fails. */
 async function s025CaseC(container, suite, sql, reference, live) {
   const label = "suite-025 lock-order probe, case C (lock-order guard negative control, LOCK removed)";
-  await s025Quiesce(container, suite.tables, label);
-  const deadlocksBefore = await s025Deadlocks(container);
+  await s025Quiesce(container, suite.tables, label, live);
+  const deadlocksBefore = await s025Deadlocks(container, live);
   const run = s025Session(container, "suite-C", sql, live);
   const res = await withTimeout(run.done, S025_RUN_MS, `${label}: the suite copy`);
   if (s025Outcome(res, null) !== "completed") {
     throw new Error(`${label}: the suite copy did not complete cleanly (code ${res.code}): ${s025Excerpt(res.err)}`);
   }
   s025RequireTap(label, res.out, suite.plan, new Set([1]), { reference });
-  await s025Drain(container, label);
-  const counted = (await s025Deadlocks(container)) - deadlocksBefore;
+  await s025Drain(container, label, live);
+  const counted = (await s025Deadlocks(container, live)) - deadlocksBefore;
   if (counted !== 0) throw new Error(`${label}: PostgreSQL counted ${counted} deadlock(s); none was allowed.`);
   log(`${label} OK: exactly the lock-order assertion failed; the other ${suite.plan - 1} passed with case A's descriptions.`);
 }
 
-/** Stop every probe session, whatever state it is in, and wait until all are gone. */
-async function s025Cleanup(container, live) {
-  // Server side first: a psql blocked on a lock does not notice its client going away.
-  await dbScalar(container,
+/**
+ * Stop every probe session, whatever state it is in, then prove that nothing is
+ * left. Each step has its own deadline and is attempted whether or not the one
+ * before it worked. Returns every failure; none is dropped.
+ */
+async function s025Cleanup(container, live, baseline) {
+  const label = "suite-025 lock-order probe cleanup";
+  const failed = [];
+  const attempt = async (step) => {
+    try { await step(); } catch (err) { failed.push(err); }
+  };
+
+  // Server side: a backend waiting for a lock does not notice its client going away.
+  await attempt(() => s025Scalar(container, `${label}: terminating the probe's sessions on the server`,
     "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity " +
-      `WHERE starts_with(application_name, '${S025_APP}:') AND pid <> pg_backend_pid();`);
-  for (const handle of live) await killPsql(handle);
-  await s025Drain(container, "suite-025 lock-order probe cleanup");
+      `WHERE starts_with(application_name, '${S025_APP}:') AND pid <> pg_backend_pid();`, S025_QUERY_MS, live));
+  // Client side, whatever the server answered: every child the probe started.
+  await attempt(async () => {
+    const children = [...live];
+    await Promise.all(children.map((handle) => killPsql(handle)));
+    const alive = children.filter((handle) => !handle.exited).map((handle) => handle.role);
+    if (alive.length !== 0) {
+      throw new Error(`${label}: ${alive.length} child process(es) had not exited ${PROBE_KILL_WAIT_MS}ms after ` +
+        `SIGKILL (${alive.join(", ")}).`);
+    }
+  });
+  await attempt(() => s025Drain(container, label, live));
+  // Without a baseline the probe stopped before it started a case, so it changed nothing.
+  if (baseline) {
+    await attempt(async () => {
+      const after = await s025Footprint(container, `${label}: reading the database's state after the probe`, live);
+      const changed = Object.keys(baseline).filter((k) => JSON.stringify(baseline[k]) !== JSON.stringify(after[k]));
+      if (changed.length !== 0) {
+        throw new Error(`suite-025 lock-order probe left residue: ${changed.map((k) =>
+          `${k} ${JSON.stringify(baseline[k])} -> ${JSON.stringify(after[k])}`).join("; ")}.`);
+      }
+    });
+  }
+  return failed;
+}
+
+/** One error whose own message carries every failure, so none is lost however it is rethrown. */
+function s025Failures(summary, primary, cleanup) {
+  const lines = cleanup.map((err) => `cleanup failure: ${err instanceof Error ? err.message : String(err)}`);
+  if (primary) lines.unshift(`primary failure: ${primary instanceof Error ? primary.message : String(primary)}`);
+  return new Error(`${summary}\n${lines.map((line) => `  · ${line}`).join("\n")}`);
 }
 
 /**
@@ -5789,18 +5910,22 @@ async function runSuite025LockOrderProbe(container) {
   const withoutLock = s025WithoutLock(suite.src, suite.lockBlock);
   const copies = { A: s025WithBarrier(suite.src), B: s025WithBarrier(withoutLock), C: withoutLock };
 
-  const before = await s025Footprint(container);
-  if (before.sessions !== 0 || before.barrier !== 0 || before.role !== 0 || before.users !== 0) {
-    throw new Error(`suite-025 lock-order probe: the database is not clean before the probe ` +
-      `(sessions ${before.sessions}, barrier locks ${before.barrier}, roles ${before.role}, fixture users ${before.users}).`);
-  }
-  const ids = JSON.parse(await dbScalar(container,
-    `SELECT json_build_object('papers', '${S025_COMPETITOR}'::regclass::oid::text, ` +
-      "'db', (SELECT oid::text FROM pg_database WHERE datname = current_database()))::text;"));
-
+  // Every process the probe starts before its cleanup is started inside this
+  // block and recorded in `live`, so the cleanup below runs after all of them
+  // and reaches all of them. The cleanup's own queries end at their own deadlines.
   const live = new Set();
+  let baseline = null;
   let primary = null;
   try {
+    const before = await s025Footprint(container, "suite-025 lock-order probe: reading the database's state before the probe", live);
+    if (before.sessions !== 0 || before.barrier !== 0 || before.role !== 0 || before.users !== 0) {
+      throw new Error(`suite-025 lock-order probe: the database is not clean before the probe ` +
+        `(sessions ${before.sessions}, barrier locks ${before.barrier}, roles ${before.role}, fixture users ${before.users}).`);
+    }
+    baseline = before;
+    const ids = JSON.parse(await s025Scalar(container, "suite-025 lock-order probe: reading the ids of papers and of the database",
+      `SELECT json_build_object('papers', '${S025_COMPETITOR}'::regclass::oid::text, ` +
+        "'db', (SELECT oid::text FROM pg_database WHERE datname = current_database()))::text;", S025_QUERY_MS, live));
     const reference = await s025CaseA(container, suite, copies.A, live);
     await s025CaseB(container, suite, copies.B, ids, reference, live);
     await s025CaseC(container, suite, copies.C, reference, live);
@@ -5808,23 +5933,13 @@ async function runSuite025LockOrderProbe(container) {
     primary = err;
   }
 
-  let cleanup = null;
-  try {
-    await s025Cleanup(container, live);
-    const after = await s025Footprint(container);
-    const changed = Object.keys(before).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
-    if (changed.length !== 0) {
-      throw new Error(`suite-025 lock-order probe left residue: ${changed.map((k) =>
-        `${k} ${JSON.stringify(before[k])} -> ${JSON.stringify(after[k])}`).join("; ")}.`);
-    }
-  } catch (err) {
-    cleanup = err;
-  }
-  if (primary && cleanup) {
-    throw new AggregateError([primary, cleanup], "suite-025 lock-order probe failed, and so did its cleanup:");
+  const cleanup = await s025Cleanup(container, live, baseline);
+  if (primary && cleanup.length !== 0) {
+    throw s025Failures("suite-025 lock-order probe failed, and so did its cleanup:", primary, cleanup);
   }
   if (primary) throw primary;
-  if (cleanup) throw cleanup;
+  if (cleanup.length === 1) throw cleanup[0];
+  if (cleanup.length !== 0) throw s025Failures("suite-025 lock-order probe cleanup failed:", null, cleanup);
   log("suite-025 lock-order probe cleanup verified: no probe session, barrier lock, zz_025_noexec role, " +
     "fixture user or trigger change remains; pgTAP state and catalog fingerprint unchanged.");
 }
