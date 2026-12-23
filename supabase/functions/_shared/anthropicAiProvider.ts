@@ -87,6 +87,24 @@
 //   * Response — `content` is an ARRAY of blocks; the answer is in `text`
 //     blocks; `thinking` blocks can precede the first `text` block, so reading
 //     by position is explicitly called out as wrong.
+//
+// ## Claude Sonnet 5.6 and Claude Opus 5.6 — ANTHROPIC-MODEL-UPGRADE-001B
+//
+// Read 2026-12-23 from Anthropic's migration guides for both models, "Handling
+// stop reasons", "Refusal categories" and the Messages API reference:
+//
+//   * The request this module builds needs no change: thinking is adaptive only,
+//     effort is `low | medium | high | xhigh | max`, structured outputs are
+//     `output_config.format`, and `anthropic-version: 2023-06-01` is accepted.
+//   * New on both, relative to the 5.5 models: a response that does not match
+//     the schema can end with `stop_reason: "schema_enforcement_failed"`
+//     (billed; content may be empty or cut short), and Anthropic says to "Read
+//     JSON from the last `text` block: An earlier block can hold unfinished
+//     JSON." See `extractAnthropicFinalText` for how that rule is scoped.
+//   * A refusal names a category in `stop_details.category`; Sonnet 5.6 adds
+//     `cryptanalysis`, and "More values can be added".
+//   * `usage.inference_geo` reports where inference ran. A `us` geography costs
+//     1.1x every price; see `readAnthropicUsage`.
 
 import type {
   AiCallPolicy,
@@ -341,15 +359,100 @@ export function buildAnthropicRequestInit(
  *
  * Every other documented value is a real outcome this request shape should not
  * treat as a completed answer: `max_tokens` means the ceiling truncated it,
- * `refusal` means a safeguard declined it, and `stop_sequence` / `tool_use`
- * cannot arise from a request that sends neither. Gating on the one expected
+ * `refusal` means a safeguard declined it, `schema_enforcement_failed` (Claude
+ * 5.6 and later) means the output did not match the schema and is to be
+ * discarded, and `stop_sequence` / `tool_use` cannot arise from a request that
+ * sends neither. Gating on the one expected
  * value fails closed on anything new, which is the right default for a protocol
  * that has never run against the real provider.
  */
 const ANTHROPIC_COMPLETE_STOP_REASON = "end_turn";
 
 /**
- * Pull the model's generated text out of an Anthropic Messages payload.
+ * Every `stop_reason` the incomplete-response log line may name, as itself —
+ * ANTHROPIC-MODEL-UPGRADE-001B (D4).
+ *
+ * The documented values other than `end_turn`, which never reaches the log, and
+ * other than `server_timeout`, which only a Resumable Messages request (beta,
+ * never sent here) can receive. Anything else is logged as `other`, so a value
+ * Anthropic adds later still produces a bounded line rather than its own text.
+ */
+const ANTHROPIC_LOGGED_STOP_REASONS: ReadonlySet<string> = new Set([
+  "max_tokens",
+  "refusal",
+  "schema_enforcement_failed",
+  "pause_turn",
+  "stop_sequence",
+  "tool_use",
+  "model_context_window_exceeded",
+]);
+
+/**
+ * Every refusal category the log line may name, as itself. These are the six
+ * Anthropic documents; "More values can be added", and any other value is
+ * logged as `other`. A refusal without a category is logged as `null`, the
+ * documented spelling of "no category".
+ */
+const ANTHROPIC_LOGGED_REFUSAL_CATEGORIES: ReadonlySet<string> = new Set([
+  "cyber",
+  "cryptanalysis",
+  "bio",
+  "frontier_llm",
+  "reasoning_extraction",
+  "general_harms",
+]);
+
+/** A stop reason as the bounded log may print it: an allow-listed literal or `other`. */
+export function boundedAnthropicStopReason(stopReason: string): string {
+  return ANTHROPIC_LOGGED_STOP_REASONS.has(stopReason) ? stopReason : "other";
+}
+
+/**
+ * A refusal's category as the bounded log may print it. Reads
+ * `stop_details.category` and nothing else: `stop_details` can also carry an
+ * explanation in prose, which is never read here.
+ */
+export function boundedAnthropicRefusalCategory(payload: Record<string, unknown>): string {
+  const details = payload.stop_details;
+  if (details === undefined || details === null) return "null";
+  if (!isPlainObject(details)) return "other";
+  const category = details.category;
+  if (category === undefined || category === null) return "null";
+  return typeof category === "string" && ANTHROPIC_LOGGED_REFUSAL_CATEGORIES.has(category)
+    ? category
+    : "other";
+}
+
+/**
+ * The Anthropic models whose answer is still read by joining every `text`
+ * block — ANTHROPIC-MODEL-UPGRADE-001B.
+ *
+ * Anthropic's guidance for Claude Sonnet 5.6 and Claude Opus 5.6 is to read
+ * JSON from the LAST `text` block, because "An earlier block can hold
+ * unfinished JSON". Both migration guides list that as a change from the 5.5
+ * models. This adapter has always joined every `text` block instead, and its
+ * test suite pins that reading for the models users can select today.
+ *
+ * Staging must not change how the live models are read, so the new rule is
+ * scoped: the three models this adapter served before the rule was published
+ * keep the joined reading exactly, and every other model — both 5.6 models and
+ * any model staged later — gets the last `text` block. For a response with a
+ * single `text` block the two readings return the same string; they differ only
+ * when a response holds more than one.
+ *
+ * This is not an allowlist. Which models PaperLume may call is still decided by
+ * `ai_model_catalog` alone; this set only chooses how a response is read. It
+ * can lose its 5.5 entries once those rows can no longer be re-enabled.
+ */
+const ANTHROPIC_JOINED_TEXT_MODELS: ReadonlySet<string> = new Set([
+  "claude-sonnet-5",
+  "claude-sonnet-5-5",
+  "claude-opus-5-5",
+]);
+
+/**
+ * Pull the model's generated text out of an Anthropic Messages payload, the
+ * joined way: the reading `ANTHROPIC_JOINED_TEXT_MODELS` keeps.
  *
  * `content` is an ARRAY of blocks and this walks all of it, because reading
  * `content[0]` is wrong on Sonnet 5 today and will be wronger later:
@@ -390,11 +493,43 @@ export function extractAnthropicText(payload: unknown): string | null | undefine
 }
 
 /**
+ * Pull the model's generated text out of an Anthropic Messages payload, the way
+ * Anthropic says to read JSON on Claude Sonnet 5.6 and Claude Opus 5.6: from
+ * the LAST `text` block, and nowhere else — ANTHROPIC-MODEL-UPGRADE-001B.
+ *
+ * The last `text` block decides, whatever it holds. If its `text` is empty or
+ * not a string, the answer is `null` (reported as `empty`), and no earlier
+ * block is used instead: an earlier block can hold unfinished JSON, so falling
+ * back to one would hand the operation a fragment as if it were the answer.
+ * Every non-`text` block is skipped exactly as in `extractAnthropicText`, so no
+ * thinking is ever returned, and the same `undefined` means "not an Anthropic
+ * response envelope at all".
+ *
+ * Like the joined reading, it does not judge the text: a whitespace-only string
+ * or JSON that does not parse is returned as sent, for the operation to reject.
+ */
+export function extractAnthropicFinalText(payload: unknown): string | null | undefined {
+  if (!isPlainObject(payload)) return undefined;
+  const content = payload.content;
+  if (!Array.isArray(content)) return undefined;
+
+  for (let i = content.length - 1; i >= 0; i -= 1) {
+    const block = content[i];
+    if (!isPlainObject(block) || block.type !== "text") continue;
+    return typeof block.text === "string" && block.text !== "" ? block.text : null;
+  }
+  return null;
+}
+
+/**
  * The one cache-write retention bucket a single cache-write rate can price:
  * Anthropic's default 5-minute write (1.25x base input). A 1-hour write costs
  * 2x, so any tokens in another bucket are unmodeled usage.
  */
 const ANTHROPIC_DEFAULT_CACHE_WRITE_BUCKET = "ephemeral_5m_input_tokens";
+
+/** The one inference geography the price book's Anthropic rates describe. */
+const ANTHROPIC_STANDARD_INFERENCE_GEO = "global";
 
 /**
  * Report whether `usage` carries billable work outside the canonical
@@ -449,6 +584,17 @@ function readAnthropicUnmodeledUsage(usage: Record<string, unknown>): boolean | 
  * positive server-tool count. PaperLume sends no `cache_control` and no tools,
  * and Anthropic caching is opt-in, so both should read zero; if they do not,
  * the estimate says it is a lower bound.
+ *
+ * ## Inference geography — ANTHROPIC-MODEL-UPGRADE-001B (D11)
+ *
+ * `usage.inference_geo` is "The geographic region where inference was performed
+ * for this request". The price book holds the standard (`global`) rates, and
+ * Anthropic prices `us` inference at 1.1x for Claude 4.6 and later. PaperLume
+ * sends no `inference_geo`, so the workspace default applies, and nothing here
+ * knows what that default is. A report that names any geography other than
+ * `global` is therefore unmodeled usage too, which makes the estimate a lower
+ * bound instead of an exact figure that may be 10% low. A missing or `null`
+ * value changes nothing: it reports no geography, so none is assumed.
  */
 export function readAnthropicUsage(payload: unknown): AiProviderUsage {
   if (!isPlainObject(payload)) return AI_USAGE_NOT_RETURNED;
@@ -475,6 +621,9 @@ export function readAnthropicUsage(payload: unknown): AiProviderUsage {
 
   const unmodeled = readAnthropicUnmodeledUsage(usage);
   if (unmodeled === null) return AI_USAGE_INVALID;
+  const geography = usage.inference_geo;
+  const nonGlobalGeography =
+    geography !== undefined && geography !== null && geography !== ANTHROPIC_STANDARD_INFERENCE_GEO;
 
   const input =
     afterBreakpoint.state === "reported" &&
@@ -492,7 +641,7 @@ export function readAnthropicUsage(payload: unknown): AiProviderUsage {
       reasoningOutputTokens: thinking,
       providerTotalTokens: AI_USAGE_NOT_APPLICABLE,
     },
-    unmodeled,
+    unmodeled || nonGlobalGeography,
   );
 }
 
@@ -579,11 +728,24 @@ async function generate(
     // only the bounded kind does.
     // Its usage IS returned: a truncated or declined generation was still
     // billed, and a truthful cost record needs the numbers.
+    //
+    // The log line names the reason, and a refusal's category, as allow-listed
+    // literals only (ANTHROPIC-MODEL-UPGRADE-001B, D4): a schema mismatch, a
+    // truncation and a refusal are different diagnoses, and the user-facing
+    // result for all three stays the same bounded kind.
+    const reason = boundedAnthropicStopReason(stopReason);
+    const category =
+      reason === "refusal" ? ` refusal_category=${boundedAnthropicRefusalCategory(payload)}` : "";
+    deps.logger?.warn(
+      `${deps.label} provider_incomplete_response stop_reason=${reason}${category} attempt=${attempts} retry=0`,
+    );
     return { ok: false, kind: "incomplete_response", attempts, usage: readAnthropicUsage(payload) };
   }
 
   const usage = readAnthropicUsage(payload);
-  const text = extractAnthropicText(payload);
+  const text = ANTHROPIC_JOINED_TEXT_MODELS.has(model.providerModel)
+    ? extractAnthropicText(payload)
+    : extractAnthropicFinalText(payload);
   if (text === undefined) {
     return { ok: false, kind: "unreadable_response", attempts, usage: AI_USAGE_NOT_RETURNED };
   }
