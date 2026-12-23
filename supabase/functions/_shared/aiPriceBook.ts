@@ -58,6 +58,11 @@
 // GPT-6.1 Sol, read 2026-12-16. GPT-6.1 Sol's record is untouched for the same
 // reason.
 //
+// ANTHROPIC-MODEL-UPGRADE-001B appends Claude Sonnet 5.6 and Claude Opus 5.6,
+// the staged replacements for the two 5.5 models, read 2026-12-23. Every 5.5
+// record stays exactly as it was, and the open ones stay open: the 5.5 models
+// remain selectable while their replacements are staged.
+//
 // Pricing a model here does not make it reachable. These records exist so that
 // the FIRST paid request is measured rather than guessed at: a request whose
 // cost is `unpriced` is honest but useless for deciding whether a paid provider
@@ -231,6 +236,14 @@ const FROM_VERIFICATION_REFRESH_002A = "2026-12-16T00:00:00Z";
 const SONNET_55_OLD_CACHE_READ_RATE_ENDS = "2026-10-06T10:00:00Z";
 /** First instant 2026-10-07 is over everywhere (UTC−12). See the header. */
 const SONNET_55_NEW_CACHE_READ_RATE_STARTS = "2026-10-08T12:00:00Z";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Claude Sonnet 5.6 and Claude Opus 5.6 — ANTHROPIC-MODEL-UPGRADE-001B
+// ─────────────────────────────────────────────────────────────────────────────
+
+const VERIFIED_2026_12_23 = "2026-12-23";
+/** See `FROM_VERIFICATION`: a record never predates the day it was read. */
+const FROM_VERIFICATION_UPGRADE_001B = "2026-12-23T00:00:00Z";
 
 /** Every list-price record PaperLume knows. Append only. */
 export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze([
@@ -509,6 +522,67 @@ export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze
     maxInputTokens: OPENAI_STANDARD_TIER_MAX_INPUT_TOKENS,
     sourceUrl: OPENAI_SOL_62_PRICING_URL,
     verifiedOn: VERIFIED_2026_12_16,
+  }),
+
+  /**
+   * Claude Sonnet 5.6 — Anthropic's published table, read 2026-12-23: base
+   * input $2, 5m cache writes $2.50, 1h cache writes $4, cache hits and
+   * refreshes $0.10 (0.05x base input, per the table's footnote), output $10,
+   * all per MTok. Staged, so nothing routes to it yet.
+   *
+   * Anthropic publishes the same five rates for Claude Sonnet 5.5, so this
+   * record holds the same values as the current Sonnet 5.5 record, which is why
+   * the test suite tells the two apart by id, model string and verification
+   * date rather than by rate.
+   *
+   * Cache writes are null for the two-rates-one-field reason the Sonnet 5
+   * record gives. No prompt-size tier: Anthropic prices the full 1M context
+   * window at standard rates for Claude 4.6 and later models other than Claude
+   * Haiku 5.5.
+   *
+   * These are the `global` rates. The page prices `inference_geo: "us"` at 1.1x
+   * every category; a response that reports another geography is flagged as
+   * unmodeled usage by `readAnthropicUsage`, so it is never estimated as exact.
+   */
+  Object.freeze({
+    id: `anthropic/claude-sonnet-5-6@${VERIFIED_2026_12_23}`,
+    provider: "anthropic",
+    providerModel: "claude-sonnet-5-6",
+    validFrom: FROM_VERIFICATION_UPGRADE_001B,
+    validUntil: null,
+    inputUsdPerMTok: "2.00",
+    cachedInputUsdPerMTok: "0.10",
+    cacheWriteInputUsdPerMTok: null,
+    outputUsdPerMTok: "10.00",
+    maxInputTokens: null,
+    sourceUrl: ANTHROPIC_PRICING_URL,
+    verifiedOn: VERIFIED_2026_12_23,
+  }),
+
+  /**
+   * Claude Opus 5.6 — Anthropic's published table, read 2026-12-23: base input
+   * $4, 5m cache writes $5, 1h cache writes $8, cache hits and refreshes $0.20
+   * (0.05x base input), output $20, all per MTok. Staged, so nothing routes to
+   * it yet.
+   *
+   * Anthropic publishes the same five rates for Claude Opus 5.5, so this record
+   * holds the same values as the Opus 5.5 record. Cache writes are null for the
+   * same two-rates-one-field reason, there is no prompt-size tier, and the
+   * rates are the `global` ones, exactly as for Sonnet 5.6 above.
+   */
+  Object.freeze({
+    id: `anthropic/claude-opus-5-6@${VERIFIED_2026_12_23}`,
+    provider: "anthropic",
+    providerModel: "claude-opus-5-6",
+    validFrom: FROM_VERIFICATION_UPGRADE_001B,
+    validUntil: null,
+    inputUsdPerMTok: "4.00",
+    cachedInputUsdPerMTok: "0.20",
+    cacheWriteInputUsdPerMTok: null,
+    outputUsdPerMTok: "20.00",
+    maxInputTokens: null,
+    sourceUrl: ANTHROPIC_PRICING_URL,
+    verifiedOn: VERIFIED_2026_12_23,
   }),
 ]);
 

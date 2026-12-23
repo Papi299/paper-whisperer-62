@@ -25,8 +25,14 @@
 -- setters cannot be asserted here: by the time any suite runs, the cutover has
 -- already replayed against an empty database. `runGpt62CutoverLane` in
 -- `scripts/e2e-local.mjs` proves them on a populated database through the real
--- CLI and then runs this file on that database — so nothing here may assume an
--- empty table.
+-- CLI and then runs the copy of this file frozen in
+-- `supabase/tests/catalog_checkpoints/20261220215316/` on that database — so
+-- nothing here may assume an empty table.
+--
+-- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) later staged Claude Sonnet 5.6
+-- and Claude Opus 5.6 at 80 and 90, neither selectable nor open to manual
+-- reasoning (suite 036). Where §1 counts or lists the whole catalog it sets
+-- those two aside by their exact ids, so any OTHER extra row still fails.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -149,8 +155,9 @@ SELECT plan(45);
 -- 1. The catalog the cutover left — asserted before any fixture exists
 -- ════════════════════════════════════════════════════════════════════════════
 
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
-  'the catalog holds exactly seven rows');
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
+            WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 7,
+  'the catalog holds exactly seven rows besides the two staged Claude 5.6 rows');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -197,7 +204,8 @@ SELECT is(
         'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
   'manual reasoning is open on the same seven');
 SELECT is(
-  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
+  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog
+    WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
   ARRAY[10,20,30,40,50,60,70],
   'positions run 10 through 70 with no gap');
 

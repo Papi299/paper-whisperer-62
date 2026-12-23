@@ -80,7 +80,7 @@ describe("every shipped record", () => {
 });
 
 describe("the seeded set is exactly what was verified", () => {
-  it("prices the four Gemini models, the two retired paid models, the three live ones and staged GPT-6.2 Sol", () => {
+  it("prices the four Gemini models, the retired paid models, the live ones and the staged Claude 5.6 pair", () => {
     expect(AI_LIST_PRICE_RECORDS.map((r) => r.id)).toEqual([
       "google/gemini-3.5-flash@2026-09-13",
       "google/gemini-3.6-flash@2026-09-13",
@@ -102,6 +102,10 @@ describe("the seeded set is exactly what was verified", () => {
       "anthropic/claude-sonnet-5-5@2026-10-06",
       "anthropic/claude-sonnet-5-5@2026-10-07",
       "openai/gpt-6.2-sol@2026-12-16",
+      // ANTHROPIC-MODEL-UPGRADE-001B — the staged replacements for both 5.5
+      // models, whose records stay.
+      "anthropic/claude-sonnet-5-6@2026-12-23",
+      "anthropic/claude-opus-5-6@2026-12-23",
     ]);
   });
 
@@ -117,6 +121,8 @@ describe("the seeded set is exactly what was verified", () => {
       ["anthropic", "claude-opus-5-5", "2026-09-30"],
       ["openai", "gpt-6.1-sol", "2026-09-30"],
       ["openai", "gpt-6.2-sol", "2026-12-16"],
+      ["anthropic", "claude-sonnet-5-6", "2026-12-23"],
+      ["anthropic", "claude-opus-5-6", "2026-12-23"],
     ]) {
       const matches = AI_LIST_PRICE_RECORDS.filter(
         (r) => r.provider === provider && r.providerModel === model,
@@ -490,6 +496,98 @@ describe("the 2026-10-07 Claude Sonnet 5.5 cache-read cut — AI-MODEL-CATALOG-R
         cachedInputUsdPerMTok: "0.20",
         validUntil: null,
       });
+    }
+  });
+});
+
+describe("Claude Sonnet 5.6 and Claude Opus 5.6 — ANTHROPIC-MODEL-UPGRADE-001B", () => {
+  const PRICING = "https://platform.claude.com/docs/en/about-claude/pricing";
+
+  it.each([
+    ["claude-sonnet-5-6", "2.00", "0.10", "10.00"],
+    ["claude-opus-5-6", "4.00", "0.20", "20.00"],
+  ])("carries Anthropic's published %s rates, read 2026-12-23, as the whole record", (model, input, cached, output) => {
+    expect(findAiListPriceRecord("anthropic", model, new Date("2026-12-24T00:00:00Z"))).toEqual({
+      id: `anthropic/${model}@2026-12-23`,
+      provider: "anthropic",
+      providerModel: model,
+      validFrom: "2026-12-23T00:00:00Z",
+      validUntil: null,
+      inputUsdPerMTok: input,
+      // 0.05x base input, per the table's footnote for both 5.6 models.
+      cachedInputUsdPerMTok: cached,
+      // Two published cache-write rates (5 minutes and 1 hour), one summed usage
+      // field: the record holds neither, so a positive cache write is unpriced.
+      cacheWriteInputUsdPerMTok: null,
+      outputUsdPerMTok: output,
+      // The full 1M context window is priced at standard rates.
+      maxInputTokens: null,
+      sourceUrl: PRICING,
+      verifiedOn: "2026-12-23",
+    });
+  });
+
+  it("claims nothing before the day the page was read, and starts exactly at that day", () => {
+    for (const model of ["claude-sonnet-5-6", "claude-opus-5-6"]) {
+      expect(findAiListPriceRecord("anthropic", model, new Date("2026-12-22T23:59:59.999Z"))).toBeNull();
+      expect(findAiListPriceRecord("anthropic", model, new Date("2026-12-23T00:00:00Z"))?.id).toBe(
+        `anthropic/${model}@2026-12-23`,
+      );
+      // Open-ended: a later instant still finds the same record.
+      expect(findAiListPriceRecord("anthropic", model, new Date("2027-12-31T23:59:59Z"))?.id).toBe(
+        `anthropic/${model}@2026-12-23`,
+      );
+    }
+  });
+
+  it("leaves every 5.5 record exactly as it was, and each model answers only for itself", () => {
+    const at = new Date("2026-12-24T00:00:00Z");
+    // The live 5.5 models keep their own open records while the 5.6 pair is staged.
+    expect(findAiListPriceRecord("anthropic", "claude-sonnet-5-5", at)).toMatchObject({
+      id: "anthropic/claude-sonnet-5-5@2026-10-07",
+      validFrom: "2026-10-08T12:00:00Z",
+      validUntil: null,
+      cachedInputUsdPerMTok: "0.10",
+      verifiedOn: "2026-12-16",
+    });
+    expect(findAiListPriceRecord("anthropic", "claude-opus-5-5", at)).toEqual({
+      id: "anthropic/claude-opus-5-5@2026-09-30",
+      provider: "anthropic",
+      providerModel: "claude-opus-5-5",
+      validFrom: "2026-09-30T00:00:00Z",
+      validUntil: null,
+      inputUsdPerMTok: "4.00",
+      cachedInputUsdPerMTok: "0.20",
+      cacheWriteInputUsdPerMTok: null,
+      outputUsdPerMTok: "20.00",
+      maxInputTokens: null,
+      sourceUrl: PRICING,
+      verifiedOn: "2026-09-30",
+    });
+    expect(
+      AI_LIST_PRICE_RECORDS.filter((r) => r.providerModel.endsWith("-5-5")).map((r) => [r.id, r.validUntil]),
+    ).toEqual([
+      ["anthropic/claude-sonnet-5-5@2026-09-30", "2026-10-06T10:00:00Z"],
+      ["anthropic/claude-opus-5-5@2026-09-30", null],
+      ["anthropic/claude-sonnet-5-5@2026-10-06", "2026-10-08T12:00:00Z"],
+      ["anthropic/claude-sonnet-5-5@2026-10-07", null],
+    ]);
+  });
+
+  it("borrows nothing for a near-miss of either staged string", () => {
+    const at = new Date("2026-12-24T00:00:00Z");
+    for (const [provider, model] of [
+      ["anthropic", "claude-sonnet-5.6"],
+      ["anthropic", "claude-sonnet-5-6-latest"],
+      ["anthropic", "claude-opus-5-6-fast"],
+      ["anthropic", "Claude-Opus-5-6"],
+      ["anthropic", "claude-opus-5-6 "],
+      ["anthropic", "anthropic/claude-opus-5-6"],
+      ["anthropic", "claude-haiku-5-6"],
+      ["openai", "claude-sonnet-5-6"],
+      ["google", "claude-opus-5-6"],
+    ]) {
+      expect(findAiListPriceRecord(provider, model, at)).toBeNull();
     }
   });
 });

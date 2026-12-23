@@ -374,6 +374,53 @@ describe("Anthropic usage", () => {
     expect(usage).toMatchObject({ unmodeledUsage: true });
   });
 
+  // ANTHROPIC-MODEL-UPGRADE-001B (D11). The book holds `global` rates; `us`
+  // inference costs 1.1x, and PaperLume does not know the workspace default.
+  it.each([
+    ["us", true],
+    ["eu", true],
+    ["GLOBAL", true],
+    ["", true],
+    [42, true],
+    [{ region: "global" }, true],
+    ["global", false],
+    [null, false],
+    [undefined, false],
+  ])("treats a reported inference_geo of %j as unmodeled usage: %s", (geo, flagged) => {
+    const usage = readAnthropicUsage({
+      usage: {
+        input_tokens: 25,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        output_tokens: 30,
+        output_tokens_details: { thinking_tokens: 10 },
+        ...(geo === undefined ? {} : { inference_geo: geo }),
+      },
+    });
+    expect(usage).toMatchObject({ kind: "reported", unmodeledUsage: flagged });
+    // The counts themselves are read exactly as before.
+    expect(dims(usage)).toMatchObject({ inputTokens: R(25), outputTokens: R(30), reasoningOutputTokens: R(10) });
+  });
+
+  it("makes a non-global geography a lower-bound estimate, never an exact one", () => {
+    const base = { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 200 };
+    const estimateFor = (geo: string) =>
+      estimateAiListPriceCost({
+        provider: "anthropic",
+        providerModel: "claude-opus-5-6",
+        at: new Date("2026-12-24T00:00:00Z"),
+        attempts: 1,
+        usage: readAnthropicUsage({ usage: { ...base, inference_geo: geo } }),
+      });
+    // 1,000 x $4.00/M + 200 x $20.00/M at the global rates.
+    expect(estimateFor("global")).toMatchObject({ status: "estimated", amountUsd: "0.008000000000000" });
+    expect(estimateFor("us")).toMatchObject({
+      status: "estimated_lower_bound",
+      amountUsd: "0.008000000000000",
+      lowerBoundReasons: ["unmodeled_usage"],
+    });
+  });
+
   it("is no report when usage is missing", () => {
     expect(readAnthropicUsage({ content: [] })).toBe(AI_USAGE_NOT_RETURNED);
     expect(readAnthropicUsage({ usage: null })).toBe(AI_USAGE_NOT_RETURNED);

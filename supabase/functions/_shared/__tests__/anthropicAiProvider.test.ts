@@ -40,8 +40,11 @@ import {
   ANTHROPIC_PROVIDER_TIMEOUT_MS,
   ANTHROPIC_REASONING_LEVELS,
   ANTHROPIC_VERSION,
+  boundedAnthropicRefusalCategory,
+  boundedAnthropicStopReason,
   buildAnthropicRequestBody,
   buildAnthropicRequestInit,
+  extractAnthropicFinalText,
   extractAnthropicText,
   type AnthropicAiProviderModel,
 } from "../anthropicAiProvider.ts";
@@ -1032,5 +1035,317 @@ describe("the staged Claude 5.5 models — AI-MODEL-CATALOG-REFRESH-001A", () =>
     });
     expect(result).toMatchObject({ ok: false, kind: "incomplete_response", attempts: 1 });
     expect(JSON.stringify(result)).not.toContain("SENTINEL-REFUSAL-TEXT");
+  });
+});
+
+// ── ANTHROPIC-MODEL-UPGRADE-001B — the staged Claude 5.6 models ─────────────
+//
+// Claude Sonnet 5.6 and Claude Opus 5.6 take the same request as the 5.5 models:
+// adaptive thinking only, effort `low` … `max`, structured output through
+// `output_config.format`. What is new is on the response side. A schema mismatch
+// can end with `stop_reason: "schema_enforcement_failed"`, and Anthropic says to
+// read JSON from the LAST `text` block because an earlier one can hold
+// unfinished JSON. This block pins both, and pins that the models users can
+// select today keep the joined reading they have always had.
+describe("the staged Claude 5.6 models — ANTHROPIC-MODEL-UPGRADE-001B", () => {
+  const CLAUDE_56 = ["claude-sonnet-5-6", "claude-opus-5-6"] as const;
+  const LEVELS_56 = ["low", "medium", "high", "xhigh", "max"] as const;
+  const model = (providerModel: string): AnthropicAiProviderModel => ({
+    provider: ANTHROPIC_AI_PROVIDER,
+    providerModel,
+  });
+  const read = (providerModel: string, content: unknown[], stopReason: string | null = "end_turn") =>
+    generate(makeHarness([anthropicOk(content, stopReason)]), REQUEST, model(providerModel));
+
+  for (const providerModel of CLAUDE_56) {
+    it.each(LEVELS_56.flatMap((level) => [[level, 4096], [level, 8192]] as const))(
+      `${providerModel}: \`%s\` at a %d ceiling is adaptive thinking at exactly that effort`,
+      async (level, maxOutputTokens) => {
+        const { url, init, body, raw } = await captureRequest(REQUEST, model(providerModel), {
+          reasoning: { kind: "level", level },
+          maxOutputTokens,
+        });
+        expect(url).toBe(ANTHROPIC_MESSAGES_URL);
+        expect(init.headers).toEqual({
+          "Content-Type": "application/json",
+          "x-api-key": API_KEY,
+          "anthropic-version": "2023-06-01",
+        });
+        // The WHOLE body, so nothing else can ride along at any level.
+        expect(body).toEqual({
+          model: providerModel,
+          max_tokens: maxOutputTokens,
+          system: SYSTEM_INSTRUCTION,
+          messages: [{ role: "user", content: USER_CONTENT }],
+          output_config: {
+            format: { type: "json_schema", schema: REQUEST.jsonSchema.schema },
+            effort: level,
+          },
+          thinking: { type: "adaptive" },
+        });
+        for (const absent of ["disabled", "between_tools", "budget_tokens", "inference_geo", "fallbacks", "metadata"]) {
+          expect(raw).not.toContain(absent);
+        }
+      },
+    );
+
+    it(`${providerModel}: the provider-default fallback sends neither thinking nor effort`, async () => {
+      const { body } = await captureRequest(REQUEST, model(providerModel), {
+        reasoning: { kind: "provider_default" },
+        maxOutputTokens: 8192,
+      });
+      expect(body).toEqual({
+        model: providerModel,
+        max_tokens: 8192,
+        system: SYSTEM_INSTRUCTION,
+        messages: [{ role: "user", content: USER_CONTENT }],
+        output_config: { format: { type: "json_schema", schema: REQUEST.jsonSchema.schema } },
+      });
+    });
+  }
+
+  describe("reading the answer from the last text block", () => {
+    it.each(CLAUDE_56)("%s: a single text block is the answer, exactly as before", async (m) => {
+      expect(await read(m, [{ type: "thinking", thinking: "", signature: "s" }, textBlock('{"tldr":"x"}')])).toEqual({
+        ok: true,
+        text: '{"tldr":"x"}',
+        attempts: 1,
+        usage: FIXTURE_USAGE,
+      });
+    });
+
+    it.each(CLAUDE_56)("%s: unfinished JSON in an earlier block is never part of the answer", async (m) => {
+      const result = await read(m, [
+        { type: "thinking", thinking: "SENTINEL-THINKING", signature: "s1" },
+        textBlock('{"tldr":"ABANDONED-PARTIAL'),
+        { type: "thinking", thinking: "", signature: "s2" },
+        textBlock('{"tldr":"done"}'),
+      ]);
+      expect(result).toEqual({ ok: true, text: '{"tldr":"done"}', attempts: 1, usage: FIXTURE_USAGE });
+      expect(JSON.stringify(result)).not.toContain("ABANDONED-PARTIAL");
+      expect(JSON.stringify(result)).not.toContain("SENTINEL-THINKING");
+    });
+
+    it.each(CLAUDE_56)("%s: thinking after the last text block does not move the answer", async (m) => {
+      const result = await read(m, [
+        textBlock('{"tldr":"first"}'),
+        textBlock('{"tldr":"last"}'),
+        { type: "thinking", thinking: "SENTINEL-AFTER", signature: "s" },
+        { type: "some_future_block", text: "SENTINEL-FUTURE" },
+      ]);
+      expect(result).toMatchObject({ ok: true, text: '{"tldr":"last"}' });
+      expect(JSON.stringify(result)).not.toContain("SENTINEL");
+    });
+
+    it.each(CLAUDE_56)("%s: an empty last text block is empty, even after a complete earlier one", async (m) => {
+      const result = await read(m, [textBlock('{"tldr":"EARLIER-COMPLETE"}'), textBlock("")]);
+      // Usage is still recorded: the generation was billed.
+      expect(result).toEqual({ ok: false, kind: "empty", attempts: 1, usage: FIXTURE_USAGE });
+      expect(JSON.stringify(result)).not.toContain("EARLIER-COMPLETE");
+    });
+
+    it.each(CLAUDE_56)("%s: a last text block whose text is not a string is empty", async (m) => {
+      for (const text of [42, null, { value: "x" }, ["EARLIER"]]) {
+        const result = await read(m, [textBlock('{"tldr":"EARLIER-COMPLETE"}'), { type: "text", text }]);
+        expect(result).toEqual({ ok: false, kind: "empty", attempts: 1, usage: FIXTURE_USAGE });
+        expect(JSON.stringify(result)).not.toContain("EARLIER");
+      }
+    });
+
+    it.each(CLAUDE_56)("%s: no text block at all is empty", async (m) => {
+      expect(await read(m, [{ type: "thinking", thinking: "x", signature: "s" }])).toEqual({
+        ok: false,
+        kind: "empty",
+        attempts: 1,
+        usage: FIXTURE_USAGE,
+      });
+    });
+
+    it.each(CLAUDE_56)("%s: a malformed final answer is returned as sent, for the operation to reject", async (m) => {
+      // The adapter does not judge JSON. A cut-off last block reaches the
+      // operation, whose parser refuses it; the complete earlier block is
+      // never substituted.
+      const result = await read(m, [textBlock('{"tldr":"EARLIER-COMPLETE"}'), textBlock('{"tldr":')]);
+      expect(result).toEqual({ ok: true, text: '{"tldr":', attempts: 1, usage: FIXTURE_USAGE });
+      expect(() => JSON.parse('{"tldr":')).toThrow();
+    });
+
+    it("gives a model staged later the last-block reading too", async () => {
+      expect(await read("claude-future-unheard-of", [textBlock('{"a":'), textBlock('{"a":1}')])).toMatchObject({
+        ok: true,
+        text: '{"a":1}',
+      });
+    });
+
+    it.each(["claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5"])(
+      "%s keeps the joined reading it has always had",
+      async (m) => {
+        expect(await read(m, [textBlock('{"a":'), { type: "thinking", thinking: "", signature: "s" }, textBlock("1}")])).toEqual({
+          ok: true,
+          text: '{"a":1}',
+          attempts: 1,
+          usage: FIXTURE_USAGE,
+        });
+        // And an empty last block does not hide an earlier one there, as before.
+        expect(await read(m, [textBlock('{"a":1}'), textBlock("")])).toMatchObject({ ok: true, text: '{"a":1}' });
+      },
+    );
+
+    it("reads the last block structurally, through the exported helper", () => {
+      expect(extractAnthropicFinalText({ content: [textBlock("a"), textBlock("b")] })).toBe("b");
+      expect(extractAnthropicFinalText({ content: [textBlock("a"), { type: "thinking", thinking: "t" }] })).toBe("a");
+      expect(extractAnthropicFinalText({ content: [textBlock("a"), textBlock("")] })).toBeNull();
+      expect(extractAnthropicFinalText({ content: [textBlock("a"), { type: "text", text: 42 }] })).toBeNull();
+      expect(extractAnthropicFinalText({ content: [textBlock("a"), null, "x", 7] })).toBe("a");
+      expect(extractAnthropicFinalText({ content: [] })).toBeNull();
+      expect(extractAnthropicFinalText({ content: [textBlock("   ")] })).toBe("   ");
+      // Not an envelope at all.
+      expect(extractAnthropicFinalText({})).toBeUndefined();
+      expect(extractAnthropicFinalText({ content: "not an array" })).toBeUndefined();
+      expect(extractAnthropicFinalText(null)).toBeUndefined();
+      expect(extractAnthropicFinalText([])).toBeUndefined();
+      // The joined helper is unchanged.
+      expect(extractAnthropicText({ content: [textBlock("a"), textBlock("b")] })).toBe("ab");
+    });
+  });
+
+  describe("a 5.6 response that did not finish", () => {
+    it.each([
+      // Billed; content may be empty, or hold JSON that stops partway.
+      ["schema_enforcement_failed", []],
+      ["schema_enforcement_failed", [textBlock('{"tldr":"SENTINEL-PARTIAL')]],
+      // The ceiling ran out, possibly while thinking.
+      ["max_tokens", []],
+      ["max_tokens", [{ type: "thinking", thinking: "", signature: "s" }, textBlock('{"tldr":"SENTINEL-TRUNC')]],
+      ["refusal", [textBlock("SENTINEL-REFUSAL-PROSE")]],
+    ])("%s is incomplete_response with its billed usage, and no text", async (stopReason, content) => {
+      for (const m of CLAUDE_56) {
+        const harness = makeHarness([anthropicOk(content, stopReason)]);
+        const result = await generate(harness, REQUEST, model(m));
+        expect(result).toEqual({ ok: false, kind: "incomplete_response", attempts: 1, usage: FIXTURE_USAGE });
+        expect(JSON.stringify(result)).not.toContain("SENTINEL");
+        expect(JSON.stringify(result)).not.toContain(stopReason);
+        expect(harness.warns).toEqual([
+          `test-op provider_incomplete_response stop_reason=${stopReason}${
+            stopReason === "refusal" ? " refusal_category=null" : ""
+          } attempt=1 retry=0`,
+        ]);
+      }
+    });
+  });
+});
+
+describe("the bounded stop-reason log — ANTHROPIC-MODEL-UPGRADE-001B", () => {
+  const BOUNDED_LINE =
+    /^test-op provider_incomplete_response stop_reason=(max_tokens|refusal|schema_enforcement_failed|pause_turn|stop_sequence|tool_use|model_context_window_exceeded|other)( refusal_category=(cyber|cryptanalysis|bio|frontier_llm|reasoning_extraction|general_harms|null|other))? attempt=1 retry=0$/;
+
+  /** One 200 with this stop reason and stop_details, on a 5.6 model; returns the warn lines. */
+  async function logsFor(stopReason: string, stopDetails?: unknown) {
+    const body: Record<string, unknown> = {
+      content: [textBlock("SENTINEL-CONTENT")],
+      stop_reason: stopReason,
+      usage: { input_tokens: 10, output_tokens: 20 },
+    };
+    if (stopDetails !== undefined) body.stop_details = stopDetails;
+    const harness = makeHarness([new Response(JSON.stringify(body), { status: 200 })]);
+    const result = await generate(harness, REQUEST, { provider: ANTHROPIC_AI_PROVIDER, providerModel: "claude-opus-5-6" });
+    expect(result).toMatchObject({ ok: false, kind: "incomplete_response" });
+    for (const line of harness.warns) {
+      expect(line).toMatch(BOUNDED_LINE);
+      expect(line).not.toContain("SENTINEL");
+    }
+    return harness.warns;
+  }
+
+  it.each([
+    "max_tokens",
+    "schema_enforcement_failed",
+    "pause_turn",
+    "stop_sequence",
+    "tool_use",
+    "model_context_window_exceeded",
+  ])("names %s as itself", async (stopReason) => {
+    expect(await logsFor(stopReason)).toEqual([
+      `test-op provider_incomplete_response stop_reason=${stopReason} attempt=1 retry=0`,
+    ]);
+  });
+
+  it.each([
+    "server_timeout",
+    "some_future_stop_reason",
+    "SCHEMA_ENFORCEMENT_FAILED",
+    "max_tokens ",
+    "refusal\nSENTINEL-INJECTED-LINE",
+    "SENTINEL user@example.com 11111111-2222-4333-8444-555555555555",
+    "x".repeat(500),
+    "constructor",
+    "__proto__",
+  ])("logs the stop reason %j as other", async (stopReason) => {
+    expect(await logsFor(stopReason)).toEqual(["test-op provider_incomplete_response stop_reason=other attempt=1 retry=0"]);
+  });
+
+  it.each(["cyber", "cryptanalysis", "bio", "frontier_llm", "reasoning_extraction", "general_harms"])(
+    "names the refusal category %s as itself, and never the explanation",
+    async (category) => {
+      const lines = await logsFor("refusal", { type: "refusal", category, explanation: "SENTINEL-EXPLANATION" });
+      expect(lines).toEqual([
+        `test-op provider_incomplete_response stop_reason=refusal refusal_category=${category} attempt=1 retry=0`,
+      ]);
+    },
+  );
+
+  it.each([
+    ["no stop_details", undefined],
+    ["null stop_details", null],
+    ["a null category", { type: "refusal", category: null }],
+    ["no category", { type: "refusal" }],
+  ])("logs a refusal with %s as category null", async (_label, details) => {
+    expect(await logsFor("refusal", details)).toEqual([
+      "test-op provider_incomplete_response stop_reason=refusal refusal_category=null attempt=1 retry=0",
+    ]);
+  });
+
+  it.each([
+    ["an unknown category", { category: "novel_category" }],
+    ["a category in another case", { category: "CYBER" }],
+    ["a numeric category", { category: 42 }],
+    ["a category naming a prototype key", { category: "__proto__" }],
+    ["a category carrying text", { category: "bio SENTINEL-INJECTED" }],
+    ["details that are a string", "SENTINEL-DETAILS"],
+    ["details that are an array", ["cyber"]],
+  ])("logs a refusal with %s as category other", async (_label, details) => {
+    expect(await logsFor("refusal", details)).toEqual([
+      "test-op provider_incomplete_response stop_reason=refusal refusal_category=other attempt=1 retry=0",
+    ]);
+  });
+
+  it("adds no category to a reason that is not a refusal", async () => {
+    expect(await logsFor("max_tokens", { type: "refusal", category: "cyber" })).toEqual([
+      "test-op provider_incomplete_response stop_reason=max_tokens attempt=1 retry=0",
+    ]);
+  });
+
+  it("logs nothing for a completed answer", async () => {
+    const harness = makeHarness([anthropicOk([textBlock("{}")])]);
+    await generate(harness, REQUEST, { provider: ANTHROPIC_AI_PROVIDER, providerModel: "claude-sonnet-5-6" });
+    expect(harness.warns).toEqual([]);
+  });
+
+  it("logs the same bounded line for the models users can select today", async () => {
+    for (const providerModel of ["claude-sonnet-5-5", "claude-opus-5-5"]) {
+      const harness = makeHarness([anthropicOk([textBlock("SENTINEL")], "max_tokens")]);
+      const result = await generate(harness, REQUEST, { provider: ANTHROPIC_AI_PROVIDER, providerModel });
+      // The returned result is exactly what it was before the log line existed.
+      expect(result).toEqual({ ok: false, kind: "incomplete_response", attempts: 1, usage: FIXTURE_USAGE });
+      expect(harness.warns).toEqual(["test-op provider_incomplete_response stop_reason=max_tokens attempt=1 retry=0"]);
+    }
+  });
+
+  it("maps values through the exported helpers the same way", () => {
+    expect(boundedAnthropicStopReason("schema_enforcement_failed")).toBe("schema_enforcement_failed");
+    expect(boundedAnthropicStopReason("end_turn")).toBe("other");
+    expect(boundedAnthropicRefusalCategory({ stop_details: { category: "bio" } })).toBe("bio");
+    expect(boundedAnthropicRefusalCategory({})).toBe("null");
+    expect(boundedAnthropicRefusalCategory({ stop_details: { category: "toString" } })).toBe("other");
   });
 });

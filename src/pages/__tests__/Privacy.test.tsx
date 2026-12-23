@@ -53,10 +53,16 @@ const CANONICAL_URL = "https://app.paperlume.app/privacy";
 const PRIVACY_EMAIL = "mutrisport@gmail.com";
 
 /**
- * The date the current approved copy is published. The one place to change if
+ * The date this copy is published. The one place in this file to change if
  * publication moves to a later calendar day.
+ *
+ * ANTHROPIC-MODEL-UPGRADE-001B: PROPOSED, not approved. The Covered Model
+ * amendment needs the owner's approval of its wording before merge, and this
+ * date must then equal the calendar day the amendment is actually published,
+ * here and in `Privacy.tsx` alike (`docs/deployment.md` §14.5). It replaces
+ * September 18, 2026.
  */
-const EFFECTIVE_DATE = "Effective date: September 18, 2026";
+const EFFECTIVE_DATE = "Effective date: December 24, 2026";
 
 /** The twenty section headings, in the order the approved copy establishes. */
 const SECTION_HEADINGS = [
@@ -113,7 +119,17 @@ const SENTINELS = [
   "PaperLume sends stateless requests to OpenAI's Responses API.",
   "does not use API inputs or outputs to train or improve its models by default",
   "PaperLume does not claim to have either Modified Abuse Monitoring or Zero Data Retention with OpenAI.",
+  // ANTHROPIC-MODEL-UPGRADE-001B (proposed, pending owner approval). Claude
+  // Opus 5.6 is an Anthropic Covered Model, whose retention and review differ
+  // from the ordinary API practice above, so each of these is a disclosure the
+  // amendment exists to make.
+  "Anthropic currently lists Claude Opus 5.6 as a Covered Model.",
+  "30 days is a minimum, not a maximum.",
+  "PaperLume does not claim to have any such arrangement with Anthropic.",
 ];
+
+/** The §6 subsection the Covered Model amendment adds. */
+const COVERED_MODELS_HEADING = "Anthropic Covered Models, including Claude Opus 5.6";
 
 /**
  * Section 4, exactly as the owner approved it on 2026-08-30, one entry per
@@ -440,7 +456,7 @@ describe("Privacy policy page", () => {
     unmount();
   });
 
-  it("carries exactly one effective date, the current approved one", () => {
+  it("carries exactly one effective date, the one this copy is published with", () => {
     const { container, unmount } = renderPolicy();
 
     // A positive sentinel alone would still pass with a stale date left beside it.
@@ -604,6 +620,154 @@ describe("Privacy policy page", () => {
     // Nor may it claim to HAVE one.
     expect(text).not.toMatch(
       /PaperLume (has|uses|holds|maintains) (a |an )?zero[- ]retention/i,
+    );
+
+    unmount();
+  });
+
+  // ── ANTHROPIC-MODEL-UPGRADE-001B: the Covered Model amendment ────────────
+  //
+  // PROPOSED wording, pending the owner's approval before merge. Anthropic
+  // lists Claude Opus 5.6 as a Covered Model: its prompts and outputs are kept
+  // for AT LEAST 30 days and reviewed by automated safety systems, where the
+  // ordinary API practice above deletes WITHIN 30 days. Claude Sonnet 5.6 is not
+  // a Covered Model and keeps the ordinary practice.
+
+  it("scopes the Covered Model terms to the models Anthropic lists, naming only Opus 5.6", () => {
+    const { container, unmount } = renderPolicy();
+    const text = visibleText(container);
+    const blocks = subsectionBlocks(
+      sectionById(container, "gemini-free-tier"),
+      COVERED_MODELS_HEADING,
+    ).join(" ");
+
+    expect(blocks).toContain("Anthropic currently lists Claude Opus 5.6 as a Covered Model.");
+    expect(blocks).toContain("these terms apply only to the models it lists");
+    expect(blocks).toContain(
+      "its other models continue to operate under the customer's existing agreement and " +
+        "retention settings described above",
+    );
+
+    // The only Claude model the page names is Opus 5.6. Naming Sonnet 5.6 here
+    // would put a model that is NOT a Covered Model under the Covered terms.
+    const named = text.match(/Claude (Opus|Sonnet|Haiku|Fable|Mythos) \d+(\.\d+)?/g) ?? [];
+    expect(named.length).toBeGreaterThan(0);
+    expect(new Set(named)).toEqual(new Set(["Claude Opus 5.6"]));
+
+    unmount();
+  });
+
+  it("states the 30-day minimum, the automated review, the surviving exceptions and training", () => {
+    const { container, unmount } = renderPolicy();
+    const blocks = subsectionBlocks(
+      sectionById(container, "gemini-free-tier"),
+      COVERED_MODELS_HEADING,
+    ).join(" ");
+
+    expect(blocks).toContain("the following terms apply in addition to the practices described above");
+    expect(blocks).toContain(
+      "Prompts and outputs are retained for at least 30 days and then automatically deleted, " +
+        "unless they are subject to a safety investigation or Anthropic is legally required to " +
+        "keep them.",
+    );
+    expect(blocks).toContain(
+      "Retained prompts and outputs are assessed by automated safety systems designed to flag " +
+        "harmful content.",
+    );
+    expect(blocks).toContain("These terms do not replace the exceptions described above");
+    expect(blocks).toContain("retention required by law");
+    expect(blocks).toContain(
+      "Anthropic states that data it retains is never used for model training without the " +
+        "customer's express permission.",
+    );
+
+    // The ordinary practice stays stated beside it, unchanged.
+    expect(visibleText(container)).toContain(
+      "automatically deletes API inputs and outputs within 30 days",
+    );
+
+    unmount();
+  });
+
+  it("claims no Covered Model ZDR, and no protection Anthropic scopes to ZDR organizations", () => {
+    const { container, unmount } = renderPolicy();
+    const text = visibleText(container);
+    const blocks = subsectionBlocks(
+      sectionById(container, "gemini-free-tier"),
+      COVERED_MODELS_HEADING,
+    ).join(" ");
+
+    expect(blocks).toContain(
+      "zero data retention is not available where Covered Models can be used, except under " +
+        "separate arrangements for eligible organizations",
+    );
+    expect(blocks).toContain("PaperLume does not claim to have any such arrangement with Anthropic.");
+    expect(blocks).toContain(
+      "you should assume that the Covered Model retention and review described here apply",
+    );
+
+    // No eligibility or arrangement PaperLume has not verified.
+    expect(text).not.toMatch(
+      /PaperLume[^.]{0,80}\b(has|holds|uses|maintains|qualifies for|is eligible for)\b[^.]{0,40}(zero data retention|zero-retention|Enterprise Frontier Safeguards|Legacy ZDR|\bEFS\b)/i,
+    );
+    // Anthropic's description of reviewer access and its tamper-proof log is in
+    // an article it scopes to organizations with legacy zero data retention, so
+    // the policy must not present it as applying to PaperLume's requests.
+    expect(blocks).not.toMatch(/personnel|tamper|approved reviewers/i);
+
+    unmount();
+  });
+
+  it("describes Claude Opus 5.6 conditionally, never as available or offered", () => {
+    const { container, unmount } = renderPolicy();
+    const text = visibleText(container);
+
+    // Written against the request, like the rest of §6, so the copy stays true
+    // before and after any catalog change.
+    expect(text).toContain("When a request is processed by Claude Opus 5.6");
+
+    // "Claude Opus 5.6" contains a full stop, which the provider-wide guard's
+    // [^.] cannot cross, so the model gets guards of its own.
+    expect(text).not.toMatch(
+      /Opus 5\.6[^.]{0,80}(is|are) (currently |now )?(available|selectable|offered|enabled)/i,
+    );
+    expect(text).not.toMatch(
+      /PaperLume[^.]{0,80}(offers|provides|supports|uses|has enabled|makes available)[^.]{0,40}Opus 5\.6/i,
+    );
+
+    unmount();
+  });
+
+  it("moves a saved choice to Opus 5.6 only conditionally, and keeps the user's control", () => {
+    const { container, unmount } = renderPolicy();
+    const blocks = subsectionBlocks(
+      sectionById(container, "gemini-free-tier"),
+      COVERED_MODELS_HEADING,
+    ).join(" ");
+
+    expect(blocks).toContain(
+      "If Claude Opus 5.6 replaces a Claude model you have chosen, PaperLume may move your saved " +
+        "choice to Claude Opus 5.6, and the Covered Model terms then apply to your later requests.",
+    );
+    expect(blocks).toContain(
+      "Where your account can choose a model, you can change that choice in Settings at any time.",
+    );
+
+    unmount();
+  });
+
+  it("states the Covered Model minimum in Section 13 beside the ordinary defaults", () => {
+    const { container, unmount } = renderPolicy();
+
+    const retention = Array.from(sectionById(container, "retention").querySelectorAll("p"))
+      .map((p) => collapse(p.textContent))
+      .join(" ");
+    expect(retention).toContain(
+      "Anthropic and OpenAI state shorter default retention periods for API data",
+    );
+    expect(retention).toContain(
+      "For models that Anthropic lists as Covered Models, such as Claude Opus 5.6, Anthropic " +
+        "states a minimum retention period of 30 days rather than a maximum",
     );
 
     unmount();

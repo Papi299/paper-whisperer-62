@@ -1010,3 +1010,110 @@ describe("the Claude Sonnet 5.5 cache-read cut — AI-MODEL-CATALOG-REFRESH-002A
     }
   });
 });
+
+describe("Claude Sonnet 5.6 and Claude Opus 5.6 — ANTHROPIC-MODEL-UPGRADE-001B", () => {
+  // The shipped book: which rates PaperLume will apply to the two staged
+  // models, and that the 5.5 models they will replace still price by their own.
+  const STAGED_AT = new Date("2026-12-24T00:00:00Z");
+  const price = (providerModel: string, u: AiProviderUsage, at = STAGED_AT) =>
+    estimateAiListPriceCost({ provider: "anthropic", providerModel, at, attempts: 1, usage: u });
+  const PLAIN = usage({ inputTokens: reportedTokens(3000), outputTokens: reportedTokens(500) });
+
+  it.each([
+    // 3,000 x $2.00/M + 500 x $10.00/M = $0.006 + $0.005
+    ["claude-sonnet-5-6", "0.011000000000000"],
+    // 3,000 x $4.00/M + 500 x $20.00/M = $0.012 + $0.010
+    ["claude-opus-5-6", "0.022000000000000"],
+  ])("selects the %s record and prices it exactly", (model, amount) => {
+    const e = price(model, PLAIN);
+    expect(e).toMatchObject({ status: "estimated", amountUsd: amount, lowerBoundReasons: [] });
+    expect(e.prices).toMatchObject({ recordId: `anthropic/${model}@2026-12-23`, cacheWriteInputUsdPerMTok: null });
+  });
+
+  it("keeps each 5.6 model and its 5.5 predecessor on their own records despite identical rates", () => {
+    for (const [old, next] of [
+      ["claude-sonnet-5-5", "claude-sonnet-5-6"],
+      ["claude-opus-5-5", "claude-opus-5-6"],
+    ]) {
+      const a = price(old, PLAIN);
+      const b = price(next, PLAIN);
+      expect(a.amountUsd).toBe(b.amountUsd);
+      expect(a.prices?.recordId).not.toBe(b.prices?.recordId);
+      expect(b.prices?.recordId).toBe(`anthropic/${next}@2026-12-23`);
+    }
+  });
+
+  it("never adds thinking tokens to output — they are already inside it", () => {
+    // 1,000 input, 600 output of which 400 were thinking:
+    // 1,000 x $4.00/M + 600 x $20.00/M = $0.004 + $0.012. Adding the 400 again
+    // would give $0.020.
+    const e = price(
+      "claude-opus-5-6",
+      usage({
+        inputTokens: reportedTokens(1000),
+        outputTokens: reportedTokens(600),
+        reasoningOutputTokens: reportedTokens(400),
+      }),
+    );
+    expect(e).toMatchObject({ status: "estimated", amountUsd: "0.016000000000000" });
+  });
+
+  it.each([
+    // 2,000 x $2.00/M + 1,000 x $0.10/M + 500 x $10.00/M
+    ["claude-sonnet-5-6", "0.009100000000000"],
+    // 2,000 x $4.00/M + 1,000 x $0.20/M + 500 x $20.00/M
+    ["claude-opus-5-6", "0.018200000000000"],
+  ])("prices a %s cache read at the published 0.05x rate", (model, amount) => {
+    const e = price(
+      model,
+      usage({
+        inputTokens: reportedTokens(3000),
+        cachedInputTokens: reportedTokens(1000),
+        outputTokens: reportedTokens(500),
+      }),
+    );
+    expect(e).toMatchObject({ status: "estimated", amountUsd: amount });
+  });
+
+  it("refuses to price any positive cache write on either 5.6 model", () => {
+    for (const model of ["claude-sonnet-5-6", "claude-opus-5-6"]) {
+      const e = price(
+        model,
+        usage({ inputTokens: reportedTokens(3000), cacheWriteInputTokens: reportedTokens(1), outputTokens: reportedTokens(500) }),
+      );
+      expect(e).toMatchObject({ status: "unpriced", amountUsd: null });
+    }
+  });
+
+  it("is a lower bound, never exact, when the usage carries unmodeled work such as a non-global geography", () => {
+    for (const model of ["claude-sonnet-5-6", "claude-opus-5-6"]) {
+      const flagged = usage({ inputTokens: reportedTokens(3000), outputTokens: reportedTokens(500) }, true);
+      const e = price(model, flagged);
+      expect(e.status).toBe("estimated_lower_bound");
+      expect(e.lowerBoundReasons).toEqual(["unmodeled_usage"]);
+      // The amount is the global-rate figure: what is known, not a guess at 1.1x.
+      expect(e.amountUsd).toBe(price(model, PLAIN).amountUsd);
+    }
+  });
+
+  it("is unpriced before the day the rates were read, and priced from its first instant", () => {
+    for (const model of ["claude-sonnet-5-6", "claude-opus-5-6"]) {
+      expect(price(model, PLAIN, new Date("2026-12-22T23:59:59.999Z"))).toMatchObject({
+        status: "unpriced",
+        amountUsd: null,
+      });
+      expect(price(model, PLAIN, new Date("2026-12-23T00:00:00Z")).status).toBe("estimated");
+    }
+  });
+
+  it("reports missing usage as unavailable, never as zero", () => {
+    const e = estimateAiListPriceCost({
+      provider: "anthropic",
+      providerModel: "claude-opus-5-6",
+      at: STAGED_AT,
+      attempts: 1,
+      usage: AI_USAGE_NOT_RETURNED,
+    });
+    expect(e).toMatchObject({ status: "usage_unavailable", amountUsd: null });
+  });
+});

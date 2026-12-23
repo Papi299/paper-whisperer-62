@@ -271,7 +271,7 @@ The following **cannot** be established from this repository and must be verifie
 |---|---|---|---|---|---|
 | **Supabase** (Postgres, Auth, Storage, Edge Functions) | The entire backend | Everything in §4–§6; auth credentials | Everything the app displays | Both — browser talks to Supabase directly with the anon key under RLS; Edge Functions run in Supabase's runtime | [`src/integrations/supabase/client.ts`](../src/integrations/supabase/client.ts), all migrations |
 | **Google Gemini** (`generativelanguage.googleapis.com`) | AI analysis and organisation suggestions — the **system default** recipient, and the recipient whenever no model is pinned or any fallback occurs | §8.1 / §8.2 | Generated text | **Server (Edge Function) only** | [`analyze-paper/index.ts`](../supabase/functions/analyze-paper/index.ts), [`suggest-paper-organization/handler.ts`](../supabase/functions/suggest-paper-organization/handler.ts) |
-| **Anthropic** (`api.anthropic.com`) | The same two AI features, **only** when the effective routed model for that request is an `anthropic/*` catalog model — i.e. a saved preference for it was honoured in full by the server-side resolver. For users those models are `anthropic/claude-sonnet-5-5` and `anthropic/claude-opus-5-5`, selectable since the Phase-D cutover of 2026-10-01, which retired Claude Sonnet 5 (§36). A preference that fails any check routes to Google instead (§8) | §8.1 / §8.2 — byte-for-byte the same allow-listed payload as Google (§30.2 / §30.3) | Generated text | **Server (Edge Function) only** | [`_shared/anthropicAiProvider.ts`](../supabase/functions/_shared/anthropicAiProvider.ts) |
+| **Anthropic** (`api.anthropic.com`) | The same two AI features, **only** when the effective routed model for that request is an `anthropic/*` catalog model — i.e. a saved preference for it was honoured in full by the server-side resolver. For users those models are `anthropic/claude-sonnet-5-5` and `anthropic/claude-opus-5-5`, selectable since the Phase-D cutover of 2026-10-01, which retired Claude Sonnet 5 (§36). Staged `anthropic/claude-sonnet-5-6` and `anthropic/claude-opus-5-6` rows are prepared in the repository and not applied. Once applied, they are reachable only through an operator-written canary preference until a later cutover, at the same endpoint with the same payload. Claude Opus 5.6 is an Anthropic Covered Model with different retention terms (§38). A preference that fails any check routes to Google instead (§8) | §8.1 / §8.2 — byte-for-byte the same allow-listed payload as Google (§30.2 / §30.3) | Generated text | **Server (Edge Function) only** | [`_shared/anthropicAiProvider.ts`](../supabase/functions/_shared/anthropicAiProvider.ts) |
 | **OpenAI** (`api.openai.com`) | The same two AI features, **only** when the effective routed model for that request is an `openai/*` catalog model — for users `openai/gpt-6.2-sol`, selectable since the cutover `20261220215316` of 2026-12-21. That cutover retired GPT-6.1 Sol, which the Phase-D cutover of 2026-10-01 had opened when it retired GPT-5.6 Terra (§36). GPT-6.2 Sol uses the same endpoint and the same payload; only the model string changed ([deployment.md](deployment.md) §17). Same server-side condition as the Anthropic row (§8) | §8.1 / §8.2 — the same allow-listed payload; the adapter sends `store: false` | Generated text | **Server (Edge Function) only** | [`_shared/openAiProvider.ts`](../supabase/functions/_shared/openAiProvider.ts) |
 | **NCBI E-utilities / PubMed** (`eutils.ncbi.nlm.nih.gov`) | Metadata lookup and PubMed search | A PMID, a DOI, a title string, or the user's **raw search query**; plus the user's NCBI API key when they have supplied one | Bibliographic records (ESearch/ESummary/EFetch XML/JSON) | **Server only** | [`_shared/pubmedSearch.ts`](../supabase/functions/_shared/pubmedSearch.ts), [`fetch-paper-metadata/index.ts`](../supabase/functions/fetch-paper-metadata/index.ts) |
 | **Consensus** (`api.consensus.app`) | Owner-only research discovery (Add Papers → Search → Consensus), live since 2026-10-09 | **The owner's** research question, sent as the `query` parameter of a `GET` URL with `page_size=20`, plus any search filters the owner set (§37.5) and the owner's own Consensus API key in an `x-api-key` header. Only when the owner presses Search; a non-owner account cannot trigger it (§37.2) | Up to 20 paper records, shown transiently and never persisted | **Server (Edge Function) only**, owner-gated | [`search-consensus/handler.ts`](../supabase/functions/search-consensus/handler.ts); detail in §37 |
@@ -1986,6 +1986,8 @@ No claim elsewhere in this document is contradicted by it: §30 and the §36 pay
 
 ### 36.3 Provider terms, re-read first-party on 2026-09-30
 
+> The Covered Model list below is the reading of 2026-09-30. Anthropic has since designated further models, among them **Claude Opus 5.6** (designated 2026-12-21), which is why §38 proposes a Privacy Policy amendment. The conclusion below, that the policy needs no change, held for the 5.5 models only.
+
 The §30.4 reading still holds; nothing read materially changes it.
 
 - **Anthropic retention.** The commercial retention article (updated 2026-07-01) still gives automatic deletion within 30 days, with the same exceptions.
@@ -2076,3 +2078,63 @@ Compared with §37.1, the live flow differs only as follows:
 **What this shows.** Consensus accepted those parameter categories at API level. It does not show that every result meets the criteria. Nor does it show what Consensus retains, logs or trains on: Consensus's own logging, retention and training terms remain unverified (§37.3, §37.4).
 
 The owner-only premise of §37.2 is unchanged, so this extension needs no Privacy Policy change. The owner-facing note in the dialog reads "Your question and any filters you set are sent to Consensus." Offering Consensus, filters included, to anyone but the owner still needs the owner decision and the Privacy Policy update of §37.3.
+
+---
+
+## 38. Addendum — 2026-12-23 — `ANTHROPIC-MODEL-UPGRADE-001B` Claude Sonnet 5.6 and Claude Opus 5.6 (staged; Privacy Policy amendment PROPOSED)
+
+> **Status: PREPARED, NOT APPLIED.** This is PR 1 of a two-PR campaign. The staging migration `20261223191923` is in the repository and not applied in Production. No Edge Function was deployed, no canary ran, and no preference names a 5.6 model. The Privacy Policy amendment in §38.2 is **proposed wording. It is not owner-approved, not legally reviewed and not published.** The owner must approve it before merge, and it must be published before any real user's request reaches Claude Opus 5.6 and before any saved preference moves to it.
+
+### 38.1 What changes for personal data
+
+| | Claude Sonnet 5.6 | Claude Opus 5.6 |
+|---|---|---|
+| Recipient, endpoint, credential | Unchanged: Anthropic, `api.anthropic.com/v1/messages`, `ANTHROPIC_API_KEY` | Unchanged |
+| Payload | The §30.2 / §30.3 allow-list; only the `model` string differs. No `metadata`, `user_id`, tool, `cache_control` or `inference_geo` is sent | Same |
+| Anthropic Covered Model | **No.** Standard API retention applies, as the policy already describes | **Yes**, designated 2026-12-21: prompts and outputs are kept for at least 30 days, then deleted automatically unless a safety investigation or a legal requirement applies, and they are reviewed by automated safety systems |
+| Privacy Policy change | None needed | Needed (§38.2) |
+
+- **Hidden reasoning** is still never returned, logged or persisted. Both text readings skip `thinking` blocks.
+- **Logging.** An incomplete response now logs one bounded line: `provider_incomplete_response stop_reason=<allow-listed or other>`, plus `refusal_category=<allow-listed, other or null>` for a refusal, then `attempt=1 retry=0`. It carries no content, no raw provider body and no user identifier. Tests plant sentinel strings in the provider payload and check that none reaches the line.
+- **Telemetry.** The schema is unchanged. A 5.6 event names its exact model and price record. A reported inference location other than `global` makes the estimate a lower bound (C42 addendum); the location itself is not stored.
+
+### 38.2 The proposed Privacy Policy amendment — PENDING OWNER APPROVAL
+
+**Where.** A new §6 subsection, "Anthropic Covered Models, including Claude Opus 5.6", directly after "Anthropic (Claude) — how Anthropic may use API data". One sentence is appended to §13's paragraph on AI-provider retention. The effective date is proposed as **December 24, 2026** in both `src/pages/Privacy.tsx` and `EFFECTIVE_DATE` in `src/pages/__tests__/Privacy.test.tsx`. Under the §30.7 rule it must equal the day the amendment is actually published, so it is re-checked at merge.
+
+**What each statement rests on.** Every source is first-party and was read on 2026-12-23.
+
+| Statement | Source |
+|---|---|
+| Anthropic designates Covered Models and currently lists Claude Opus 5.6 | Anthropic Help Center, "Covered Models" (its list; Opus 5.6 designated December 21, 2026) |
+| The terms apply only to listed models; other models keep the customer's existing agreement and retention settings | Same article, its opening note |
+| Prompts and outputs are kept for at least 30 days, then deleted automatically, unless subject to a safety investigation or legally required | Same article, "Data retention" |
+| Retained data is assessed by automated safety systems designed to flag harmful content | Same article, "Use and review of retained data" |
+| These terms apply in addition to the ordinary practice | Anthropic Privacy Center, organization data retention: "Additionally, for Covered Models, we require limited data retention and review" |
+| Retained data is never used for training without the customer's express permission | Claude Platform docs, "API and data retention" |
+| Zero data retention is not available where Covered Models can be used, except under arrangements for eligible organizations | "Covered Models", "Data retention" and "Zero data retention and Enterprise Frontier Safeguards" |
+
+**What it deliberately does not say.**
+
+- **No arrangement or eligibility for PaperLume.** It claims no zero data retention, Legacy ZDR or Enterprise Frontier Safeguards arrangement, and no eligibility for one. None was verified (§30.8).
+- **No reviewer-access protections.** Anthropic's "Data retention practices for Covered Models" describes no personnel access by default, a controlled access path and a tamper-proof log. That article says its remainder "applies only to the organizations with legacy zero data retention". PaperLume is not shown to be such an organization, so the policy does not borrow those protections.
+- **No availability claim.** Like the rest of §6, the text is written against the request ("When a request is processed by Claude Opus 5.6"). It stays true before and after any catalog change, and it never says that Opus 5.6 is offered.
+- **No Covered Model status for Sonnet 5.6.** The page names no other Claude model.
+- **No unconditional preference move.** It says PaperLume "may move" a saved choice when Opus 5.6 replaces a model the user chose, and that the user can change the choice in Settings.
+
+**Tests.** Six new Privacy tests and three new sentinels. Eight negative controls each changed one statement — an availability claim, the borrowed reviewer protections, Sonnet 5.6 named as covered, "at least" changed to "up to", the §13 sentence dropped, a claimed eligibility, a stale date and an unconditional move. Each made at least one test fail, and the page was restored byte-identical.
+
+### 38.3 Before merge, and before activation
+
+1. **Owner approval** of the exact wording, with any legal review the owner wants. Nothing in the repository represents the wording as approved.
+2. **The effective date** equals the publication date, in both places, checked at merge.
+3. **Publication first.** PR 1's merge publishes the amendment. It must precede PR 2's cutover, and so any real user's request to Opus 5.6 and any preference move.
+4. **Retention arrangement.** Before the Opus canary calls, the owner confirms that the Anthropic organization is on standard retention, not Legacy ZDR. Canary call C5 is the technical check: a retention-configuration 400 would stop the Opus block ([deployment.md](deployment.md) §18.2).
+5. **Notification.** The owner decides whether users with a saved Claude Opus 5.5 preference are told before the cutover moves them. Preference counts are not published here.
+
+### 38.4 What this addendum does NOT claim
+
+- ❌ That either 5.6 model is applied, deployed, canaried, selectable or routed for any user — **not claimed**.
+- ❌ That the amendment is owner-approved, legally reviewed or published — **not claimed**.
+- ❌ Any PaperLume arrangement with Anthropic, in either direction — **not claimed** (§30.8).
+- ❌ That Anthropic's Covered Model terms are a standing guarantee — **not claimed**. Re-verify them before publication; Anthropic may change the list or the terms.

@@ -97,17 +97,23 @@ SELECT plan(27);
 --
 -- Asserted BEFORE any fixture row is inserted, so these describe the migrated
 -- catalog and nothing this suite manufactured. This refresh ended at seven rows;
--- 002D then replaced GPT-6.1 Sol with GPT-6.2 Sol (suites 034 and 035). That
--- row is set aside by its exact id, so the six rows of this refresh that
--- survive are counted exactly and any OTHER row still fails here.
+-- 002D then replaced GPT-6.1 Sol with GPT-6.2 Sol (suites 034 and 035), and
+-- ANTHROPIC-MODEL-UPGRADE-001B staged Claude Sonnet 5.6 and Claude Opus 5.6
+-- (suite 036). Those three rows are set aside by their exact ids, so the six
+-- rows of this refresh that survive are counted exactly and any OTHER row still
+-- fails here.
 
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE id <> 'openai/gpt-6.2-sol'), 6,
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
+            WHERE id NOT IN ('openai/gpt-6.2-sol',
+                             'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 6,
   'the catalog holds exactly the six rows of this refresh that survive the 002D cutover');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE enabled AND selectable), 7,
-  'all seven rows are offered to users — the staged set is empty');
+  'all seven live rows are offered to users');
 SELECT is(
-  (SELECT count(*)::int FROM public.ai_model_catalog WHERE NOT selectable),
-  0, 'no row is non-selectable: Phase D opened all three replacements and 002D opened GPT-6.2 Sol');
+  (SELECT count(*)::int FROM public.ai_model_catalog
+    WHERE NOT selectable
+      AND id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+  0, 'no row but the two staged Claude 5.6 rows is non-selectable: Phase D opened all three replacements and 002D opened GPT-6.2 Sol');
 
 -- ── Each replacement row as a whole row ───────────────────────────────────
 -- One assertion per model, so a failure names the model that drifted.

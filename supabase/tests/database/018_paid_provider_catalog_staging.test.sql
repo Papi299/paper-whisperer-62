@@ -158,10 +158,13 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- were exactly the three replacements (suites 028 and 029); 002A then staged
 -- GPT-6.2 Sol beside GPT-6.1 Sol, and 002D's cutover (20261220215316) retired
 -- GPT-6.1 Sol in its favour (suites 034 and 035), so the OpenAI set is one row.
+-- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) staged Claude Sonnet 5.6 and
+-- Claude Opus 5.6 beside the two models they are meant to replace (suite 036).
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'anthropic'$$,
-  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'the anthropic rows are exactly the two Claude 5.5 models');
+  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6'],
+  'the anthropic rows are exactly the two Claude 5.5 models and the two staged Claude 5.6 models');
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'openai'$$,
   ARRAY['openai/gpt-6.2-sol'],
@@ -187,13 +190,14 @@ SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'openai/g
 -- mean different things: `enabled` is what makes a saved preference ROUTABLE,
 -- `selectable` is what lets a user acquire that preference in the first place.
 -- Phase D made both true for every paid row at once. Staged GPT-6.2 Sol was the
--- one exception until 002D opened it, so the claim is again every paid row.
+-- one exception until 002D opened it; the two Claude 5.6 rows 001B staged are
+-- now the only exceptions, named here rather than allowed for.
 SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog
             WHERE provider <> 'google'),
   'every remaining paid model is enabled, so a saved preference for one is routable');
-SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog
-            WHERE provider <> 'google'),
-  'every remaining paid model is selectable — 002D opened GPT-6.2 Sol, the last staged row');
+SELECT ok((SELECT bool_and(selectable = (id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')))
+             FROM public.ai_model_catalog WHERE provider <> 'google'),
+  'every paid model but the staged Claude Sonnet 5.6 and Claude Opus 5.6 is selectable, and those two are not');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. The C41 reasoning metadata, exactly and in order
@@ -237,13 +241,15 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 
 -- ── Automatic: the per-operation levels PaperLume chose ────────────────────
 -- The retired rows' Automatic Analyze levels were the two provider-rejected
--- values; every successor uses the lowest tier it really offers.
+-- values; every successor uses the lowest tier it really offers. The count is
+-- five: the three live paid rows and the two staged Claude 5.6 rows, which
+-- carry the same policy so that activating them changes no Automatic level.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND auto_analyze_reasoning_level = 'low'),
-  3, 'Automatic Analyze is low on every remaining paid model');
+  5, 'Automatic Analyze is low on every remaining paid model');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND auto_suggest_reasoning_level = 'medium'),
-  3, 'Automatic Suggest is medium on every remaining paid model');
+  5, 'Automatic Suggest is medium on every remaining paid model');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE auto_analyze_reasoning_level IN ('off','none')
                OR auto_suggest_reasoning_level IN ('off','none')),

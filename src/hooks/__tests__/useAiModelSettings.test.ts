@@ -198,6 +198,27 @@ const CUTOVER_SEVEN = [
   GPT_62_SOL_OPENED,
 ];
 
+/**
+ * The catalog `20261223191923` leaves (ANTHROPIC-MODEL-UPGRADE-001B): the seven
+ * live rows above, unchanged, and Claude Sonnet 5.6 and Claude Opus 5.6 staged
+ * at 80 and 90 the way every predecessor was.
+ */
+const CLAUDE_SONNET_56 = {
+  ...STAGED_ROW,
+  id: "anthropic/claude-sonnet-5-6",
+  provider: "anthropic",
+  display_name: "Claude Sonnet 5.6",
+  sort_order: 80,
+};
+const CLAUDE_OPUS_56 = {
+  ...STAGED_ROW,
+  id: "anthropic/claude-opus-5-6",
+  provider: "anthropic",
+  display_name: "Claude Opus 5.6",
+  sort_order: 90,
+};
+const LIVE_SEVEN_AND_STAGED_CLAUDE_56 = [...CUTOVER_SEVEN, CLAUDE_SONNET_56, CLAUDE_OPUS_56];
+
 type Result = { data: unknown; error: unknown };
 
 /** `.select().order().order()` — thenable at the end of the chain. */
@@ -780,6 +801,54 @@ describe("useAiModelSettings — reads", () => {
     });
     expect(result.current.savedReasoning).toEqual({ status: "manual", level: "xhigh" });
   });
+
+  it("offers exactly the seven live models while Claude Sonnet 5.6 and Claude Opus 5.6 are staged", async () => {
+    // ANTHROPIC-MODEL-UPGRADE-001B ships no frontend change: this is the Settings
+    // code users already run, reading the catalog the staging migration leaves.
+    mockTables(rows(...LIVE_SEVEN_AND_STAGED_CLAUDE_56), prefRow(CLAUDE_SONNET_55.id, "max"));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual([
+      "Gemini 3.5 Flash",
+      "Gemini 3.6 Flash",
+      "Gemini 3.7 Flash",
+      "Gemini 3.8 Flash",
+      "Claude Sonnet 5.5",
+      "Claude Opus 5.5",
+      "GPT-6.2 Sol",
+    ]);
+    for (const staged of [CLAUDE_SONNET_56, CLAUDE_OPUS_56]) {
+      expect(result.current.options.some((o) => o.id === staged.id)).toBe(false);
+    }
+    // And the model Sonnet 5.6 is meant to replace is still an ordinary saved
+    // choice, its manual level intact.
+    expect(result.current.saved).toMatchObject({
+      status: "active",
+      modelId: CLAUDE_SONNET_55.id,
+      displayName: "Claude Sonnet 5.5",
+      selectable: true,
+    });
+    expect(result.current.savedReasoning).toEqual({ status: "manual", level: "max" });
+  });
+
+  it.each([CLAUDE_SONNET_56, CLAUDE_OPUS_56])(
+    "shows an operator-written $display_name preference as active but not choosable",
+    async (staged) => {
+      // The acceptance-account canary state: the runtime honours the operator's
+      // row, so Settings shows it as the model in force — flagged unselectable,
+      // with manual reasoning closed on it.
+      mockTables(rows(...LIVE_SEVEN_AND_STAGED_CLAUDE_56), prefRow(staged.id));
+      const { result } = await renderLoaded();
+      expect(result.current.saved).toEqual({
+        status: "active",
+        modelId: staged.id,
+        displayName: staged.display_name,
+        selectable: false,
+        option: optionOf(staged),
+      });
+      expect(result.current.savedReasoning).toEqual({ status: "automatic" });
+      expect(result.current.options.map((o) => o.id)).not.toContain(staged.id);
+    },
+  );
 
   it("drops a catalog level this build cannot name, rather than offering it", async () => {
     mockTables(

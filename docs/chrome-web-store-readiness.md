@@ -1403,7 +1403,9 @@ restate its contents.
   signed out, from a clean browser — and that its extension section still carries
   the amended §4 disclosure** — before *each* submission. *(The policy-wide
   effective date has been **September 18, 2026** since the AI-provider
-  amendments; §4 is unchanged — §6.)* Last passed **2026-09-30**
+  amendments. `ANTHROPIC-MODEL-UPGRADE-001B` proposes a Covered Model amendment
+  that moves it again when published, proposed as December 24, 2026; §4 is
+  unchanged — §6.)* Last passed **2026-09-30**
 - ~~**Promotional video — requirement unresolved.**~~ **RESOLVED 2026-08-30:
   OPTIONAL** in the live form (`Global promo video`, no `*`). No longer an owner
   gate; producing one is a marketing choice
