@@ -205,6 +205,16 @@ const DEFAULT_SPECS = [
   // for the first two attempts; no Edge Function, provider or AI request is
   // made.
   "e2e/normalization-worker-failure.spec.ts",
+  // PAPERLUME-PAPAPARSE-SECURITY-UPGRADE-001B CSV file import. Mutating, but
+  // only within fixtures it owns: three papers whose titles start with
+  // "CSV-E2E", imported from a small generated CSV file through the real Add
+  // Papers dialog and the real bulk-insert RPC, and removed through
+  // `delete_papers_with_attachment_cleanup` before the test ends. The sweep
+  // runs before and after and tolerates finding nothing, so it is
+  // order-independent and leaves the seeded library as it found it within its
+  // own run. Nothing is intercepted; no Edge Function, provider or AI request
+  // is made.
+  "e2e/csv-import.spec.ts",
   // PAPERLUME-PAPER-DELETION-RELIABILITY-001C deletions whose answer is lost.
   // Mutating, but only within fixtures it owns: papers whose titles start with
   // "PDO-E2E", without attachments, inserted from Node under the test user's
