@@ -101,7 +101,7 @@ const Privacy = () => {
         <article>
           <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">PaperLume Privacy Policy</h1>
 
-          <p className="mt-4 font-semibold leading-7">Effective date: September 18, 2026</p>
+          <p className="mt-4 font-semibold leading-7">Effective date: December 24, 2026</p>
 
           <P>
             PaperLume is operated by <strong>Maor Pichadza</strong>, an individual sole proprietor in
@@ -506,6 +506,54 @@ const Privacy = () => {
               ordinary API retention practices described above apply.
             </P>
 
+            <Subheading>Anthropic Covered Models, including Claude Opus 5.6</Subheading>
+            <P>
+              Anthropic designates some of its models as <strong>Covered Models</strong> and applies
+              additional data-retention and safety-review terms to them. Anthropic currently lists{" "}
+              <strong>Claude Opus 5.6</strong> as a Covered Model. Anthropic states that these terms
+              apply only to the models it lists, and that its other models continue to operate under
+              the customer's existing agreement and retention settings described above.
+            </P>
+            <P>
+              When a request is processed by Claude Opus 5.6 or another model that Anthropic lists
+              as a Covered Model, Anthropic states that the following terms apply{" "}
+              <strong>in addition to</strong> the practices described above:
+            </P>
+            <Bullets>
+              <li>
+                <strong>30 days is a minimum, not a maximum.</strong> Prompts and outputs are
+                retained for <strong>at least 30 days</strong> and then automatically deleted,
+                unless they are subject to a safety investigation or Anthropic is legally required
+                to keep them.
+              </li>
+              <li>
+                <strong>Automated safety review.</strong> Retained prompts and outputs are assessed
+                by automated safety systems designed to flag harmful content.
+              </li>
+              <li>
+                <strong>The exceptions above still apply.</strong> These terms do not replace the
+                exceptions described above, including the longer retention of content flagged as
+                violating Anthropic's Usage Policy and retention required by law.
+              </li>
+              <li>
+                <strong>Training.</strong> Anthropic states that data it retains is never used for
+                model training without the customer's express permission.
+              </li>
+            </Bullets>
+            <P>
+              Anthropic states that zero data retention is not available where Covered Models can be
+              used, except under separate arrangements for eligible organizations. PaperLume does{" "}
+              <strong>not</strong> claim to have any such arrangement with Anthropic. When a request
+              is processed by a Covered Model, you should assume that the Covered Model retention
+              and review described here apply.
+            </P>
+            <P>
+              If Claude Opus 5.6 replaces a Claude model you have chosen, PaperLume may move your
+              saved choice to Claude Opus 5.6, and the Covered Model terms then apply to your later
+              requests. Where your account can choose a model, you can change that choice in
+              Settings at any time.
+            </P>
+
             <Subheading>OpenAI — how OpenAI may use API data</Subheading>
             <P>
               When an OpenAI model is selected, PaperLume sends the request to the{" "}
@@ -764,7 +812,9 @@ const Privacy = () => {
               information submitted through Gemini's current Free tier may be retained and used by
               Google under the Free-tier terms described there, while Anthropic and OpenAI state
               shorter default retention periods for API data, subject to the exceptions described in
-              that section.
+              that section. For models that Anthropic lists as Covered Models, such as Claude Opus
+              5.6, Anthropic states a minimum retention period of 30 days rather than a maximum, as
+              also described in that section.
             </P>
           </Section>
 
