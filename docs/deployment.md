@@ -1743,6 +1743,10 @@ So the modes to block on the preference table are ROW SHARE (the two setters' `F
 
 **Status: APPLIED.** Prepared by `AI-MODEL-CATALOG-REFRESH-002D` as Phase D of §17, and applied to Production once, on 2026-12-21, by `-002E` with one `supabase db push` (ledger **104 → 105**; merge `f2de7d9b`; executed record in §17.3). In one transaction it moved every preference naming `openai/gpt-6.1-sol` to `openai/gpt-6.2-sol` with its reasoning level unchanged, proved that no preference named GPT-6.1 Sol, deleted that row, and opened GPT-6.2 Sol (`selectable` and `reasoning_selectable`) at sort 70. The result is seven rows, all fully open. Its locks, checks, failure behaviour and tests are in §17.3.
 
+### 6.24 `20261223191923` (stage Claude Sonnet 5.6 and Claude Opus 5.6, `ANTHROPIC-MODEL-UPGRADE-001B`) — PREPARED, NOT APPLIED
+
+**Status: PREPARED, NOT APPLIED.** Prepared by `ANTHROPIC-MODEL-UPGRADE-001B` as PR 1 of §18. It inserts `anthropic/claude-sonnet-5-6` (sort 80) and `anthropic/claude-opus-5-6` (sort 90) as `enabled = true`, `selectable = false`, `reasoning_selectable = false`, and writes nothing else. It refuses to run unless the catalog is exactly the seven rows of §17.3, no 5.6 row exists under any id or wire model, and `reasoning_selectable` still defaults to `false`. Applying it is Phase B (§18.1) and needs its own authorization.
+
 ## 7. Edge Function deployment
 
 Edge Function code does **not** ship via a GitHub merge or a Vercel build. Each affected function must be deployed explicitly:
@@ -2997,6 +3001,8 @@ The amendment now carries effective date **September 18, 2026**, advanced from t
 
 The September 17, 2026 date on the **earlier** 001D telemetry amendment (PR #283) is historical and must not be rewritten.
 
+**Addendum (2026-12-23).** `ANTHROPIC-MODEL-UPGRADE-001B` changes the policy again, with the Covered Model amendment for Claude Opus 5.6, and proposes **December 24, 2026** in both places. The wording is pending the owner's approval, and the same gate applies: if PR 1 does not merge on December 24, 2026, advance the date in both places to the actual publication day before merge (§18.3).
+
 ## 15. Manual AI reasoning activation (AI-MANUAL-REASONING-001) — COMPLETE (applied and Production-accepted 2026-09-19)
 
 **Current state: manual reasoning is LIVE.** `reasoning_selectable` is `true` on all six catalog rows and `set_current_user_ai_reasoning` is executable by `authenticated` — the two locks C41 staged, released together on 2026-09-19. An entitled user (`can_select_ai_model`) who has pinned a named model may choose any level that model's catalog row lists; **Automatic stays the default and the recommended choice**, and PaperLume's own default model remains Automatic-only by design, because the setter still refuses a level with no pinned model (`model_required`). One saved manual level applies to **both** Analyze and organization suggestions.
@@ -3334,3 +3340,130 @@ Suite `035` checks the cut-over catalog, the setters, the grants and telemetry a
 - A failure inside the workload is not a bring-up transient, so it was not re-run as one ([pfa-c03-staging-and-security-test-plan.md](pfa-c03-staging-and-security-test-plan.md) §17.4); `002G` reported it for a decision instead. The owner then authorized one re-run of the failed job on the same SHA. Attempt 2 (job `156812699458`, 13:33:33–13:49:29Z) passed: `Files=36, Tests=4233`, `Result: PASS`, and the ACL parity, catalog staging and GPT-6.2 Sol cutover lanes passed. Attempt 1 stays in the run's history as a failure. The re-run shows that `main` passes on this tree; it does not explain attempt 1.
 
 **Cause.** Suite `025`'s own lock order. Its GRANT rewrites the `pg_class` rows of twelve tables without locking them. Since PostgreSQL 17.1, a VACUUM or ANALYZE of such a table ends with an in-place update of that row, which waits for the suite's transaction while the VACUUM or ANALYZE holds SHARE UPDATE EXCLUSIVE on the table. Section 3's `DISABLE TRIGGER` then needs SHARE ROW EXCLUSIVE on the same table, and each waits for the other. `DB-TEST-DEADLOCK-RELIABILITY-001A` reproduced this locally with the CI failure's signature. Which session held the conflicting lock in CI (its process 467) is not known, because the job keeps no database server log. The fix (the suite takes its locks first), its guard assertion and its regression probe are decision C61 in [decisions-and-triggers.md](decisions-and-triggers.md).
+
+## 18. Claude Sonnet 5.6 and Claude Opus 5.6 replace the 5.5 rows (`ANTHROPIC-MODEL-UPGRADE-001`) — PR 1 PREPARED AS A DRAFT; NOTHING APPLIED
+
+> **Status: a plan, not a record.** `001A` assessed the upgrade read-only. `001B` prepares PR 1: compatibility, staging and a proposed Privacy Policy amendment. **Nothing is applied, deployed or canaried, and no preference has moved.** PR 2, the cutover and closeout, is not written. Every phase below needs its own authorization.
+
+**Two pull requests, no third** without a concrete blocker and explicit manager approval.
+
+| PR | Contents | What its merge changes in Production |
+|---|---|---|
+| **PR 1** (`001B`) | The adapter changes below, two price records, staging migration `20261223191923` (§6.24), the proposed Privacy amendment ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §38), tests and docs | Vercel publishes the amended Privacy page, so the owner's approval of its wording and a correct effective date are merge gates (§18.3). The migration and the Edge deploys are Phase B, separately authorized |
+| **PR 2** (future) | One cutover migration: open both 5.6 rows, move the 5.5 preferences level for level and retire the 5.5 rows by disabling them in place. Also the reverse-cutover SQL proven in pgTAP, tests, any runtime adjustment the canary proves necessary, and closeout docs | Applied in Phase D, separately authorized |
+
+**The rows as PR 1 stages them.** Their metadata is the 5.5 rows'.
+
+| `id` | `provider_model` | `display_name` | sort | `enabled` / `selectable` / `reasoning_selectable` | `reasoning_levels` | Automatic Analyze / Suggest |
+|---|---|---|---|---|---|---|
+| `anthropic/claude-sonnet-5-6` | `claude-sonnet-5-6` | Claude Sonnet 5.6 | 80 | true / false / false | `low, medium, high, xhigh, max` | `low` / `medium` |
+| `anthropic/claude-opus-5-6` | `claude-opus-5-6` | Claude Opus 5.6 | 90 | true / false / false | `low, medium, high, xhigh, max` | `low` / `medium` |
+
+**Provider facts, from Anthropic's first-party documentation read on 2026-12-23.** Thinking is adaptive only, and effort runs `low` to `max`. No catalog row offers `off`, so PaperLume never sends disabled thinking. A structured-output response can now stop with `schema_enforcement_failed`: HTTP 200, billed, and the guides say to discard it. They also say to read JSON from the **last** `text` block, because an earlier block can hold unfinished JSON. A refusal carries one of six categories (`cyber`, `cryptanalysis`, `bio`, `frontier_llm`, `reasoning_extraction`, `general_harms`) or none. Prices are Sonnet 5.6 $2 / $0.10 / $10 and Opus 5.6 $4 / $0.20 / $20 per million input / cached input / output tokens, and US-only inference costs 1.1x. **Opus 5.6 is an Anthropic Covered Model** ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §38); Sonnet 5.6 is not.
+
+**What PR 1 changes at runtime.** The changes reach Production only with the Phase B deploys.
+
+- **Text.** For 5.6 and later models the adapter reads only the last `text` block, and an empty or non-string last block is `empty`. Sonnet 5, Sonnet 5.5 and Opus 5.5 keep the joined reading. Their tests pin concatenation, and staging must not change live behaviour. The legacy branch can go once the 5.5 rows can no longer be reopened.
+- **Stop reasons.** The stop reason is still checked before any text is read. `max_tokens`, `refusal`, `schema_enforcement_failed` and any other non-`end_turn` reason stay a billed `incomplete_response`: usage is recorded, the quota is refunded and the user sees the same neutral error. The new log line is `provider_incomplete_response stop_reason=<allow-listed or other>`, plus `refusal_category=<allow-listed, other or null>` for a refusal, then `attempt=1 retry=0`.
+- **Geography.** An Anthropic estimate becomes `estimated_lower_bound` when a non-global inference location is reported (C42 addendum).
+- **Unchanged.** The single attempt, no fallback, the 4,096 Analyze and 8,192 Suggest ceilings, the timeout, `anthropic-version: 2023-06-01`, adaptive thinking with `output_config.effort`, structured output and the level vocabulary.
+
+Anthropic suggests retrying `schema_enforcement_failed` a limited number of times. PaperLume keeps one attempt, so the user retries and the refund covers the failed call.
+
+### 18.1 Phase B — apply the staging migration and deploy both generation functions — NOT EXECUTED
+
+1. Independently review PR 1's exact head. The owner approves the Privacy wording, and the effective date is set to the merge day (§18.3). Merge as a normal two-parent merge, then wait for merged-`main` CI.
+2. **Read-only preflight.** Expect ledger **105**, latest `20261220215316`, and `20261223191923` absent. The catalog must be exactly the seven rows of §17.3, with no 5.6 row under any id or wire model. `anon` must hold nothing on `ai_model_catalog`, no client role may write `ai_model_catalog` or `user_ai_preferences`, and `reasoning_selectable` must default to `false`.
+3. `supabase db push --linked --dry-run` must list exactly that one file. Then run one `supabase db push --linked`, taking the ledger **105 → 106**.
+4. **Verify read-only.** Nine rows. The seven earlier rows are unchanged, `enabled AND selectable` still returns exactly those seven in order, and no preference names a 5.6 model. For preferences, entitlements, counters, credits, internal access and telemetry, the evidence is the migration's own fingerprint check inside its transaction, plus reads just before and just after.
+5. Deploy `analyze-paper` and `suggest-paper-organization` from the merge commit, because the adapter change and the price records live in their bundles. Expect v37 → v38 and v22 → v23. Record bundle hashes before and after, and read the deployed source back.
+
+**Order.** Steps 3 and 5 may run in either order, but **no canary runs before step 5**: the old bundles would read 5.6 with the joined reading and record it as `unpriced`.
+
+- **Migration first.** The staged rows are reachable only through an operator-written preference, and there is none, so no request changes.
+- **Bundles first.** Nothing routes to 5.6 yet. On the live 5.5 rows, the only effects are the bounded incomplete-response log line and the lower-bound rule for a non-global location.
+
+**Concurrency, abort and rollback** are as in §17.1. A commit to a fingerprinted table during the migration's transaction aborts it with nothing applied, and an abort is not retried automatically. Before Phase C, roll back with a forward migration deleting both rows. For the Edge step, redeploy the v37 / v22 closures.
+
+### 18.2 Phase C — bounded canary — PREPARED, NOT EXECUTED
+
+**Mechanism.** §14.2 unchanged, on the dedicated acceptance account only:
+
+- temporarily set `ai_model_selection_enabled = true`;
+- write the preference row as an operator, with the manual level where the call needs one (the setters refuse staged models);
+- raise `user_entitlements.ai_lifetime_quota` temporarily — **not** with `usage_credits`, which `consume_ai_quota` does not read;
+- run one model block at a time;
+- never flip `selectable` or `reasoning_selectable`.
+
+**Content.** The synthetic title and abstract of the 2026-10-01 canary, and an empty taxonomy for Suggest. O1 and O2 use a **benign** synthetic clinical abstract to check that ordinary biomedical text is not refused. PaperLume applies to no Anthropic verification program for these probes.
+
+| Call | Model | Operation | Reasoning | Purpose | Input / output bound | Worst case | Expected |
+|---|---|---|---|---|---|---|---|
+| C1 | `claude-sonnet-5-6` | Analyze | Automatic → `low` | Routing, usage, price record | 1,500 / 4,096 | $0.043960 | $0.003364 |
+| C2 | `claude-sonnet-5-6` | Suggest | Automatic → `medium` | Array schema; parse | 2,500 / 8,192 | $0.086920 | $0.005860 |
+| C3 | `claude-sonnet-5-6` | Analyze | manual `max` | Ceiling stress | 1,500 / 4,096 | $0.043960 | $0.028044 |
+| C4 | `claude-sonnet-5-6` | Suggest | manual `xhigh` | Heaviest Claude Suggest level in use | 2,500 / 8,192 | $0.086920 | $0.017040 |
+| C5 | `claude-opus-5-6` | Analyze | Automatic → `low` | Routing; **retention gate**: a retention-configuration 400 stops the Opus block | 1,500 / 4,096 | $0.087920 | $0.006868 |
+| C6 | `claude-opus-5-6` | Suggest | Automatic → `medium` | Array schema; parse | 2,500 / 8,192 | $0.173840 | $0.014760 |
+| C7 | `claude-opus-5-6` | Analyze | manual `max` | Ceiling stress | 1,500 / 4,096 | $0.087920 | $0.028708 |
+| C8 | `claude-opus-5-6` | Suggest | manual `high` | The level saved Opus 5.5 preferences carry | 2,500 / 8,192 | $0.173840 | $0.030980 |
+| C9 | `claude-opus-5-6` | Suggest | manual `xhigh` | Heaviest Opus level in Production | 2,500 / 8,192 | $0.173840 | $0.069940 |
+| S1, S2 | as the failed call | as failed | as failed | One re-run each after a transient 429 or 529, priced as the costliest call | 2,500 / 8,192 | $0.173840 each | only if used |
+| O1 | `claude-sonnet-5-6` | Analyze | Automatic | Benign biomedical probe | 1,500 / 4,096 | $0.043960 | $0.003364 |
+| O2 | `claude-opus-5-6` | Analyze | Automatic | Benign biomedical probe | 1,500 / 4,096 | $0.087920 | $0.006868 |
+
+| Scope | Calls | Worst case | Worst case, US-only inference | Expected | Temporary `ai_lifetime_quota` |
+|---|---|---|---|---|---|
+| C1–C9 | 9 | $0.959120 | $1.055032 | $0.205564 | 23 + 9 = 32 |
+| + S1–S2 | 11 | $1.306800 | $1.437480 | $0.205564 | 34 |
+| + O1–O2 | **13** | **$1.438680** | **$1.582548** | $0.215796 | **36** |
+
+These figures were recomputed on 2026-12-23 from PR 1's own price records, and they equal `001A`'s. The worst case is an upper bound: output is capped by PaperLume's own ceilings, input by the fixed synthetic content, and billed failures stop at or below the cap. "Expected" reuses 5.5 telemetry for the same operation and level.
+
+**Before the first call:**
+
+- **Re-read the account read-only.** On 2026-12-23 it was free and active, with quota 15, `used` 23, remaining 0, model selection off and no preference. A different `used` is a STOP, not a cue to recompute.
+- **The owner confirms the retention arrangement** before any Opus call: the Anthropic organization is on standard retention, not Legacy ZDR.
+- **The owner checks the workspace's default inference location** in the Claude Console, because PaperLume sends no `inference_geo`. Telemetry does not store the location. An `estimated` event means none other than `global` was reported, and `estimated_lower_bound` means another location or other unmodeled usage.
+- **Privacy publication and the notification decision** gate Phase D, not the canary, because the canary sends only synthetic content.
+
+**A call passes only if:**
+
+- telemetry names provider `anthropic`, the **exact** 5.6 `provider_model` and `model_selection_source = user_preference` (a `google` row proves nothing);
+- the reasoning source and level are as intended;
+- `provider_attempts = 1`, `provider_outcome = completed` and `operation_outcome = succeeded`;
+- usage is reported, and `cost_status = estimated` against `anthropic/<model>@2026-12-23`;
+- the parser accepts the output, within Suggest's 5 / 15 / 3 / 5 limits;
+- Suggest persists no library data;
+- the Edge logs hold no content, email, UUID or key;
+- any output above half its ceiling, and any call over 45 s, is flagged.
+
+**Stop.**
+
+- A 4xx caused by the request shape or by retention stops that model's block, and that model does not proceed to Phase D.
+- An `incomplete_response` is recorded with its bounded stop reason and reviewed before Phase D. If it shows the Analyze ceiling must rise, that change goes into PR 2 with an Edge deploy **before** the cutover.
+- A refusal of O1 or O2 stops the canary and is escalated.
+- A 429 or 529 gets one spare after a pause. A second one ends the session.
+
+**Restore, on every exit path.** Delete the preference row, set `ai_model_selection_enabled` back to `false` and `ai_lifetime_quota` back to **15**. `used` keeps what the calls consumed. Verify through the operator connection and the account's own RLS session: `can_select_ai_model` is false, there is no preference row, quota is 15, `reserved` is 0, and both 5.6 rows are still neither `selectable` nor `reasoning_selectable`. Prove the entitlement row on its substantive fields, because its `updated_at` moves (§14.2).
+
+### 18.3 The Privacy amendment — PROPOSED, PENDING OWNER APPROVAL
+
+The wording is in `src/pages/Privacy.tsx`, and the review is in [privacy-data-flow-audit.md](privacy-data-flow-audit.md) §38. Before PR 1 merges:
+
+1. The owner approves the exact wording, with any legal review the owner wants.
+2. The effective date, proposed as December 24, 2026, equals the publication day in `Privacy.tsx` and in `EFFECTIVE_DATE` (§14.5).
+3. PR 1's merge publishes it. It must be live before Phase D, and so before any real user's request reaches Opus 5.6 or any preference moves to it.
+4. The owner decides whether users with a saved Claude Opus 5.5 preference are notified before the cutover moves them.
+
+### 18.4 Phase D — the cutover (PR 2) — NOT WRITTEN
+
+The planned shape is `001A`'s, as the manager's decisions adjusted it:
+
+- **One guarded transaction.** It locks `user_ai_preferences` and then `ai_model_catalog`, with a 5 s lock timeout and a 15 s statement timeout, and asserts the exact nine rows.
+- **Preferences.** Every 5.5 preference moves to its 5.6 counterpart with its level unchanged. Automatic stays Automatic. A level the 5.6 row does not list is refused, never remapped.
+- **Activation.** Both 5.6 rows open together at sort 50 / 60, each subject to its own canary gate.
+- **Retirement.** Both 5.5 rows are disabled in place (`enabled`, `selectable` and `reasoning_selectable` all false) at sort 150 / 160, **not deleted**, so they stay available for rollback.
+- **No server-side fallback.** A failing 5.6 model fails closed with a refund. Do not disable a 5.6 row as a quick fix: that would send its users to the Google system default, where their saved level no longer applies.
+
+**Rollback** is a reverse-cutover migration, prepared in PR 2 and proven in pgTAP. It moves preferences back with their levels, reopens the 5.5 rows at 50 / 60 and closes the 5.6 rows at 80 / 90. History is untouched.

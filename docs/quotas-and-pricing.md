@@ -162,6 +162,15 @@ Gemini does not currently bill per-token in a way visible at request time — th
 > | `openai/gpt-6.2-sol@2026-12-16` | $2.00 / MTok | $0.10 / MTok | $2.50 / MTok | $10.00 / MTok | 272,000 input tokens |
 >
 > Anthropic cut Sonnet 5.5 cache reads to $0.10 on October 7, 2026 without publishing a time, so the `…@2026-09-30` record now ends where that day began anywhere, and the transitional record leaves only cache reads unpriced until it had ended everywhere (C44 addendum). Opus 5.5 is unchanged. GPT-6.2 Sol replaced GPT-6.1 Sol in the catalog on 2026-12-21 ([deployment.md](deployment.md) §17.3); both Sol records stay in the book, so GPT-6.1 Sol telemetry keeps the rates it was priced at. Above 272,000 input tokens OpenAI bills the whole request at $4.00 input, $0.20 cached input and $15.00 output; such a request is `unpriced`, never estimated at the standard rates. Its cache-write rate is the 30-minute rate, the only one PaperLume can trigger. These records have been in the estimator since both generation functions were deployed on 2026-12-17 (`AI-MODEL-CATALOG-REFRESH-002B`).
+>
+> **`ANTHROPIC-MODEL-UPGRADE-001B` (verified 2026-12-23; in the repository, NOT yet deployed).** Two records are appended, and no existing record is edited:
+>
+> | Record | Input | Cached input | Cache write | Output | Priced up to |
+> |---|---|---|---|---|---|
+> | `anthropic/claude-sonnet-5-6@2026-12-23` (from 2026-12-23T00:00Z) | $2.00 / MTok | $0.10 / MTok | **unpriced** | $10.00 / MTok | no limit |
+> | `anthropic/claude-opus-5-6@2026-12-23` (from 2026-12-23T00:00Z) | $4.00 / MTok | $0.20 / MTok | **unpriced** | $20.00 / MTok | no limit |
+>
+> Anthropic prices both like their 5.5 predecessors. It publishes two cache-write rates, $2.50 / $4 on Sonnet 5.6 and $5 / $8 on Opus 5.6, so cache writes stay unpriced (C44). Cache hits are 0.05x the input rate, and the full 1M-token context is billed at standard rates. The records hold the global rates. US-only inference costs 1.1x, so a response that reports any other inference location is recorded as `estimated_lower_bound` (C42 addendum). The 5.5 records are unchanged and stay in the book. These records reach the estimator only when both generation functions are next deployed ([deployment.md](deployment.md) §18).
 
 **Funnel metrics:**
 
