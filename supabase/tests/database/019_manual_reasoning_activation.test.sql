@@ -173,17 +173,21 @@ SELECT plan(83);
 -- the two 001E rows and opened the three replacements — so the open set is the
 -- seven live models. 002A staged GPT-6.2 Sol closed; 002D's cutover
 -- (20261220215316) then retired GPT-6.1 Sol and opened GPT-6.2 Sol in its place,
--- so the open set is seven rows again and no row is closed. Both halves are
--- asserted exactly rather than weakened to a count.
+-- so the open set is seven rows again. ANTHROPIC-MODEL-UPGRADE-001B
+-- (20261223191923) staged Claude Sonnet 5.6 and Claude Opus 5.6 closed, the only
+-- rows that are. Both halves are asserted exactly rather than weakened to a count.
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE reasoning_selectable$$,
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
         'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
   'exactly the seven approved models offer manual reasoning');
--- No row is closed, so no row activation opened has since been closed again.
-SELECT is((SELECT array_agg(id) FROM public.ai_model_catalog WHERE NOT reasoning_selectable),
-  NULL::text[], 'no row is closed to manual reasoning: 002D opened GPT-6.2 Sol, the last closed row');
+-- Nothing but the two staged rows is closed, so no row activation opened has
+-- since been closed again.
+SELECT is((SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
+            WHERE NOT reasoning_selectable),
+  ARRAY['anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6'],
+  'the only rows closed to manual reasoning are the staged Claude Sonnet 5.6 and Claude Opus 5.6');
 
 -- Whole-row identity: `reasoning_selectable` is the only field activation moved,
 -- and Phase D moved only it, `selectable` and `sort_order` on the three

@@ -6556,7 +6556,8 @@ const SVC_REFUSAL_CASES = [
 //
 // `supabase migration up` applies EVERY pending migration. Each catalog lane
 // below tests one migration as it stood when it was the newest: 001D's lane at
-// 20261001092335, 002A's at 20261216221906. A plain `migration up` would now
+// 20261001092335, 002A's at 20261216221906, 002D's at 20261220215316 and
+// ANTHROPIC-MODEL-UPGRADE-001B's at 20261223191923. A plain `migration up` would now
 // carry their populated databases straight past that point — 002D moves the
 // very GPT-6.1 Sol preferences 001D's lane checks. `migrationUpTo` stops the
 // replay at the checkpoint instead, and the lane runs the suite that described
@@ -6931,15 +6932,20 @@ async function runCatalogCutoverLane() {
   if (finalReset !== 0) throw new Error("catalog cutover lane: the final full reset failed.");
   const finalContainer = await resolveLocalDbContainer();
   // After 002D: seven rows, all open, GPT-6.2 Sol at 70 and no retired model.
+  // After ANTHROPIC-MODEL-UPGRADE-001B: nine rows, the same seven open, and the
+  // two Claude 5.6 rows staged — enabled, neither selectable nor open to manual
+  // reasoning — at 80 and 90.
   const finalShape = await dbScalar(finalContainer,
     "SELECT count(*)::text || '|' || " +
     "count(*) FILTER (WHERE enabled AND selectable AND reasoning_selectable)::text || '|' || " +
     "count(*) FILTER (WHERE id IN ('anthropic/claude-sonnet-5','openai/gpt-5.6-terra','openai/gpt-6.1-sol'))::text || '|' || " +
-    "count(*) FILTER (WHERE id = 'openai/gpt-6.2-sol' AND sort_order = 70)::text FROM public.ai_model_catalog;");
-  if (finalShape !== "7|7|0|1") {
-    throw new Error(`catalog cutover lane: the clean replay ends as ${finalShape}, expected 7|7|0|1 (rows|fully-open|retired-survivors|GPT-6.2 Sol at 70).`);
+    "count(*) FILTER (WHERE id = 'openai/gpt-6.2-sol' AND sort_order = 70)::text || '|' || " +
+    "count(*) FILTER (WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6') " +
+    "AND enabled AND NOT selectable AND NOT reasoning_selectable AND sort_order IN (80, 90))::text FROM public.ai_model_catalog;");
+  if (finalShape !== "9|7|0|1|2") {
+    throw new Error(`catalog cutover lane: the clean replay ends as ${finalShape}, expected 9|7|0|1|2 (rows|fully-open|retired-survivors|GPT-6.2 Sol at 70|Claude 5.6 staged).`);
   }
-  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, clean replay ends at the seven-row catalog.`);
+  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, clean replay ends at the nine-row catalog (seven open, two staged).`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -7221,12 +7227,18 @@ async function runCatalogStagingLane() {
 const SOL_MIGRATION = "supabase/migrations/20261220215316_cutover_gpt_6_2_sol_catalog_model.sql";
 const SOL_BASELINE_VERSION = "20261216221906";
 const SOL_VERSION = SOL_MIGRATION.split("/").pop().split("_")[0];
-// The suites that describe the final catalog and tolerate a populated database
-// (028 asserts empty tables, so it runs on the empty replay only).
+// The suites that describe the catalog this cutover leaves and tolerate a
+// populated database (028 asserts empty tables, so it runs on the empty replay
+// only). ANTHROPIC-MODEL-UPGRADE-001B rewrote the live 029, 034 and 035 for the
+// nine-row catalog its staging leaves, so this lane — which stops at
+// 20261220215316 — runs the copies frozen at that checkpoint, each pinned.
 const SOL_SUITES = [
-  "supabase/tests/database/029_ai_model_catalog_refresh_cutover.test.sql",
-  "supabase/tests/database/034_gpt_6_2_sol_catalog_staging.test.sql",
-  "supabase/tests/database/035_gpt_6_2_sol_catalog_cutover.test.sql",
+  ["supabase/tests/catalog_checkpoints/20261220215316/029_ai_model_catalog_refresh_cutover.test.sql",
+    "1203432396afa25ddef106c999c845087da7c9db7f5e73564c1e85350128d94b"],
+  ["supabase/tests/catalog_checkpoints/20261220215316/034_gpt_6_2_sol_catalog_staging.test.sql",
+    "381ecd31b1475f13a61bc9a44bfd126fc17475bb9cab10ebf74ebd67dd36a06a"],
+  ["supabase/tests/catalog_checkpoints/20261220215316/035_gpt_6_2_sol_catalog_cutover.test.sql",
+    "2bd26e34ed95ebea2600ec36548791e817614ad29da0425373209f39f2d3a36a"],
 ];
 const SOL_UID = (n) => `ca900000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
 const SOL_PAPER = "ca9a0000-0000-0000-0000-000000000001";
@@ -7825,7 +7837,7 @@ async function runSolRacedApply(container) {
 /** The lane. Resets to a migration checkpoint, so it runs with the replay lanes. */
 async function runGpt62CutoverLane() {
   log("running GPT-6.2 Sol catalog cutover lane (AI-MODEL-CATALOG-REFRESH-002D)…");
-  for (const rel of [SOL_MIGRATION, ...SOL_SUITES]) {
+  for (const rel of [SOL_MIGRATION, ...SOL_SUITES.map(([suite]) => suite)]) {
     if (!existsSync(resolve(ROOT, rel))) throw new Error(`GPT-6.2 Sol cutover lane: missing ${rel}.`);
   }
   if (!(SOL_VERSION > SOL_BASELINE_VERSION)) {
@@ -7963,9 +7975,9 @@ async function runGpt62CutoverLane() {
   }
   log("SOL-NC19 OK: run again on the cut-over catalog, the migration refused as already cut over — nothing changed.");
 
-  // ── 6. The suites that describe the final catalog, on this populated database
-  for (const suitePath of SOL_SUITES) {
-    const suite = await runDbSuite(suitePath);
+  // ── 6. The suites that describe this checkpoint's catalog, populated ───────
+  for (const [suitePath, sha256] of SOL_SUITES) {
+    const suite = await runCheckpointSuite(suitePath, sha256);
     if (!suite.passed) {
       throw new Error(`GPT-6.2 Sol cutover lane: ${suitePath} fails against the populated cutover ` +
         `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
@@ -7983,6 +7995,306 @@ async function runGpt62CutoverLane() {
   if (residue !== "0|0|0|0") throw new Error(`GPT-6.2 Sol cutover lane: scaffolding remains (schema|ledger triggers|relations|constraints = ${residue}).`);
   log(`GPT-6.2 Sol cutover lane OK: ${SOL_REFUSAL_CASES.length + SOL_LOCK_CASES.length + 1} refusal controls, ` +
     `${SOL_RACERS.length} concurrent callers, populated cutover exact, suites 029, 034 and 035 pass on it.`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ANTHROPIC-MODEL-UPGRADE-001B — populated Claude 5.6 staging replay
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Suite 036 asserts the two staged Claude 5.6 rows, but two claims need a
+// database the migration has not reached yet: that it moves no existing row when
+// there ARE preferences, entitlements, counters, credits, internal access and
+// telemetry to move, and that it refuses a catalog it was not reviewed against.
+// This lane resets once to the 002D cutover — the state Production is in —
+// seeds those tables, runs every refusal control, then applies the real file
+// through the real CLI to the same populated data, and stops there.
+const C56_MIGRATION = "supabase/migrations/20261223191923_stage_claude_5_6_catalog_models.sql";
+const C56_BASELINE_VERSION = "20261220215316";
+const C56_VERSION = C56_MIGRATION.split("/").pop().split("_")[0];
+const C56_STAGED_MODELS_SQL = "('claude-sonnet-5-6','claude-opus-5-6')";
+// The live suites that describe the catalog this staging leaves and tolerate a
+// populated database (028 asserts empty tables, so it runs on the empty replay
+// only). They are the live files while 20261223191923 is the newest catalog
+// migration; whichever migration changes the catalog next freezes them under
+// supabase/tests/catalog_checkpoints/20261223191923/ first.
+const C56_SUITES = [
+  "supabase/tests/database/029_ai_model_catalog_refresh_cutover.test.sql",
+  "supabase/tests/database/034_gpt_6_2_sol_catalog_staging.test.sql",
+  "supabase/tests/database/035_gpt_6_2_sol_catalog_cutover.test.sql",
+  "supabase/tests/database/036_claude_5_6_catalog_staging.test.sql",
+];
+const C56_UID = (n) => `ca560000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
+
+/** Every live model, saved once on Automatic and once at a manual level. */
+const C56_PREFS = [
+  ["google/gemini-3.5-flash", "minimal"],
+  ["google/gemini-3.6-flash", "high"],
+  ["google/gemini-3.7-flash", "low"],
+  ["google/gemini-3.8-flash", "medium"],
+  ["anthropic/claude-sonnet-5-5", "max"],
+  ["anthropic/claude-opus-5-5", "xhigh"],
+  ["openai/gpt-6.2-sol", "high"],
+].flatMap(([model, level]) => [[model, null], [model, level]]);
+
+// The six tables the migration fingerprints, internal access included.
+const C56_TABLES = [
+  "user_ai_preferences", "user_entitlements", "usage_counters", "usage_credits",
+  "internal_user_access", "ai_provider_usage_events",
+];
+
+/**
+ * Everything the staging must leave alone, one line per fact, in the shape the
+ * 002A lane uses: each table's rows (`rows` with timestamps, `core` without),
+ * then the RLS flags, policies, grants, column defaults and triggers on those
+ * tables, and every public function's body and grants. The staged rows are one
+ * line of their own, counted by wire model, so the same model under another id
+ * is counted too.
+ */
+const C56_STATE_SQL = [
+  ...[["ai_model_catalog", `WHERE t.provider_model NOT IN ${C56_STAGED_MODELS_SQL}`], ...C56_TABLES.map((t) => [t, ""])].flatMap(
+    ([table, where]) => [
+      `SELECT 'rows|${table}|' || count(*) || '|' || md5(COALESCE(string_agg(t::text, '|' ORDER BY t::text), '')) FROM public.${table} t ${where};`,
+      `SELECT 'core|${table}|' || count(*) || '|' || md5(COALESCE(string_agg(j, '|' ORDER BY j), '')) ` +
+        `FROM (SELECT (to_jsonb(t) - 'created_at' - 'updated_at')::text AS j FROM public.${table} t ${where}) s;`,
+    ],
+  ),
+  `SELECT 'staged|' || count(*) FROM public.ai_model_catalog WHERE provider_model IN ${C56_STAGED_MODELS_SQL};`,
+  ...["ai_model_catalog", ...C56_TABLES].flatMap((table) => [
+    `SELECT 'rel|${table}|' || relrowsecurity || '|' || relforcerowsecurity || '|' || COALESCE(relacl::text, '') FROM pg_class WHERE oid = 'public.${table}'::regclass;`,
+    `SELECT 'pol|${table}|' || polname || '|' || md5(p::text) FROM pg_policy p WHERE polrelid = 'public.${table}'::regclass;`,
+    `SELECT 'def|${table}|' || a.attname || '|' || pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d ` +
+      `JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.${table}'::regclass;`,
+    `SELECT 'trg|${table}|' || tgname FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'public.${table}'::regclass;`,
+  ]),
+  "SELECT 'fn|' || p.oid::regprocedure || '|' || md5(pg_get_functiondef(p.oid)) || '|' || COALESCE(p.proacl::text, '') " +
+    "FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f';",
+].join("\n");
+
+async function c56State(container) {
+  const r = await dockerPsql(container, C56_STATE_SQL);
+  if (r.code !== 0) throw new Error(`Claude 5.6 staging lane: state capture failed: ${r.err.trim() || "(no stderr)"}`);
+  const lines = r.out.split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  // A comparison of two empty sections would pass while proving nothing.
+  for (const kind of ["rows", "core", "staged", "rel", "pol", "def", "trg", "fn"]) {
+    if (!lines.some((line) => line.startsWith(`${kind}|`))) {
+      throw new Error(`Claude 5.6 staging lane: the state capture returned no "${kind}" line.`);
+    }
+  }
+  return lines;
+}
+
+const c56Without = (lines, ...kinds) => lines.filter((line) => !kinds.includes(line.split("|")[0]));
+
+/** Throws naming every line that differs. */
+function assertC56Same(label, before, after) {
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  if (gone.length > 0 || came.length > 0 || before.length !== after.length) {
+    throw new Error(`Claude 5.6 staging lane: ${label}\n  before: ${gone.join(" ; ") || "none"}\n  after:  ${came.join(" ; ") || "none"}`);
+  }
+}
+
+const C56_ALREADY_EXISTS = /1 row\(s\) for Claude Sonnet 5\.6 or Claude Opus 5\.6 already exist/;
+const C56_NOT_REVIEWED = /seven catalog rows are not in the exact reviewed pre-staging state/;
+
+/** Each injects ONE unreviewed state; the migration must refuse it by name. */
+const C56_REFUSAL_CASES = [
+  {
+    id: "C56-NC1", what: "a Claude Sonnet 5.6 row somebody already added, open to users",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('anthropic/claude-sonnet-5-6','anthropic','claude-sonnet-5-6','Claude Sonnet 5.6',true,true,80,ARRAY['low','medium','high','xhigh','max'],'low','medium',true);`,
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'anthropic/claude-sonnet-5-6';",
+    refusal: C56_ALREADY_EXISTS,
+  },
+  {
+    id: "C56-NC2", what: "the Claude Opus 5.6 wire model under another id",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('anthropic/opus-next','anthropic','claude-opus-5-6','Opus next',true,false,95,ARRAY['low','medium'],'low','medium',false);`,
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'anthropic/opus-next';",
+    refusal: C56_ALREADY_EXISTS,
+  },
+  {
+    id: "C56-NC3", what: "a drifted Claude Sonnet 5.5 row",
+    inject: "UPDATE public.ai_model_catalog SET auto_suggest_reasoning_level = 'high' WHERE id = 'anthropic/claude-sonnet-5-5';",
+    undo: "UPDATE public.ai_model_catalog SET auto_suggest_reasoning_level = 'medium' WHERE id = 'anthropic/claude-sonnet-5-5';",
+    refusal: C56_NOT_REVIEWED,
+  },
+  {
+    id: "C56-NC4", what: "a Claude Opus 5.5 row that no longer offers `max`",
+    inject: "UPDATE public.ai_model_catalog SET reasoning_levels = ARRAY['low','medium','high','xhigh'] WHERE id = 'anthropic/claude-opus-5-5';",
+    undo: "UPDATE public.ai_model_catalog SET reasoning_levels = ARRAY['low','medium','high','xhigh','max'] WHERE id = 'anthropic/claude-opus-5-5';",
+    refusal: C56_NOT_REVIEWED,
+  },
+  {
+    id: "C56-NC5", what: "a missing live row",
+    inject:
+      "DELETE FROM public.user_ai_preferences WHERE preferred_model_id = 'google/gemini-3.5-flash';\n" +
+      "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-3.5-flash';",
+    undo:
+      `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ${STG_GEMINI_35_VALUES};\n` +
+      `INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES ` +
+      `('${C56_UID(1)}','google/gemini-3.5-flash',NULL), ('${C56_UID(2)}','google/gemini-3.5-flash','minimal');`,
+    refusal: /catalog holds 6 row\(s\); expected exactly 7/,
+  },
+  {
+    id: "C56-NC6", what: "an unexpected eighth row",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash','Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);`,
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-9.9-flash';",
+    refusal: /catalog holds 8 row\(s\); expected exactly 7/,
+  },
+  {
+    id: "C56-NC7", what: "a catalog whose new rows open to manual reasoning by default",
+    inject: "ALTER TABLE public.ai_model_catalog ALTER COLUMN reasoning_selectable SET DEFAULT true;",
+    undo: "ALTER TABLE public.ai_model_catalog ALTER COLUMN reasoning_selectable SET DEFAULT false;",
+    refusal: /reasoning_selectable no longer defaults to false/,
+  },
+  // The last three fail AFTER the INSERT, so what they prove is the rollback.
+  {
+    id: "C56-NC8", what: "an INSERT side effect that writes internal access",
+    inject:
+      "CREATE FUNCTION public.c56_nc8() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS " +
+      "'BEGIN UPDATE public.internal_user_access SET ai_quota_exempt = NOT ai_quota_exempt; RETURN NULL; END';\n" +
+      "CREATE TRIGGER c56_nc8 AFTER INSERT ON public.ai_model_catalog FOR EACH ROW EXECUTE FUNCTION public.c56_nc8();",
+    undo: "DROP TRIGGER c56_nc8 ON public.ai_model_catalog;\nDROP FUNCTION public.c56_nc8();",
+    refusal: /public\.internal_user_access changed while staging the rows/,
+  },
+  {
+    id: "C56-NC9", what: "an INSERT side effect that opens the row it inserted",
+    inject:
+      "CREATE FUNCTION public.c56_nc9() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS " +
+      "'BEGIN UPDATE public.ai_model_catalog SET selectable = true WHERE id = NEW.id; RETURN NULL; END';\n" +
+      "CREATE TRIGGER c56_nc9 AFTER INSERT ON public.ai_model_catalog FOR EACH ROW EXECUTE FUNCTION public.c56_nc9();",
+    undo: "DROP TRIGGER c56_nc9 ON public.ai_model_catalog;\nDROP FUNCTION public.c56_nc9();",
+    refusal: /the staged rows are not exactly as specified/,
+  },
+  {
+    id: "C56-NC10", what: "a client role able to write saved preferences directly",
+    inject: "GRANT UPDATE ON public.user_ai_preferences TO authenticated;",
+    undo: "REVOKE UPDATE ON public.user_ai_preferences FROM authenticated;",
+    refusal: /a client role can write saved preferences directly/,
+  },
+];
+
+/** One refusal control: inject, require the named refusal, prove nothing moved. */
+async function runClaude56RefusalControl(container, c) {
+  const clean = await c56State(container);
+  const inject = await dockerPsql(container, c.inject);
+  if (inject.code !== 0) {
+    throw new Error(`Claude 5.6 staging lane (${c.id}): could not inject ${c.what}: ${inject.err.trim() || "(no stderr)"}`);
+  }
+  try {
+    const injected = await c56State(container);
+    if (c56Without(injected, "rows").join("\n") === c56Without(clean, "rows").join("\n")) {
+      throw new Error(`Claude 5.6 staging lane (${c.id}): the injection changed nothing the lane compares, so the control would prove nothing.`);
+    }
+    const up = await migrationUpTo(C56_VERSION, { capture: true });
+    const said = `${up.out}\n${up.err}`;
+    if (up.code === 0) throw new Error(`Claude 5.6 staging lane (${c.id}): the migration ACCEPTED ${c.what}. It must refuse it.`);
+    if (!c.refusal.test(said)) {
+      throw new Error(
+        `Claude 5.6 staging lane (${c.id}): the migration failed, but not with the expected refusal — it failed for the wrong reason:\n` +
+          said.trim().split("\n").slice(-6).join("\n"),
+      );
+    }
+    const inLedger = await dbScalar(container,
+      `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${C56_VERSION}';`);
+    if (inLedger !== "0") throw new Error(`Claude 5.6 staging lane (${c.id}): the refused migration is in the ledger.`);
+    assertC56Same(`(${c.id}) the refused migration did not roll back completely.`, injected, await c56State(container));
+  } finally {
+    const undo = await dockerPsql(container, c.undo);
+    if (undo.code !== 0) {
+      throw new Error(`Claude 5.6 staging lane (${c.id}): could not remove the injected state: ${undo.err.trim() || "(no stderr)"}`);
+    }
+  }
+  assertC56Same(`(${c.id}) the control's clean-up did not restore the baseline.`,
+    c56Without(clean, "rows"), c56Without(await c56State(container), "rows"));
+  log(`${c.id} OK: the migration refused ${c.what} — not in the ledger, nothing changed.`);
+}
+
+/** The lane. Resets to a migration baseline, so it runs with the replay lanes. */
+async function runClaude56StagingLane() {
+  log("running Claude 5.6 catalog staging lane (ANTHROPIC-MODEL-UPGRADE-001B)…");
+  for (const rel of [C56_MIGRATION, ...C56_SUITES]) {
+    if (!existsSync(resolve(ROOT, rel))) throw new Error(`Claude 5.6 staging lane: missing ${rel}.`);
+  }
+  if (!(C56_VERSION > C56_BASELINE_VERSION)) {
+    throw new Error(`Claude 5.6 staging lane: ${C56_VERSION} is not after the checkpoint ${C56_BASELINE_VERSION}.`);
+  }
+
+  // ── 1. The state Production is in: every migration before this one ────────
+  const code = await runInherit(
+    "supabase", ["db", "reset", "--local", "--no-seed", "--version", C56_BASELINE_VERSION]);
+  if (code !== 0) throw new Error(`Claude 5.6 staging lane: \`supabase db reset --version ${C56_BASELINE_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const start = await dbScalar(container,
+    "SELECT max(version) || '|' || (SELECT count(*) FROM public.ai_model_catalog) || '|' || " +
+    "(SELECT count(*) FROM public.ai_model_catalog WHERE enabled AND selectable AND reasoning_selectable) " +
+    "FROM supabase_migrations.schema_migrations;");
+  if (start !== `${C56_BASELINE_VERSION}|7|7`) {
+    throw new Error(`Claude 5.6 staging lane: the baseline is ${start}, expected ${C56_BASELINE_VERSION}|7|7 (ledger|catalog rows|open rows).`);
+  }
+
+  // ── 2. Populate everything the migration must not touch ───────────────────
+  // One extra account has no preference: staging must not invent one. It holds
+  // the internal-access row, as the acceptance account's owner would.
+  const users = Array.from({ length: C56_PREFS.length + 1 }, (_, i) => C56_UID(i + 1));
+  const lit = (v) => (v === null ? "NULL" : `'${v}'`);
+  const seeded = await dockerPsql(container, [
+    ...users.map((id, i) => `INSERT INTO auth.users (id, email) VALUES ('${id}','c56-${i + 1}@paperlume.test');`),
+    ...C56_PREFS.map(([model, level], i) =>
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) " +
+      `VALUES ('${users[i]}','${model}',${lit(level)});`),
+    `UPDATE public.user_entitlements SET plan = 'pro', ai_model_selection_enabled = true, ai_monthly_quota = 100 WHERE user_id IN ('${users[9]}','${users[11]}');`,
+    `INSERT INTO public.usage_counters (user_id, feature, period_type, period_start, used, reserved) VALUES ` +
+      `('${users[9]}','ai_analysis','lifetime','2026-01-01T00:00:00Z',7,0), ('${users[11]}','ai_analysis','monthly','2026-12-01T00:00:00Z',41,1);`,
+    `INSERT INTO public.usage_credits (user_id, source, quantity_granted, quantity_remaining) VALUES ('${users[11]}','manual_grant',50,12);`,
+    `INSERT INTO public.internal_user_access (user_id, role, ai_quota_exempt) VALUES ('${users[14]}','owner',false);`,
+    "INSERT INTO public.ai_provider_usage_events (occurred_at, user_id, telemetry_version, operation, provider, provider_model, " +
+      "model_selection_source, reasoning_source, resolved_reasoning_level, provider_outcome, provider_attempts, operation_outcome, " +
+      "usage_status, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens, " +
+      "provider_total_tokens, has_unmodeled_usage, cost_status, list_price_estimate_usd, price_record_id, input_usd_per_mtok, " +
+      "cached_input_usd_per_mtok, cache_write_input_usd_per_mtok, output_usd_per_mtok) VALUES " +
+      // One event per record this change is near: the two models being
+      // replaced, and a billed failure, which the new stop reasons also produce.
+      `('2026-12-20T12:00:00Z','${users[9]}',1,'analyze','anthropic','claude-sonnet-5-5','user_preference','manual','max','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.004,'anthropic/claude-sonnet-5-5@2026-10-07',2.00,0.10,NULL,10.00), " +
+      `('2026-12-20T12:00:00Z','${users[11]}',1,'suggest','anthropic','claude-opus-5-5','user_preference','manual','xhigh','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.008,'anthropic/claude-opus-5-5@2026-09-30',4.00,0.20,NULL,20.00), " +
+      `('2026-12-21T12:00:00Z','${users[11]}',1,'analyze','anthropic','claude-opus-5-5','user_preference','manual','xhigh','incomplete_response',1,'failed',` +
+      "'reported',1000,0,0,4096,4000,NULL,false,'estimated',0.08592,'anthropic/claude-opus-5-5@2026-09-30',4.00,0.20,NULL,20.00);",
+  ].join("\n"));
+  if (seeded.code !== 0) throw new Error(`Claude 5.6 staging lane: seeding failed: ${seeded.err.trim() || "(no stderr)"}`);
+
+  // ── 3. Refusal controls, on that populated baseline ───────────────────────
+  // Each one restores it, proved fact by fact, so one reset serves them all.
+  for (const c of C56_REFUSAL_CASES) await runClaude56RefusalControl(container, c);
+
+  // ── 4. The real file, through the real CLI path ───────────────────────────
+  const before = await c56State(container);
+  for (const table of C56_TABLES) {
+    if (before.some((line) => line.startsWith(`rows|${table}|0|`))) {
+      throw new Error(`Claude 5.6 staging lane: public.${table} is empty, so "unchanged" would prove nothing about it.`);
+    }
+  }
+  if (!before.includes("staged|0")) throw new Error("Claude 5.6 staging lane: a Claude 5.6 row exists before the migration.");
+  const up = await migrationUpTo(C56_VERSION);
+  if (up !== 0) throw new Error("Claude 5.6 staging lane: `supabase migration up --local` failed on the populated database.");
+  const applied = await dbScalar(container,
+    `SELECT count(*)::text || '|' || max(version) FROM supabase_migrations.schema_migrations WHERE version >= '${C56_VERSION}';`);
+  if (applied !== `1|${C56_VERSION}`) {
+    throw new Error(`Claude 5.6 staging lane: the ledger after \`migration up\` is ${applied}, expected 1|${C56_VERSION} (the staging, and nothing after it).`);
+  }
+  const after = await c56State(container);
+  if (!after.includes("staged|2")) throw new Error("Claude 5.6 staging lane: the migration did not stage exactly two Claude 5.6 rows.");
+  assertC56Same("staging changed something other than the two new rows.", c56Without(before, "staged"), c56Without(after, "staged"));
+  log(`Claude 5.6 staging lane: two rows added; seven catalog rows, ${C56_PREFS.length} preferences, entitlements, counters, credits, internal access, telemetry, RLS, grants and functions unchanged.`);
+
+  for (const suitePath of C56_SUITES) {
+    const suite = await runDbSuite(suitePath);
+    if (!suite.passed) {
+      throw new Error(`Claude 5.6 staging lane: ${suitePath} fails against the populated database ` +
+        `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
+    }
+  }
+  log(`Claude 5.6 staging lane OK: ${C56_REFUSAL_CASES.length} refusal controls, populated replay exact, suites 029, 034, 035 and 036 pass on it.`);
 }
 
 
@@ -8332,6 +8644,11 @@ async function cmdDbTests() {
     // checkpoint and replays the cutover on a populated database. Like the
     // staging lane, it runs before the 001D lane for that lane's final reset.
     await runGpt62CutoverLane();
+
+    // ANTHROPIC-MODEL-UPGRADE-001B. Resets once to the 002D cutover and replays
+    // the Claude 5.6 staging on a populated database, after ten refusal
+    // controls. It too runs before the 001D lane for that lane's final reset.
+    await runClaude56StagingLane();
 
     // AI-MODEL-CATALOG-REFRESH-001D (C59). Resets to the staged nine-row
     // baseline and replays forward nine times (once populated, seven refusal

@@ -200,11 +200,14 @@ SELECT ok(
 -- and 002D's cutover (20261220215316) opened it and retired gpt-6.1-sol by
 -- deletion, so gpt-6.1-sol leaves the exception list for the same reason. Suite
 -- 028 asserts the two Claude rows exhaustively; 034 and 035 the GPT-6.2 Sol row.
+-- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) added claude-sonnet-5-6 and
+-- claude-opus-5-6 under the same review, staged; suite 036 asserts both.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE provider_model ~* '(claude|gpt|o[0-9]|preview|latest)'
       AND id NOT IN ('anthropic/claude-sonnet-5-5', 'anthropic/claude-opus-5-5',
-                     'openai/gpt-6.2-sol')),
+                     'openai/gpt-6.2-sol',
+                     'anthropic/claude-sonnet-5-6', 'anthropic/claude-opus-5-6')),
   0, 'no unreviewed Claude / GPT / o-series / preview / -latest model reached the catalog');
 
 -- The catalog is product metadata. Its column set is pinned so a future change

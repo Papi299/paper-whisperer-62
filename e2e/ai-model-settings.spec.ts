@@ -108,6 +108,11 @@ const PREFERENCE_RPCS = [
  * until `20261220215316` deleted its row. Their absence from this list is
  * asserted by the list being exact — with no model id named in any UI code, and
  * no frontend change in either cutover.
+ *
+ * The same exactness proves a STAGING: `20261223191923`
+ * (ANTHROPIC-MODEL-UPGRADE-001B) stages `Claude Sonnet 5.6` and `Claude Opus
+ * 5.6` — present in the catalog this spec reads, enabled, but not selectable —
+ * and neither may appear here until a reviewed cutover opens them.
  */
 const EXPECTED_OPTIONS = [
   DEFAULT_LABEL,

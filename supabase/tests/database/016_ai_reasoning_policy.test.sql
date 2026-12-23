@@ -155,12 +155,14 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- would re-admit it unreviewed. 002A then staged GPT-6.2 Sol, and 002D's cutover
 -- (20261220215316) opened it and retired GPT-6.1 Sol by deletion, so GPT-6.1 Sol
 -- leaves the exception list for the same reason. Suites 028, 029, 034 and 035
--- own the three paid rows' full metadata.
+-- own the three paid rows' full metadata. ANTHROPIC-MODEL-UPGRADE-001B then
+-- staged Claude Sonnet 5.6 and Claude Opus 5.6; suite 036 owns both rows.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google'
               AND id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
-                             'openai/gpt-6.2-sol')),
-  0, 'the catalog holds no non-Google row beyond the three live paid ones');
+                             'openai/gpt-6.2-sol',
+                             'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+  0, 'the catalog holds no non-Google row beyond the three live paid ones and the two staged Claude 5.6 rows');
 
 -- The per-model fact Google publishes: 3.7 and 3.8 reject `minimal`.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
@@ -220,7 +222,7 @@ SELECT is(pg_temp.errcode_as('postgres','',
              ARRAY['off','low','medium','high','xhigh','max'],'off','medium',false)$q$),
   '00000', 'a well-formed future-provider row is accepted (fixture, deleted next)');
 DELETE FROM public.ai_model_catalog WHERE id = 'anthropic/suite-016-fixture';
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 9,
   'the positive-control fixture left nothing behind');
 
 -- ════════════════════════════════════════════════════════════════════════════

@@ -21,8 +21,13 @@
 -- What a replay against an EMPTY database cannot show — that the cutover moved
 -- each saved preference at its own level and left everything else alone — is
 -- proved by the populated lane in `scripts/e2e-local.mjs`
--- (`runGpt62CutoverLane`), which then runs this same file on that populated
+-- (`runGpt62CutoverLane`), which runs the copy of this file frozen in
+-- `supabase/tests/catalog_checkpoints/20261220215316/` on that populated
 -- database. Nothing here may therefore assume an empty table.
+--
+-- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) later staged two more rows,
+-- Claude Sonnet 5.6 and Claude Opus 5.6 (suite 036). They are set aside by
+-- their exact ids where this suite counts the whole catalog.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -135,8 +140,9 @@ SELECT is(
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',true,true,60,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
   6, 'the six other live rows are exactly as the 001 cutover left them');
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 7,
-  'and with GPT-6.2 Sol they are the whole catalog — GPT-6.1 Sol is gone');
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
+            WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 7,
+  'and with GPT-6.2 Sol they are the whole live catalog — GPT-6.1 Sol is gone');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 3. What a signed-in user is offered
