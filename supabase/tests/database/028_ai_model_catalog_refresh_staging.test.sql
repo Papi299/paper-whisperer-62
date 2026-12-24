@@ -7,22 +7,28 @@
 -- AI-MODEL-CATALOG-REFRESH-002D (20261220215316) later retired GPT-6.1 Sol in
 -- favour of GPT-6.2 Sol, so for that row this suite now asserts its absence and
 -- that its telemetry history still attributes to it; suite 035 owns the
--- retirement itself.
+-- retirement itself. ANTHROPIC-MODEL-UPGRADE-001D (20261224120807) then retired
+-- both Claude 5.5 rows IN PLACE in favour of Claude Sonnet 5.6 and Claude Opus
+-- 5.6. Those rows are kept, so for them this suite now asserts the retired
+-- state — identity, vocabulary and Automatic policy unchanged, all three flags
+-- false, at 150 and 160; suite 037 owns that retirement.
 --
 -- ## Where the boundary with the older suites is
 --
 -- Every database suite runs against the FINAL migration state, so the catalog
 -- suites were rescoped rather than softened each time the list moved:
 --
---   * 012 still owns the catalog as a LIST — now seven rows, in final order;
+--   * 012 still owns the catalog as a LIST — now nine rows, in final order;
 --   * 016 still owns the reasoning VOCABULARY constraints and the setters;
 --   * 018 owns what Claude Sonnet 5 and GPT-5.6 Terra WERE, and their
 --     retirement;
---   * 019 still owns manual-reasoning activation — now on all seven rows;
+--   * 019 still owns manual-reasoning activation — now on the seven open rows;
 --   * 029 owns the Phase-D cutover: the final list, the two retirements, the
 --     preference mapping, and the setters' and resolver's final behaviour;
 --   * 034 owns what GPT-6.2 Sol IS, and 035 the 002D cutover that opened it and
 --     retired GPT-6.1 Sol;
+--   * 036 owns the two Claude 5.6 rows 20261223191923 staged, and 037 the
+--     cutover that opened them and retired both Claude 5.5 rows in place;
 --   * 028 — this suite — owns what the three replacement rows ARE: their
 --     identity, their reasoning vocabulary and Automatic policy, the
 --     constraints that keep that vocabulary honest, and the fact that staging
@@ -33,14 +39,17 @@
 -- Phase A had to change NOTHING a user could see or do while making a Phase-C
 -- canary really reach each staged model. Phase C then passed on all three, and
 -- Phase D opened them — so the two STAGING gates below are now historical, and
--- this suite asserts their inverted form while 029 owns the activated
--- behaviour end to end:
+-- 029 owns the activated behaviour end to end. The Claude 5.6 cutover has since
+-- retired both surviving rows, so this suite asserts all three flags in their
+-- retired form:
 --
---   * `enabled = true` — a saved preference naming the model resolves to it, so
---     a canary was not silently served by the system default. UNCHANGED;
---   * `selectable = false` → now TRUE: Phase D opened the model to users;
---   * `reasoning_selectable = false` → now TRUE: Phase D opened manual
---     reasoning on it.
+--   * `enabled = true` — a saved preference naming the model resolved to it, so
+--     a canary was not silently served by the system default. Unchanged by
+--     Phase D; now FALSE: the row is retired;
+--   * `selectable = false` → TRUE at Phase D, which opened the model to users →
+--     FALSE again at the retirement;
+--   * `reasoning_selectable = false` → TRUE at Phase D, which opened manual
+--     reasoning on it → FALSE again at the retirement.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -99,9 +108,10 @@ SELECT plan(27);
 -- catalog and nothing this suite manufactured. This refresh ended at seven rows;
 -- 002D then replaced GPT-6.1 Sol with GPT-6.2 Sol (suites 034 and 035), and
 -- ANTHROPIC-MODEL-UPGRADE-001B staged Claude Sonnet 5.6 and Claude Opus 5.6
--- (suite 036). Those three rows are set aside by their exact ids, so the six
--- rows of this refresh that survive are counted exactly and any OTHER row still
--- fails here.
+-- (suite 036), which the Claude 5.6 cutover then opened (suite 037). Those three
+-- rows are set aside by their exact ids, so the six rows of this refresh that
+-- survive — both Claude 5.5 rows among them, retired but kept — are counted
+-- exactly and any OTHER row still fails here.
 
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE id NOT IN ('openai/gpt-6.2-sol',
@@ -112,27 +122,28 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE enabled AND s
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE NOT selectable
-      AND id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
-  0, 'no row but the two staged Claude 5.6 rows is non-selectable: Phase D opened all three replacements and 002D opened GPT-6.2 Sol');
+      AND id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
+  0, 'no row but the two retired Claude 5.5 rows is non-selectable: GPT-6.2 Sol and both Claude 5.6 rows are open');
 
 -- ── Each replacement row as a whole row ───────────────────────────────────
--- One assertion per model, so a failure names the model that drifted.
+-- One assertion per model, so a failure names the model that drifted. Both
+-- Claude rows are asserted as their retirement left them.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
         = ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',
-           true,true,50,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
-  1, 'Claude Sonnet 5.5 carries exactly its approved identity and metadata');
+           false,false,150,ARRAY['low','medium','high','xhigh','max'],'low','medium',false)),
+  1, 'Claude Sonnet 5.5 carries exactly its approved identity and metadata, retired in place at 150');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
         = ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',
-           true,true,60,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
-  1, 'Claude Opus 5.5 carries exactly its approved identity and metadata');
+           false,false,160,ARRAY['low','medium','high','xhigh','max'],'low','medium',false)),
+  1, 'Claude Opus 5.5 carries exactly its approved identity and metadata, retired in place at 160');
 -- GPT-6.1 Sol carried exactly that identity and metadata until 002D retired it
 -- by deletion, after moving every saved preference onto GPT-6.2 Sol. It is gone
 -- by id, by wire model and by label, so no row can route the retired model.
@@ -144,17 +155,20 @@ SELECT is(
   0, 'GPT-6.1 Sol is gone — 20261220215316 retired it (suite 035)');
 
 -- ── The three flags, each stated on its own ────────────────────────────────
-SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog
+-- `enabled` is what made the Phase-C canaries reach both rows; the Claude 5.6
+-- cutover turned it off when it retired them.
+SELECT ok((SELECT bool_and(NOT enabled) FROM public.ai_model_catalog
             WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  'both surviving replacements are enabled, which is what made the Phase-C canaries reach them');
--- Both flags INVERTED at Phase D: the staging gates are what the cutover
--- removed, and 029 owns the activated form end to end.
-SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog
+  'neither surviving replacement is enabled: the Claude 5.6 cutover retired both in place');
+-- Both flags INVERTED at Phase D — the staging gates are what that cutover
+-- removed, and 029 owns the activated form end to end — then turned off again
+-- by the retirement.
+SELECT ok((SELECT bool_and(NOT selectable) FROM public.ai_model_catalog
             WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  'each surviving replacement is selectable now that Phase D has opened it');
-SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog
+  'neither surviving replacement is selectable: the Claude 5.6 cutover retired both in place');
+SELECT ok((SELECT bool_and(NOT reasoning_selectable) FROM public.ai_model_catalog
             WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  'each surviving replacement is open to manual reasoning now that Phase D has opened it');
+  'neither surviving replacement is open to manual reasoning: the Claude 5.6 cutover retired both in place');
 
 -- ── The reasoning vocabulary, exactly and in order ─────────────────────────
 SELECT is(
@@ -225,7 +239,7 @@ SELECT is(
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-        'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+        'google/gemini-3.8-flash','anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6',
         'openai/gpt-6.2-sol'],
   'the offered list is the seven final models, in final order');
 -- Phase A appended at 70 / 80 / 90 so nobody was renumbered while a row was
@@ -247,13 +261,15 @@ SELECT ok((SELECT min(sort_order) FROM public.ai_model_catalog WHERE provider <>
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences), 0,
   'the migration created no user preference row');
 -- On a fresh replay there is nothing to migrate, so this says that neither the
--- Phase-A staging, the Phase-D cutover nor the 002D cutover INVENTS a
--- preference. Phase D and 002D do migrate real preferences when some exist; the
--- populated cases are proved by `runCatalogCutoverLane` and
--- `runGpt62CutoverLane` in `scripts/e2e-local.mjs`.
+-- Phase-A staging, the Phase-D cutover, the 002D cutover nor the Claude 5.6
+-- cutover INVENTS a preference. All three cutovers do migrate real preferences
+-- when some exist; the populated cases are proved by `runCatalogCutoverLane`,
+-- `runGpt62CutoverLane` and `runClaude56CutoverLane` in
+-- `scripts/e2e-local.mjs`.
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
             WHERE preferred_model_id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
-                                         'openai/gpt-6.1-sol','openai/gpt-6.2-sol')),
+                                         'openai/gpt-6.1-sol','openai/gpt-6.2-sol',
+                                         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
   0, 'no preference was invented for a replacement model on an empty replay');
 SELECT is((SELECT count(*)::int FROM public.ai_provider_usage_events), 0,
   'the migration wrote no telemetry row');

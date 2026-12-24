@@ -20,11 +20,23 @@
 --
 -- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) then STAGED
 -- `anthropic/claude-sonnet-5-6` and `anthropic/claude-opus-5-6`: enabled, not
--- selectable, closed to manual reasoning, at 80 and 90 (suite 036). They are no
--- part of the final list this suite owns, so §1 sets them aside by their exact
--- ids. The copy frozen in `supabase/tests/catalog_checkpoints/20261220215316/`
--- asserts the seven-row catalog as 002D left it, and `runGpt62CutoverLane` runs
--- it at exactly that migration.
+-- selectable, closed to manual reasoning, at 80 and 90 (suite 036). While staged
+-- they were no part of the final list this suite owns, so §1 set them aside by
+-- their exact ids. The copy frozen in
+-- `supabase/tests/catalog_checkpoints/20261220215316/` asserts the seven-row
+-- catalog as 002D left it, and `runGpt62CutoverLane` runs it at exactly that
+-- migration.
+--
+-- ANTHROPIC-MODEL-UPGRADE-001D (20261224120807), the Claude 5.6 cutover, then
+-- opened both at 50 and 60, where Phase D had opened Claude Sonnet 5.5 and
+-- Claude Opus 5.5, moved every saved 5.5 preference to its family's 5.6 model
+-- at its saved level, and retired both 5.5 rows IN PLACE — kept, closed on all
+-- three flags, at 150 and 160 (suite 037). So wherever Phase D left a Claude
+-- 5.5 model open this suite now names its 5.6 successor, and the two retired
+-- rows are set aside by their exact ids and asserted, retired, in §2 and §3.
+-- The copy frozen in `supabase/tests/catalog_checkpoints/20261223191923/`
+-- asserts the catalog as 001B left it; `runClaude56StagingLane` runs it at
+-- exactly that migration.
 --
 -- ## Where the boundary with the older suites is
 --
@@ -32,7 +44,8 @@
 -- suites were rescoped rather than softened when the ninth row became the
 -- seventh:
 --
---   * 012 still owns the catalog as a LIST — now seven rows, in final order;
+--   * 012 still owns the catalog as a LIST — now nine rows: the seven open
+--     ones in final order, then the two retired Claude 5.5 rows;
 --   * 016 still owns the reasoning VOCABULARY constraints and the Automatic
 --     matrix;
 --   * 018's two subjects were RETIRED by this cutover, so it now owns their
@@ -42,9 +55,12 @@
 --     staging of them proved; their FLAGS moved here, because opening them is
 --     this migration's act;
 --   * 029 owns the cutover itself: the exact final list, the two retirements,
---     and what the setters and the resolver do once only the final seven exist;
+--     and what the setters and the resolver do once only the final seven are
+--     open;
 --   * 034 owns what GPT-6.2 Sol IS, and 035 the 002D cutover that put it where
---     GPT-6.1 Sol stood.
+--     GPT-6.1 Sol stood;
+--   * 036 owns what Claude Sonnet 5.6 and Opus 5.6 ARE, and 037 the Claude 5.6
+--     cutover that put them where the two 5.5 rows stood and retired those.
 --
 -- ## The property this suite exists to defend
 --
@@ -168,77 +184,81 @@ CREATE FUNCTION pg_temp.forbidden_levels() RETURNS text[] LANGUAGE sql IMMUTABLE
   SELECT ARRAY['off','none','minimal'];
 $hlp$;
 
-SELECT plan(69);
+SELECT plan(71);
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. The final catalog, exactly — asserted before any fixture exists
 -- ════════════════════════════════════════════════════════════════════════════
 --
--- "Final" is what this cutover and the 002D cutover left between them: seven
--- rows, with GPT-6.2 Sol at 70 where Phase D opened GPT-6.1 Sol. The two rows
--- ANTHROPIC-MODEL-UPGRADE-001B staged afterwards are set aside by their exact
--- ids and nothing looser: any other extra row, or a change to one of the seven,
--- still fails here.
+-- "Final" is what this cutover, the 002D cutover and the Claude 5.6 cutover left
+-- between them: seven open rows, with Claude Sonnet 5.6 and Opus 5.6 at 50 and
+-- 60 where Phase D opened Claude Sonnet 5.5 and Opus 5.5, and GPT-6.2 Sol at 70
+-- where it opened GPT-6.1 Sol. The two 5.5 rows, retired in place rather than
+-- deleted, are set aside by their exact ids and nothing looser — §2 and §3
+-- assert them, retired — so any other extra row, or a change to one of the
+-- seven, still fails here.
 
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 7,
-  'the catalog holds exactly seven rows after the cutover');
+            WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')), 7,
+  'the catalog holds exactly seven rows besides the two Claude 5.5 rows retired in place');
 
 -- Ordered by the two keys the Settings control itself orders by, so this is the
 -- order a user actually sees.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+    WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
-  'catalog ids are exactly the approved seven, ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5, Sol');
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
+  'besides the retired pair, catalog ids are exactly the approved seven, ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.6, Opus 5.6, Sol');
 SELECT is(
   (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+    WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   ARRAY['gemini-3.5-flash','gemini-3.6-flash','gemini-3.7-flash','gemini-3.8-flash',
-        'claude-sonnet-5-5','claude-opus-5-5','gpt-6.2-sol'],
-  'provider model strings are exactly the seven approved wire models');
+        'claude-sonnet-5-6','claude-opus-5-6','gpt-6.2-sol'],
+  'besides the retired pair, provider model strings are exactly the seven approved wire models');
 SELECT is(
   (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+    WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   ARRAY['Gemini 3.5 Flash','Gemini 3.6 Flash','Gemini 3.7 Flash','Gemini 3.8 Flash',
-        'Claude Sonnet 5.5','Claude Opus 5.5','GPT-6.2 Sol'],
-  'display names are exactly the seven approved labels');
+        'Claude Sonnet 5.6','Claude Opus 5.6','GPT-6.2 Sol'],
+  'besides the retired pair, display names are exactly the seven approved labels');
 SELECT is(
   (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+    WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   ARRAY['google','google','google','google','anthropic','anthropic','openai'],
   'each final model names one of the three registered provider adapters');
 -- Renumbered, deliberately: Phase D normalizes the paid rows to 50/60/70 now
 -- that the two rows that held 50 and 60 are gone. 002D moved GPT-6.2 Sol from
--- its staged 80 to the 70 that GPT-6.1 Sol vacated.
+-- its staged 80 to the 70 that GPT-6.1 Sol vacated, and the Claude 5.6 cutover
+-- moved Claude Sonnet 5.6 and Opus 5.6 from their staged 80 and 90 to 50 and
+-- 60, and the retired 5.5 rows to 150 and 160.
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+    WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   ARRAY[10,20,30,40,50,60,70],
-  'final sort positions are exactly 10 / 20 / 30 / 40 / 50 / 60 / 70');
+  'besides the retired pair, sort positions are exactly 10 / 20 / 30 / 40 / 50 / 60 / 70');
 
 -- The three flags, each stated on its own so a failure names the property.
-SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog),
+SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   'all seven final models are enabled');
-SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   'all seven final models are selectable — the staged/current split is closed');
-SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
+SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog WHERE id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
   'all seven final models are open to manual reasoning');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE enabled AND selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
   'the offered list is exactly the seven final models, in final order');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE reasoning_selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
   'manual reasoning is open on exactly the seven final models');
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -255,13 +275,16 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE (provider, provider_model) IN (('anthropic','claude-sonnet-5'),
                                                  ('openai','gpt-5.6-terra'))),
   0, 'no row carries a retired provider model under any id');
--- They were deleted, not hidden: a disabled or non-selectable survivor would
--- leave the catalog at nine rows, which §1 already forbids — stated separately
--- because "hidden" is the specific outcome this cutover rejected.
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE (NOT enabled OR NOT selectable OR NOT reasoning_selectable)
-              AND id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
-  0, 'no row survives in a hidden, disabled or closed state');
+-- They were deleted, not hidden: a disabled or non-selectable survivor would be
+-- an extra row, which §1 already forbids — stated separately because "hidden"
+-- is the specific outcome this cutover rejected. The Claude 5.6 cutover chose
+-- the other way for its own retirements: the two Claude 5.5 rows stay, retired
+-- in place (§3), and are the ONLY rows in any hidden state.
+SELECT is(
+  (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
+    WHERE NOT enabled OR NOT selectable OR NOT reasoning_selectable),
+  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
+  'the only rows in a hidden, disabled or closed state are the two Claude 5.5 rows retired in place');
 
 -- `off` and `none` left the product with the rows that offered them. Both are
 -- still canonical VOCABULARY — 016 owns that — but no row may offer either,
@@ -277,29 +300,33 @@ SELECT is(
   'minimal survives on exactly Gemini 3.5 and 3.6');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 3. The three activated rows, as whole rows
+-- 3. The three activated rows, and the two retired in place, as whole rows
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- One assertion per model so a failure names the model that drifted. Identity
 -- and reasoning metadata are asserted together with the new flags and sort
 -- order: the cutover was allowed to change the latter two and nothing else.
+-- Phase D's 50, 60 and 70 are now held by the successors the Claude 5.6 and
+-- 002D cutovers opened there. The two Claude 5.5 rows Phase D opened are still
+-- here, retired in place: the same identity and reasoning metadata, closed on
+-- all three flags, after every open row.
 
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
-        = ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',
+        = ('anthropic/claude-sonnet-5-6','anthropic','claude-sonnet-5-6','Claude Sonnet 5.6',
            true,true,50,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
-  1, 'Claude Sonnet 5.5 is activated exactly as approved, at 50');
+  1, 'Claude Sonnet 5.6 holds 50, where Phase D opened Claude Sonnet 5.5, exactly as approved');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
-        = ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',
+        = ('anthropic/claude-opus-5-6','anthropic','claude-opus-5-6','Claude Opus 5.6',
            true,true,60,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
-  1, 'Claude Opus 5.5 is activated exactly as approved, at 60');
+  1, 'Claude Opus 5.6 holds 60, where Phase D opened Claude Opus 5.5, exactly as approved');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -308,23 +335,43 @@ SELECT is(
         = ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',
            true,true,70,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
   1, 'GPT-6.2 Sol holds 70, where Phase D opened GPT-6.1 Sol, exactly as approved');
+SELECT is(
+  (SELECT count(*)::int FROM public.ai_model_catalog
+    WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
+           reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
+           reasoning_selectable)
+        = ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',
+           false,false,150,ARRAY['low','medium','high','xhigh','max'],'low','medium',false)),
+  1, 'Claude Sonnet 5.5 is retired in place exactly as approved, at 150');
+SELECT is(
+  (SELECT count(*)::int FROM public.ai_model_catalog
+    WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
+           reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
+           reasoning_selectable)
+        = ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',
+           false,false,160,ARRAY['low','medium','high','xhigh','max'],'low','medium',false)),
+  1, 'Claude Opus 5.5 is retired in place exactly as approved, at 160');
 
--- Their reasoning metadata is the Phase-A metadata, untouched by activation —
--- which is what makes the Phase-C evidence still describe these rows. GPT-6.2
+-- The rows Phase D opened carried the Phase-A reasoning metadata, untouched by
+-- activation — which is what made the Phase-C evidence still describe them —
+-- and the two Claude 5.5 rows still carry it, untouched by retirement. GPT-6.2
 -- Sol lists the same, as 002A staged it, which is what let 002D carry each saved
--- GPT-6.1 Sol level across unchanged.
+-- GPT-6.1 Sol level across unchanged; Claude Sonnet 5.6 and Opus 5.6 list the
+-- same, as ANTHROPIC-MODEL-UPGRADE-001B staged them, which is what let the
+-- Claude 5.6 cutover do the same for each saved Claude 5.5 level. Checked here
+-- on the three open paid rows.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol')
+            WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol')
               AND reasoning_levels = ARRAY['low','medium','high','xhigh','max']),
-  3, 'each paid row still exposes exactly low, medium, high, xhigh, max — in that order');
+  3, 'each open paid row still exposes exactly low, medium, high, xhigh, max — in that order');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol')
+            WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol')
               AND auto_analyze_reasoning_level = 'low'),
-  3, 'Automatic Analyze is still low on every paid row');
+  3, 'Automatic Analyze is still low on every open paid row');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol')
+            WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol')
               AND auto_suggest_reasoning_level = 'medium'),
-  3, 'Automatic Suggest is still medium on every paid row');
+  3, 'Automatic Suggest is still medium on every open paid row');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 4. The four Gemini rows are untouched
@@ -355,13 +402,13 @@ SELECT is(
 SELECT throws_ok(
   $q$UPDATE public.ai_model_catalog
         SET reasoning_levels = ARRAY['between_tools','low','medium','high','xhigh','max']
-      WHERE id = 'anthropic/claude-sonnet-5-5'$q$,
+      WHERE id = 'anthropic/claude-sonnet-5-6'$q$,
   '23514', NULL,
   '`between_tools` still cannot become a catalog reasoning level');
 SELECT throws_ok(
   $q$UPDATE public.ai_model_catalog
         SET reasoning_levels = ARRAY['adaptive','low','medium','high','xhigh','max']
-      WHERE id = 'anthropic/claude-opus-5-5'$q$,
+      WHERE id = 'anthropic/claude-opus-5-6'$q$,
   '23514', NULL,
   '`adaptive` still cannot become a catalog reasoning level');
 SELECT throws_ok(
@@ -412,8 +459,11 @@ UPDATE public.user_entitlements
  WHERE user_id = 'e2900000-0000-0000-0000-000000000003';
 
 -- A preference naming a model the catalog does not hold is refused by the FK,
--- not stored and then ignored. Uses a retired id, so this is simultaneously the
--- proof that a retired model can no longer be referenced at all.
+-- not stored and then ignored. Uses an id Phase D retired by deleting its row,
+-- so this is simultaneously the proof that such a model can no longer be
+-- referenced at all. (The two Claude 5.5 rows were retired in place, so the FK
+-- still admits them; what refuses a signed-in user's save of one is the setter
+-- and the preference guard — suite 037.)
 SELECT throws_ok(
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
      VALUES ('e2900000-0000-0000-0000-000000000002','anthropic/claude-sonnet-5')$q$,
@@ -436,17 +486,18 @@ SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemin
   'ok', 'the setter accepts Gemini 3.7 Flash');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemini-3.8-flash'),
   'ok', 'the setter accepts Gemini 3.8 Flash');
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-5'),
-  'ok', 'the setter accepts Claude Sonnet 5.5 — closed during staging, open now');
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-opus-5-5'),
-  'ok', 'the setter accepts Claude Opus 5.5');
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-6'),
+  'ok', 'the setter accepts Claude Sonnet 5.6 — closed during staging, open now');
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-opus-5-6'),
+  'ok', 'the setter accepts Claude Opus 5.6');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-6.2-sol'),
   'ok', 'the setter accepts GPT-6.2 Sol, in GPT-6.1 Sol''s place');
 
 -- ── And refuses both retired ids, as models that do not exist ──────────────
 -- `unknown_model`, not `model_disabled` or `model_not_selectable`: the rows are
 -- gone, so the catalog lookup finds nothing. That is the difference between
--- deleting a row and hiding one, visible at the setter.
+-- deleting a row and hiding one, visible at the setter. The two Claude 5.5 rows
+-- retired in place are the hidden case: `model_disabled` (suite 037).
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5'),
   'unknown_model', 'the setter refuses the retired Claude Sonnet 5 as unknown');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-5.6-terra'),
@@ -463,23 +514,23 @@ SELECT is(pg_temp.pair('e2900000-0000-0000-0000-000000000001'::uuid),
 -- list are refused as unsupported — not as invalid, which would mean the
 -- canonical vocabulary rejected them rather than the catalog row.
 
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-5'),
-  'ok', 'pinning Claude Sonnet 5.5 for the reasoning sweep');
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-6'),
+  'ok', 'pinning Claude Sonnet 5.6 for the reasoning sweep');
 SELECT is(pg_temp.sweep('e2900000-0000-0000-0000-000000000001', pg_temp.paid_levels()),
-  pg_temp.all_ok('anthropic/claude-sonnet-5-5', pg_temp.paid_levels()),
-  'Claude Sonnet 5.5 accepts low, medium, high, xhigh and max');
+  pg_temp.all_ok('anthropic/claude-sonnet-5-6', pg_temp.paid_levels()),
+  'Claude Sonnet 5.6 accepts low, medium, high, xhigh and max');
 SELECT is(pg_temp.sweep('e2900000-0000-0000-0000-000000000001', pg_temp.forbidden_levels()),
-  pg_temp.all_refused('anthropic/claude-sonnet-5-5', 'max', pg_temp.forbidden_levels()),
-  'Claude Sonnet 5.5 refuses off, none and minimal as unsupported, keeping max');
+  pg_temp.all_refused('anthropic/claude-sonnet-5-6', 'max', pg_temp.forbidden_levels()),
+  'Claude Sonnet 5.6 refuses off, none and minimal as unsupported, keeping max');
 
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-opus-5-5'),
-  'ok', 'pinning Claude Opus 5.5 for the reasoning sweep');
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-opus-5-6'),
+  'ok', 'pinning Claude Opus 5.6 for the reasoning sweep');
 SELECT is(pg_temp.sweep('e2900000-0000-0000-0000-000000000001', pg_temp.paid_levels()),
-  pg_temp.all_ok('anthropic/claude-opus-5-5', pg_temp.paid_levels()),
-  'Claude Opus 5.5 accepts low, medium, high, xhigh and max');
+  pg_temp.all_ok('anthropic/claude-opus-5-6', pg_temp.paid_levels()),
+  'Claude Opus 5.6 accepts low, medium, high, xhigh and max');
 SELECT is(pg_temp.sweep('e2900000-0000-0000-0000-000000000001', pg_temp.forbidden_levels()),
-  pg_temp.all_refused('anthropic/claude-opus-5-5', 'max', pg_temp.forbidden_levels()),
-  'Claude Opus 5.5 refuses off, none and minimal as unsupported, keeping max');
+  pg_temp.all_refused('anthropic/claude-opus-5-6', 'max', pg_temp.forbidden_levels()),
+  'Claude Opus 5.6 refuses off, none and minimal as unsupported, keeping max');
 
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-6.2-sol'),
   'ok', 'pinning GPT-6.2 Sol for the reasoning sweep');
@@ -507,12 +558,12 @@ SELECT is(pg_temp.pair('e2900000-0000-0000-0000-000000000001'::uuid),
 -- 11. The entitlement gate is unchanged by the cutover
 -- ════════════════════════════════════════════════════════════════════════════
 
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000002','anthropic/claude-opus-5-5'),
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000002','anthropic/claude-opus-5-6'),
   'not_entitled', 'an unentitled caller is refused a newly-opened model at the first gate');
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
             WHERE user_id = 'e2900000-0000-0000-0000-000000000002'),
   0, 'the refused unentitled caller has no saved preference');
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000003','anthropic/claude-opus-5-5'),
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000003','anthropic/claude-opus-5-6'),
   'inactive_entitlement', 'an entitled caller whose plan is not active is still refused');
 SELECT is(pg_temp.set_level('e2900000-0000-0000-0000-000000000002','max'),
   'not_entitled', 'the reasoning setter gates on entitlement too');
@@ -525,16 +576,19 @@ SELECT is(pg_temp.set_level('e2900000-0000-0000-0000-000000000002','max'),
 -- is the database half of "a migrated preference resolves to the successor";
 -- the runtime half is pinned by the Vitest suites.
 
+-- Phase D moved a Claude Sonnet 5 `xhigh` preference to Claude Sonnet 5.5 at
+-- `xhigh`; the Claude 5.6 cutover then moved it, still at `xhigh`, to Claude
+-- Sonnet 5.6.
 UPDATE public.user_ai_preferences
-   SET preferred_model_id = 'anthropic/claude-sonnet-5-5', preferred_reasoning_level = 'xhigh'
+   SET preferred_model_id = 'anthropic/claude-sonnet-5-6', preferred_reasoning_level = 'xhigh'
  WHERE user_id = 'e2900000-0000-0000-0000-000000000001';
 SELECT is(
   (SELECT c.provider || '/' || c.provider_model || '@' || COALESCE(p.preferred_reasoning_level,'AUTOMATIC')
      FROM public.user_ai_preferences p
      JOIN public.ai_model_catalog c ON c.id = p.preferred_model_id
     WHERE p.user_id = 'e2900000-0000-0000-0000-000000000001' AND c.enabled),
-  'anthropic/claude-sonnet-5-5@xhigh',
-  'the shape a migrated Sonnet preference lands in resolves to claude-sonnet-5-5 at its preserved level');
+  'anthropic/claude-sonnet-5-6@xhigh',
+  'the shape a migrated Sonnet preference lands in after both cutovers resolves to claude-sonnet-5-6 at its preserved level');
 
 -- Phase D moved a Terra `none` preference to GPT-6.1 Sol on Automatic; 002D then
 -- moved it, still on Automatic, to GPT-6.2 Sol.
@@ -551,7 +605,7 @@ SELECT is(
   'the shape a migrated Terra `none` preference lands in after both cutovers resolves to GPT-6.2 Sol on Automatic low / medium');
 
 UPDATE public.user_ai_preferences
-   SET preferred_model_id = 'anthropic/claude-opus-5-5', preferred_reasoning_level = NULL
+   SET preferred_model_id = 'anthropic/claude-opus-5-6', preferred_reasoning_level = NULL
  WHERE user_id = 'e2900000-0000-0000-0000-000000000001';
 SELECT is(
   (SELECT c.provider || '/' || c.provider_model || '@'
@@ -559,8 +613,8 @@ SELECT is(
      FROM public.user_ai_preferences p
      JOIN public.ai_model_catalog c ON c.id = p.preferred_model_id
     WHERE p.user_id = 'e2900000-0000-0000-0000-000000000001' AND c.enabled),
-  'anthropic/claude-opus-5-5@low/medium',
-  'an Opus 5.5 preference on Automatic resolves to low / medium');
+  'anthropic/claude-opus-5-6@low/medium',
+  'an Opus 5.6 preference on Automatic resolves to low / medium');
 
 -- Every preference in the database names a model that exists and a level that
 -- model lists. Stated over the whole table: this is the invariant the cutover's
@@ -584,12 +638,12 @@ SELECT is(
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
   'a signed-in user is offered exactly the seven final models, in final order');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000002'),
   $q$SELECT count(*)::text FROM public.ai_model_catalog
       WHERE id IN ('anthropic/claude-sonnet-5','openai/gpt-5.6-terra')$q$),
-  '0', 'a signed-in user cannot see a retired model at all');
+  '0', 'a signed-in user cannot see either model Phase D retired at all');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000002'),
   $q$SELECT count(*)::text FROM public.ai_model_catalog$q$),
   (SELECT count(*)::text FROM public.ai_model_catalog),
@@ -601,7 +655,7 @@ SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e2900000-0000-0000
   $q$UPDATE public.ai_model_catalog SET selectable = false WHERE id = 'openai/gpt-6.2-sol'$q$),
   '42501', 'an entitled user cannot close a final model by writing the catalog');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000001'),
-  $q$DELETE FROM public.ai_model_catalog WHERE id = 'anthropic/claude-opus-5-5'$q$),
+  $q$DELETE FROM public.ai_model_catalog WHERE id = 'anthropic/claude-opus-5-6'$q$),
   '42501', 'nor delete one');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000001'),
   $q$INSERT INTO public.ai_model_catalog (id, provider, provider_model, display_name)

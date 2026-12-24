@@ -6933,19 +6933,25 @@ async function runCatalogCutoverLane() {
   const finalContainer = await resolveLocalDbContainer();
   // After 002D: seven rows, all open, GPT-6.2 Sol at 70 and no retired model.
   // After ANTHROPIC-MODEL-UPGRADE-001B: nine rows, the same seven open, and the
-  // two Claude 5.6 rows staged — enabled, neither selectable nor open to manual
-  // reasoning — at 80 and 90.
+  // two Claude 5.6 rows staged at 80 and 90. After ANTHROPIC-MODEL-UPGRADE-001D:
+  // still nine rows and seven open — Claude 5.6 open at 50 and 60, and the two
+  // Claude 5.5 rows retired in place at 150 and 160, enabled on none of the
+  // three flags.
   const finalShape = await dbScalar(finalContainer,
     "SELECT count(*)::text || '|' || " +
     "count(*) FILTER (WHERE enabled AND selectable AND reasoning_selectable)::text || '|' || " +
     "count(*) FILTER (WHERE id IN ('anthropic/claude-sonnet-5','openai/gpt-5.6-terra','openai/gpt-6.1-sol'))::text || '|' || " +
     "count(*) FILTER (WHERE id = 'openai/gpt-6.2-sol' AND sort_order = 70)::text || '|' || " +
-    "count(*) FILTER (WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6') " +
-    "AND enabled AND NOT selectable AND NOT reasoning_selectable AND sort_order IN (80, 90))::text FROM public.ai_model_catalog;");
-  if (finalShape !== "9|7|0|1|2") {
-    throw new Error(`catalog cutover lane: the clean replay ends as ${finalShape}, expected 9|7|0|1|2 (rows|fully-open|retired-survivors|GPT-6.2 Sol at 70|Claude 5.6 staged).`);
+    "count(*) FILTER (WHERE (id, sort_order) IN (('anthropic/claude-sonnet-5-6', 50), ('anthropic/claude-opus-5-6', 60)) " +
+    "AND enabled AND selectable AND reasoning_selectable)::text || '|' || " +
+    "count(*) FILTER (WHERE (id, sort_order) IN (('anthropic/claude-sonnet-5-5', 150), ('anthropic/claude-opus-5-5', 160)) " +
+    "AND NOT enabled AND NOT selectable AND NOT reasoning_selectable)::text FROM public.ai_model_catalog;");
+  if (finalShape !== "9|7|0|1|2|2") {
+    throw new Error(`catalog cutover lane: the clean replay ends as ${finalShape}, expected 9|7|0|1|2|2 ` +
+      "(rows|fully-open|deleted-model survivors|GPT-6.2 Sol at 70|Claude 5.6 open at 50 and 60|Claude 5.5 retired at 150 and 160).");
   }
-  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, clean replay ends at the nine-row catalog (seven open, two staged).`);
+  log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, ` +
+    "clean replay ends at the nine-row catalog (seven open, the two Claude 5.5 rows retired in place).");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -8012,16 +8018,20 @@ const C56_MIGRATION = "supabase/migrations/20261223191923_stage_claude_5_6_catal
 const C56_BASELINE_VERSION = "20261220215316";
 const C56_VERSION = C56_MIGRATION.split("/").pop().split("_")[0];
 const C56_STAGED_MODELS_SQL = "('claude-sonnet-5-6','claude-opus-5-6')";
-// The live suites that describe the catalog this staging leaves and tolerate a
+// The suites that describe the catalog this staging leaves and tolerate a
 // populated database (028 asserts empty tables, so it runs on the empty replay
-// only). They are the live files while 20261223191923 is the newest catalog
-// migration; whichever migration changes the catalog next freezes them under
-// supabase/tests/catalog_checkpoints/20261223191923/ first.
+// only). ANTHROPIC-MODEL-UPGRADE-001D rewrote the live 029, 034, 035 and 036 for
+// the catalog its cutover leaves, so this lane — which stops at 20261223191923 —
+// runs the copies frozen at that checkpoint, each pinned.
 const C56_SUITES = [
-  "supabase/tests/database/029_ai_model_catalog_refresh_cutover.test.sql",
-  "supabase/tests/database/034_gpt_6_2_sol_catalog_staging.test.sql",
-  "supabase/tests/database/035_gpt_6_2_sol_catalog_cutover.test.sql",
-  "supabase/tests/database/036_claude_5_6_catalog_staging.test.sql",
+  ["supabase/tests/catalog_checkpoints/20261223191923/029_ai_model_catalog_refresh_cutover.test.sql",
+    "64666b05caa45688ca280cf587eb469df02112efa188b8daaedaf5936671681b"],
+  ["supabase/tests/catalog_checkpoints/20261223191923/034_gpt_6_2_sol_catalog_staging.test.sql",
+    "a0503929d379d21598193561ad4c03e40d67ea48e1e389781ff8dea7f2085152"],
+  ["supabase/tests/catalog_checkpoints/20261223191923/035_gpt_6_2_sol_catalog_cutover.test.sql",
+    "4860e91adb8cae4dc8303792d93b537756ef8a17536a0ebd63931800103841f9"],
+  ["supabase/tests/catalog_checkpoints/20261223191923/036_claude_5_6_catalog_staging.test.sql",
+    "0c5817866f542110e16faab8fd846b115186292596943e13578a1edba531581d"],
 ];
 const C56_UID = (n) => `ca560000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
 
@@ -8212,7 +8222,7 @@ async function runClaude56RefusalControl(container, c) {
 /** The lane. Resets to a migration baseline, so it runs with the replay lanes. */
 async function runClaude56StagingLane() {
   log("running Claude 5.6 catalog staging lane (ANTHROPIC-MODEL-UPGRADE-001B)…");
-  for (const rel of [C56_MIGRATION, ...C56_SUITES]) {
+  for (const rel of [C56_MIGRATION, ...C56_SUITES.map(([suite]) => suite)]) {
     if (!existsSync(resolve(ROOT, rel))) throw new Error(`Claude 5.6 staging lane: missing ${rel}.`);
   }
   if (!(C56_VERSION > C56_BASELINE_VERSION)) {
@@ -8287,8 +8297,8 @@ async function runClaude56StagingLane() {
   assertC56Same("staging changed something other than the two new rows.", c56Without(before, "staged"), c56Without(after, "staged"));
   log(`Claude 5.6 staging lane: two rows added; seven catalog rows, ${C56_PREFS.length} preferences, entitlements, counters, credits, internal access, telemetry, RLS, grants and functions unchanged.`);
 
-  for (const suitePath of C56_SUITES) {
-    const suite = await runDbSuite(suitePath);
+  for (const [suitePath, sha256] of C56_SUITES) {
+    const suite = await runCheckpointSuite(suitePath, sha256);
     if (!suite.passed) {
       throw new Error(`Claude 5.6 staging lane: ${suitePath} fails against the populated database ` +
         `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
@@ -8297,6 +8307,1041 @@ async function runClaude56StagingLane() {
   log(`Claude 5.6 staging lane OK: ${C56_REFUSAL_CASES.length} refusal controls, populated replay exact, suites 029, 034, 035 and 036 pass on it.`);
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ANTHROPIC-MODEL-UPGRADE-001D — populated Claude 5.6 cutover, raced, and its
+// reviewed reversal
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Suite 037 pins the catalog 20261224120807 leaves and the guard it installs.
+// A replay against an empty database cannot show the rest: that every Claude
+// 5.5 preference moves with its level and nothing else moves; that the file
+// refuses a state it was not reviewed against before writing anything; that a
+// failure after a write rolls the whole transaction back; that callers of all
+// four preference RPCs racing the commit end on an open model; and that the
+// reversal in supabase/rollbacks/ does all of that in the other direction,
+// including for preferences saved after the cutover. This lane resets once to
+// 20261223191923 — the state Production is in — seeds every shape, runs the
+// refusal and lock controls, applies the real file through the real CLI with
+// callers racing it, runs the reversal the way an operator would, raced too,
+// and finally shows on a fixture row what the guard is for: without it, a
+// setter that validated before a retire-in-place commit saves the retired row.
+//
+// Most refusal controls run the file through psql inside a transaction that is
+// never committed: that proves the refusal happens, by name, before any write,
+// at a fraction of a CLI run. The two forward controls that fail AFTER the block
+// has written run through the CLI, so what they prove is the real rollback; the
+// reversal's own after-write control runs it in autocommit, as an operator would.
+const C6_MIGRATION = "supabase/migrations/20261224120807_cutover_claude_5_6_catalog_models.sql";
+const C6_REVERSE = "supabase/rollbacks/20261224120807_reverse_claude_5_6_catalog_cutover.sql";
+const C6_BASELINE_VERSION = "20261223191923";
+const C6_VERSION = C6_MIGRATION.split("/").pop().split("_")[0];
+const C6_SUITE = "supabase/tests/database/037_claude_5_6_catalog_cutover.test.sql";
+const C6_REVERSED_SUITE = "supabase/tests/rollback_checks/20261224120807_claude_5_6_cutover_reversed.test.sql";
+const C6_GUARD = "user_ai_preferences_require_selectable_model";
+const C6_GUARD_BODY_MD5 = "b3fc850b1c7d021ec844320ae4fdd668";
+const C6_GUARD_ERROR = "AI model preference was not saved: that model is not open for selection";
+const C6_UID = (n) => `ca5d0000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
+const C6_PAPER = "ca5da000-0000-0000-0000-000000000001";
+const C6_PROJECT = "ca5db000-0000-0000-0000-000000000001";
+const C6_TAG = "ca5dc000-0000-0000-0000-000000000001";
+const C6_S55 = "anthropic/claude-sonnet-5-5";
+const C6_O55 = "anthropic/claude-opus-5-5";
+const C6_S56 = "anthropic/claude-sonnet-5-6";
+const C6_O56 = "anthropic/claude-opus-5-6";
+const C6_FORWARD_MAP = { [C6_S55]: C6_S56, [C6_O55]: C6_O56 };
+const C6_REVERSE_MAP = { [C6_S56]: C6_S55, [C6_O56]: C6_O55 };
+const C6_GATE_KEY = 918273651;    // the ledger gate's advisory key, distinct from SOL_GATE_KEY.
+const C6_REVERSE_KEY = 918273652; // holds the reversal's transaction open for its callers.
+const C6_GATE_MS = 30000;
+const C6_PROBE_MODEL = "google/paperlume-lane-guard-probe";
+
+/** Users 01–12: a Claude 5.5 preference in every shape a setter could save, both families. */
+const C6_MOVING = [C6_S55, C6_O55].flatMap((model, f) =>
+  [null, "low", "medium", "high", "xhigh", "max"].map((level, i) => [f * 6 + i + 1, model, level]));
+/**
+ * Users 13–18: preferences the cutover must leave byte-identical — the other
+ * providers, and two written straight onto the staged rows the way the 001C
+ * canary preference was.
+ */
+const C6_UNRELATED = [
+  [13, "google/gemini-3.5-flash", "minimal"],
+  [14, "google/gemini-3.8-flash", null],
+  [15, "openai/gpt-6.2-sol", "xhigh"],
+  [16, "openai/gpt-6.2-sol", null],
+  [17, C6_S56, null],
+  [18, C6_O56, "max"],
+];
+/** Users 19 and 20 have no preference, and must not gain one. */
+const C6_NO_PREF = [19, 20];
+/** User 32 holds a Gemini level no Claude row lists, and moves to Claude 5.6 after the cutover. */
+const C6_LATE_SEEDED = [[32, "google/gemini-3.6-flash", "minimal"]];
+
+/**
+ * The callers racing the cutover (users 21–28), across all four preference
+ * RPCs. Each starts while the migration holds its locks and has not committed;
+ * the shape is the GPT-6.2 Sol lane's. A stale save of a Claude 5.5 model now
+ * fails at the guard (23514) where 002D's DELETE made it fail at the foreign key.
+ */
+const C6_RACERS = [
+  {
+    n: 21, start: [C6_S55, "high"], what: "a Claude Sonnet 5.5 save over a saved Claude Sonnet 5.5 preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${C6_S55}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: `${C6_S56}:high`,
+  },
+  {
+    n: 22, start: null, what: "a Claude Opus 5.5 save by an account with no preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${C6_O55}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: "NO_ROW",
+  },
+  {
+    n: 23, start: ["google/gemini-3.7-flash", "low"], what: "a Claude Sonnet 5.5 save away from another model",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${C6_S55}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: "google/gemini-3.7-flash:low",
+  },
+  {
+    n: 24, start: [C6_O55, "low"], what: "a reasoning save on a Claude Opus 5.5 preference",
+    sql: "SELECT reason FROM public.set_current_user_ai_reasoning('max')",
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "",
+    result: "ok", final: `${C6_O56}:max`,
+  },
+  {
+    n: 25, start: [C6_S55, "medium"], what: "clearing a Claude Sonnet 5.5 preference",
+    sql: "SELECT reason FROM public.clear_current_user_ai_model()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: "NO_ROW",
+  },
+  {
+    n: 26, start: [C6_O55, "xhigh"], what: "returning a Claude Opus 5.5 preference to Automatic",
+    sql: "SELECT reason FROM public.clear_current_user_ai_reasoning()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: `${C6_O56}:AUTOMATIC`,
+  },
+  {
+    n: 27, start: ["google/gemini-3.8-flash", null], what: "choosing Claude Sonnet 5.6 before the commit",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${C6_S56}')`,
+    waitsOn: null, catalog: null,
+    result: "model_not_selectable", final: "google/gemini-3.8-flash:AUTOMATIC",
+  },
+  {
+    n: 28, start: ["google/gemini-3.6-flash", "high"], what: "a save to another open model, made in the window",
+    sql: "SELECT reason FROM public.set_current_user_ai_model('google/gemini-3.5-flash')",
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ok", final: "google/gemini-3.5-flash:high",
+  },
+];
+
+/** The callers racing the reversal (users 41–45), each started while it holds its locks uncommitted. */
+const C6_REVERSE_RACERS = [
+  {
+    n: 41, start: [C6_S56, "high"], what: "a Claude Sonnet 5.6 save over a saved Claude Sonnet 5.6 preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${C6_S56}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: `${C6_S55}:high`,
+  },
+  {
+    n: 42, start: null, what: "a Claude Opus 5.6 save by an account with no preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${C6_O56}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: "NO_ROW",
+  },
+  {
+    n: 43, start: [C6_O56, "low"], what: "a reasoning save on a Claude Opus 5.6 preference",
+    sql: "SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')",
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "",
+    result: "ok", final: `${C6_O55}:xhigh`,
+  },
+  {
+    n: 44, start: ["google/gemini-3.8-flash", null], what: "choosing Claude Sonnet 5.5 before the reversal commits",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${C6_S55}')`,
+    waitsOn: null, catalog: null,
+    result: "model_disabled", final: "google/gemini-3.8-flash:AUTOMATIC",
+  },
+  {
+    n: 45, start: [C6_S56, "medium"], what: "clearing a Claude Sonnet 5.6 preference",
+    sql: "SELECT reason FROM public.clear_current_user_ai_model()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: "NO_ROW",
+  },
+];
+const C6_RACER_LIST = [...C6_RACERS, ...C6_REVERSE_RACERS].map((r) => `'${C6_UID(r.n)}'`).join(",");
+
+/** Every table neither file may write, fingerprinted with and without timestamps. */
+const C6_TABLES = [
+  "auth.users", "public.user_entitlements", "public.usage_counters", "public.usage_credits",
+  "public.internal_user_access", "public.ai_provider_usage_events", "public.papers", "public.projects",
+  "public.tags", "public.paper_projects", "public.paper_tags",
+];
+
+/**
+ * Everything the lane compares, one fact per line, in the GPT-6.2 Sol lane's
+ * shape: whole preference and catalog rows ending in created_at|updated_at (the
+ * racers' preferences left out — their own calls change them and they are
+ * checked one by one), every other table fingerprinted, then the structure both
+ * files rely on — RLS, grants, policies, defaults, triggers and constraints on
+ * the two tables, every foreign key into the catalog, every public function's
+ * body and grants, and any trigger on the migration ledger.
+ */
+const C6_STATE_SQL = [
+  "SELECT 'pref|' || p.user_id || '|' || p.preferred_model_id || '|' || COALESCE(p.preferred_reasoning_level, 'AUTOMATIC') " +
+    `|| '|' || p.created_at || '|' || p.updated_at FROM public.user_ai_preferences p WHERE p.user_id NOT IN (${C6_RACER_LIST});`,
+  "SELECT 'cat|' || c.id || '|' || c.provider || '|' || c.provider_model || '|' || c.display_name || '|' || c.enabled " +
+    "|| '|' || c.selectable || '|' || c.reasoning_selectable || '|' || c.sort_order || '|' || array_to_string(c.reasoning_levels, ',') " +
+    "|| '|' || c.auto_analyze_reasoning_level || '|' || c.auto_suggest_reasoning_level || '|' || c.created_at || '|' || c.updated_at " +
+    "FROM public.ai_model_catalog c;",
+  ...C6_TABLES.flatMap((t) => [
+    `SELECT 'rows|${t}|' || count(*) || '|' || md5(COALESCE(string_agg(x::text, '|' ORDER BY x::text), '')) FROM ${t} x;`,
+    `SELECT 'core|${t}|' || count(*) || '|' || md5(COALESCE(string_agg(j, '|' ORDER BY j), '')) ` +
+      `FROM (SELECT (to_jsonb(x) - 'created_at' - 'updated_at')::text AS j FROM ${t} x) s;`,
+  ]),
+  ...["ai_model_catalog", "user_ai_preferences"].flatMap((table) => [
+    `SELECT 'rel|${table}|' || relrowsecurity || '|' || relforcerowsecurity || '|' || COALESCE(relacl::text, '') ` +
+      `FROM pg_class WHERE oid = 'public.${table}'::regclass;`,
+    `SELECT 'pol|${table}|' || polname || '|' || md5(p::text) FROM pg_policy p WHERE polrelid = 'public.${table}'::regclass;`,
+    `SELECT 'def|${table}|' || a.attname || '|' || pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d ` +
+      `JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.${table}'::regclass;`,
+    `SELECT 'trg|${table}|' || tgname || '|' || tgenabled::text || '|' || tgtype || '|' || tgfoid::regprocedure::text ` +
+      `FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'public.${table}'::regclass;`,
+    `SELECT 'con|${table}|' || conname || '|' || pg_get_constraintdef(oid) || '|' || condeferrable || '|' || convalidated ` +
+      `FROM pg_constraint WHERE conrelid = 'public.${table}'::regclass;`,
+  ]),
+  "SELECT 'ref|' || conrelid::regclass::text || '|' || conname || '|' || pg_get_constraintdef(oid) " +
+    "FROM pg_constraint WHERE contype = 'f' AND confrelid = 'public.ai_model_catalog'::regclass;",
+  "SELECT 'fn|' || p.oid::regprocedure || '|' || md5(pg_get_functiondef(p.oid)) || '|' || COALESCE(p.proacl::text, '') " +
+    "FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f';",
+  "SELECT 'ledger-trigger|' || tgname FROM pg_trigger " +
+    "WHERE NOT tgisinternal AND tgrelid = 'supabase_migrations.schema_migrations'::regclass;",
+].join("\n");
+
+async function c6State(container) {
+  const r = await dockerPsql(container, C6_STATE_SQL);
+  if (r.code !== 0) throw new Error(`Claude 5.6 cutover lane: state capture failed: ${r.err.trim() || "(no stderr)"}`);
+  const lines = r.out.split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  for (const kind of ["pref", "cat", "rows", "core", "rel", "pol", "def", "trg", "con", "ref", "fn"]) {
+    if (!lines.some((line) => line.startsWith(`${kind}|`))) {
+      throw new Error(`Claude 5.6 cutover lane: the state capture returned no "${kind}" line.`);
+    }
+  }
+  return lines;
+}
+
+/** The same facts without timestamps: an inject-and-undo moves updated_at on a row it rewrote. */
+const c6Timeless = (lines) => lines
+  .filter((line) => !line.startsWith("rows|"))
+  .map((line) => (/^(pref|cat)\|/.test(line) ? line.split("|").slice(0, -2).join("|") : line));
+
+/** Throws naming every line that differs. */
+function assertC6Same(label, before, after) {
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  if (gone.length > 0 || came.length > 0 || before.length !== after.length) {
+    throw new Error(`Claude 5.6 cutover lane: ${label}\n  before: ${gone.join(" ; ") || "none"}\n  after:  ${came.join(" ; ") || "none"}`);
+  }
+}
+
+const c6Tail = (r) => `${r.out}\n${r.err}`.trim().split("\n").slice(-6).join("\n");
+
+/** The two guard lines the cutover adds to the state, and the reversal keeps. */
+function c6GuardLines(lines) {
+  return lines.filter((line) => line.startsWith(`trg|user_ai_preferences|${C6_GUARD}|`) ||
+    line.startsWith(`fn|${C6_GUARD}()|`));
+}
+
+/**
+ * The file run through psql inside a transaction that is never committed,
+ * after `inject`. `INJECTED` proves the injection itself ran.
+ */
+const c6Uncommitted = (inject, text, begin = "BEGIN;") =>
+  `${begin}\n${inject}\nSELECT 'INJECTED';\n${text}\nROLLBACK;\n`;
+
+const c6WithoutTimeouts = (text) =>
+  text.replace("SET lock_timeout = '5s';", "").replace("SET statement_timeout = '15s';", "");
+
+/**
+ * Forward refusal controls. Each injects ONE unreviewed state and the file must
+ * refuse it by name; none may reach the success NOTICE.
+ */
+const C6_REFUSAL_CASES = [
+  {
+    id: "C6-NC1", what: "a missing Claude Sonnet 5.5 row",
+    inject: `DELETE FROM public.user_ai_preferences WHERE preferred_model_id = '${C6_S55}';\n` +
+      `DELETE FROM public.ai_model_catalog WHERE id = '${C6_S55}';`,
+    refusal: /the Claude Sonnet 5\.5 row to retire is missing/,
+  },
+  {
+    id: "C6-NC2", what: "a Claude Opus 5.5 row already closed to users",
+    inject: `UPDATE public.ai_model_catalog SET selectable = false WHERE id = '${C6_O55}';`,
+    refusal: /the Claude Opus 5\.5 row to retire is not in its exact reviewed state/,
+  },
+  {
+    id: "C6-NC3", what: "a staged Claude Sonnet 5.6 row already opened to users",
+    inject: `UPDATE public.ai_model_catalog SET selectable = true WHERE id = '${C6_S56}';`,
+    refusal: /the staged Claude Sonnet 5\.6 row is not in its exact reviewed state/,
+  },
+  {
+    id: "C6-NC4", what: "a staged Claude Opus 5.6 row whose Automatic Suggest level drifted",
+    inject: `UPDATE public.ai_model_catalog SET auto_suggest_reasoning_level = 'high' WHERE id = '${C6_O56}';`,
+    refusal: /the staged Claude Opus 5\.6 row is not in its exact reviewed state/,
+  },
+  {
+    id: "C6-NC5", what: "an unexpected tenth catalog row",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash',` +
+      "'Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);",
+    refusal: /catalog holds 10 row\(s\); expected exactly the 9 reviewed rows/,
+  },
+  {
+    id: "C6-NC6", what: "a drifted unrelated row (GPT-6.2 Sol relabelled)",
+    inject: "UPDATE public.ai_model_catalog SET display_name = 'GPT-6.2 Sol (drifted)' WHERE id = 'openai/gpt-6.2-sol';",
+    refusal: /the five other catalog rows are not in their exact reviewed state \(4 of 5\)/,
+  },
+  {
+    // The table's CHECK admits the whole canonical vocabulary, so `minimal` and
+    // `none` are storable on a Claude 5.5 preference although no setter could
+    // have saved them and Claude 5.6 does not list them.
+    id: "C6-NC7", what: "Claude 5.5 preferences at levels the Claude 5.6 rows do not list",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${C6_UID(19)}','${C6_S55}','minimal'), ('${C6_UID(20)}','${C6_O55}','none');`,
+    refusal: /2 Claude 5\.5 preference\(s\) carry a level the Claude 5\.6 replacement does not list; refusing to normalize, reset or drop it/,
+  },
+  {
+    id: "C6-NC8", what: "a preference foreign key that cascades",
+    inject: "ALTER TABLE public.user_ai_preferences DROP CONSTRAINT user_ai_preferences_preferred_model_id_fkey;\n" +
+      "ALTER TABLE public.user_ai_preferences ADD CONSTRAINT user_ai_preferences_preferred_model_id_fkey " +
+      "FOREIGN KEY (preferred_model_id) REFERENCES public.ai_model_catalog(id) ON UPDATE CASCADE;",
+    refusal: /the preference foreign key is not the reviewed NO ACTION, immediate, validated key on preferred_model_id/,
+  },
+  {
+    id: "C6-NC9", what: "a disabled preference updated_at trigger",
+    inject: "ALTER TABLE public.user_ai_preferences DISABLE TRIGGER update_user_ai_preferences_updated_at;",
+    refusal: /the updated_at triggers are not the two reviewed, enabled BEFORE UPDATE triggers/,
+  },
+  {
+    id: "C6-NC10", what: "a guard function somebody already created",
+    inject: `CREATE FUNCTION public.${C6_GUARD}() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$;`,
+    refusal: /already exists; refusing to replace a guard nobody reviewed/,
+  },
+  {
+    id: "C6-NC11", what: "an unreviewed trigger on saved preferences",
+    inject: "CREATE FUNCTION lane_c6.nc11() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$;\n" +
+      "CREATE TRIGGER lane_c6_nc11 BEFORE UPDATE ON public.user_ai_preferences FOR EACH ROW EXECUTE FUNCTION lane_c6.nc11();",
+    refusal: /3 trigger\(s\) on the two tables; expected exactly the two updated_at triggers/,
+  },
+  {
+    id: "C6-NC12", what: "a client role able to write saved preferences directly",
+    inject: "GRANT UPDATE ON public.user_ai_preferences TO authenticated;",
+    refusal: /the API roles' table privileges are not the reviewed SELECT-for-authenticated-only posture/,
+  },
+  {
+    id: "C6-NC13", what: "a second policy, letting a client update its own saved preference",
+    inject: "CREATE POLICY lane_c6_nc13 ON public.user_ai_preferences FOR UPDATE TO authenticated USING (auth.uid() = user_id);",
+    refusal: /the policies on the two tables are not exactly one read policy each, for authenticated/,
+  },
+  {
+    id: "C6-NC14", what: "a transaction that is not read committed",
+    begin: "BEGIN ISOLATION LEVEL REPEATABLE READ;", inject: "",
+    refusal: /transaction isolation is repeatable read; this cutover is reviewed under read committed/,
+  },
+  {
+    id: "C6-NC15", what: "the block run without the file's timeouts",
+    inject: "", text: c6WithoutTimeouts,
+    refusal: /the file's timeouts are not in effect/,
+  },
+];
+
+/** Reversal refusal controls, on the populated cut-over database. */
+const C6_REVERSE_REFUSAL_CASES = [
+  {
+    id: "C6R-NC1", what: "a Claude 5.6 preference at a level Claude 5.5 does not list",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${C6_UID(20)}','${C6_S56}','minimal');`,
+    refusal: /1 Claude 5\.6 preference\(s\) carry a level the Claude 5\.5 counterpart does not list; refusing to normalize, reset or drop it/,
+  },
+  {
+    id: "C6R-NC2", what: "a drifted open Claude Opus 5.6 row",
+    inject: `UPDATE public.ai_model_catalog SET display_name = 'Claude Opus 5.6 (drifted)' WHERE id = '${C6_O56}';`,
+    refusal: /the open Claude Opus 5\.6 row is not in the exact state the cutover left/,
+  },
+  {
+    id: "C6R-NC3", what: "a retired Claude Sonnet 5.5 row somebody re-enabled",
+    inject: `UPDATE public.ai_model_catalog SET enabled = true WHERE id = '${C6_S55}';`,
+    refusal: /the retired Claude Sonnet 5\.5 row is not in the exact state the cutover left/,
+  },
+  {
+    id: "C6R-NC4", what: "a replaced preference guard",
+    inject: `CREATE OR REPLACE FUNCTION public.${C6_GUARD}() RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER ` +
+      "SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$;",
+    refusal: /the preference guard function is missing or is not the one 20261224120807 created/,
+  },
+  {
+    id: "C6R-NC5", what: "a disabled preference guard",
+    inject: `ALTER TABLE public.user_ai_preferences DISABLE TRIGGER ${C6_GUARD};`,
+    refusal: /the preference guard trigger is not the reviewed, enabled BEFORE INSERT OR UPDATE OF preferred_model_id row trigger/,
+  },
+  {
+    id: "C6R-NC6", what: "a cutover the migration ledger does not record",
+    inject: `DELETE FROM supabase_migrations.schema_migrations WHERE version = '${C6_VERSION}';`,
+    refusal: /migration 20261224120807 is not recorded in the migration ledger \(0 row\(s\)\)/,
+  },
+  {
+    id: "C6R-NC7", what: "a session carrying an end-user JWT",
+    inject: `SELECT set_config('request.jwt.claims', '{"sub":"${C6_UID(19)}","role":"authenticated"}', true);`,
+    refusal: /this session carries an end-user identity; run the reversal as an operator/,
+  },
+  {
+    id: "C6R-NC8", what: "the reversal block run without the file's timeouts",
+    inject: "", text: c6WithoutTimeouts,
+    refusal: /the file's timeouts are not in effect/,
+  },
+  {
+    id: "C6R-NC9", what: "an unexpected tenth catalog row",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash',` +
+      "'Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);",
+    refusal: /catalog holds 10 row\(s\); expected exactly the 9 reviewed rows/,
+  },
+];
+
+/** Run every uncommitted control against `text`; require each refusal by name and an unchanged database. */
+async function runC6UncommittedControls(container, cases, text, success) {
+  const clean = await c6State(container);
+  for (const c of cases) {
+    const r = await dockerPsql(container, c6Uncommitted(c.inject, c.text ? c.text(text) : text, c.begin));
+    const said = `${r.out}\n${r.err}`;
+    if (!/^INJECTED$/m.test(r.out)) {
+      throw new Error(`Claude 5.6 cutover lane (${c.id}): the injection of ${c.what} did not run:\n${c6Tail(r)}`);
+    }
+    if (r.code === 0 || success.test(said)) {
+      throw new Error(`Claude 5.6 cutover lane (${c.id}): the file ACCEPTED ${c.what}. It must refuse it.`);
+    }
+    if (!c.refusal.test(said)) {
+      throw new Error(`Claude 5.6 cutover lane (${c.id}): the file failed, but not with the expected refusal:\n${c6Tail(r)}`);
+    }
+    log(`${c.id} OK: refused ${c.what}, by name, before any write.`);
+  }
+  assertC6Same("an uncommitted control changed the database.", clean, await c6State(container));
+}
+
+/**
+ * The two forward controls that fail AFTER the cutover has written: a CHECK
+ * that refuses the retirement (section 8, after both 5.6 rows opened and every
+ * preference moved) and a ledger INSERT that fails once the block is done.
+ * Through the real CLI, so what they prove is that the whole transaction —
+ * guard included — rolled back and nothing was recorded.
+ */
+const C6_ROLLBACK_CASES = [
+  {
+    id: "C6-NC16", what: "a constraint that refuses to retire Claude Sonnet 5.5",
+    inject: `ALTER TABLE public.ai_model_catalog ADD CONSTRAINT lane_c6_nc16 CHECK (id <> '${C6_S55}' OR enabled);`,
+    undo: "ALTER TABLE public.ai_model_catalog DROP CONSTRAINT lane_c6_nc16;",
+    refusal: /violates check constraint \\?"lane_c6_nc16\\?"/,
+  },
+  {
+    id: "C6-NC17", what: "a ledger row that cannot be written after the cutover block",
+    inject:
+      "CREATE FUNCTION lane_c6.nc17_refuse() RETURNS trigger LANGUAGE plpgsql AS $f$\n" +
+      `BEGIN\n  IF NEW.version = '${C6_VERSION}' THEN\n` +
+      "    RAISE EXCEPTION 'lane_c6: ledger insert refused for %', NEW.version;\n  END IF;\n  RETURN NEW;\nEND\n$f$;\n" +
+      "CREATE TRIGGER lane_c6_nc17 BEFORE INSERT ON supabase_migrations.schema_migrations " +
+      "FOR EACH ROW EXECUTE FUNCTION lane_c6.nc17_refuse();",
+    undo: "DROP TRIGGER lane_c6_nc17 ON supabase_migrations.schema_migrations;\nDROP FUNCTION lane_c6.nc17_refuse();",
+    refusal: new RegExp(`lane_c6: ledger insert refused for ${C6_VERSION}`),
+  },
+];
+
+async function runC6RollbackControl(container, c) {
+  const clean = await c6State(container);
+  const inject = await dockerPsql(container, c.inject);
+  if (inject.code !== 0) throw new Error(`Claude 5.6 cutover lane (${c.id}): could not inject ${c.what}: ${inject.err.trim() || "(no stderr)"}`);
+  try {
+    const injected = await c6State(container);
+    const up = await migrationUpTo(C6_VERSION, { capture: true });
+    if (up.code === 0) throw new Error(`Claude 5.6 cutover lane (${c.id}): the migration ACCEPTED ${c.what}.`);
+    if (!c.refusal.test(`${up.out}\n${up.err}`)) {
+      throw new Error(`Claude 5.6 cutover lane (${c.id}): the migration failed, but not as expected:\n${c6Tail(up)}`);
+    }
+    const inLedger = await dbScalar(container,
+      `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${C6_VERSION}';`);
+    if (inLedger !== "0") throw new Error(`Claude 5.6 cutover lane (${c.id}): the failed migration is in the ledger.`);
+    assertC6Same(`(${c.id}) the failed migration did not roll back completely.`, injected, await c6State(container));
+    log(`${c.id} OK: with ${c.what}, the migration failed after writing and rolled back whole — guard, preferences and catalog — not in the ledger.`);
+  } finally {
+    const undo = await dockerPsql(container, c.undo);
+    if (undo.code !== 0) throw new Error(`Claude 5.6 cutover lane (${c.id}): could not remove the injected state: ${undo.err.trim() || "(no stderr)"}`);
+  }
+  assertC6Same(`(${c.id}) the control's clean-up did not restore the baseline.`, c6Timeless(clean), c6Timeless(await c6State(container)));
+}
+
+/** Lock contention, as in the GPT-6.2 Sol lane, with the file run uncommitted through psql. */
+const C6_LOCK_CASES = [
+  {
+    id: "C6-NC18", what: "a preference row held FOR UPDATE by an open transaction",
+    hold: `SELECT 'HELD=' || user_id FROM public.user_ai_preferences WHERE user_id = '${C6_UID(1)}' FOR UPDATE;`,
+    seen: "user_ai_preferences:ExclusiveLock|",
+  },
+  {
+    id: "C6-NC19", what: "the catalog held in ROW EXCLUSIVE mode by an open transaction",
+    hold: "LOCK TABLE public.ai_model_catalog IN ROW EXCLUSIVE MODE;\nSELECT 'HELD=catalog';",
+    seen: "ai_model_catalog:ExclusiveLock|user_ai_preferences",
+  },
+];
+
+async function runC6LockControl(container, c, text) {
+  const clean = await c6State(container);
+  let holder = null;
+  let attempt = null;
+  try {
+    holder = spawnDockerPsql(container);
+    holder.child.stdin.write(`SELECT 'PID=' || pg_backend_pid();\nBEGIN;\n${c.hold}\n`);
+    await waitUntil(() => /HELD=/.test(holder.readOut()), PROBE_WORKER_MS,
+      `Claude 5.6 cutover lane (${c.id}): the holder never took its lock.`);
+    const holderPid = plPid(holder.readOut());
+    if (holderPid === null) throw new Error(`Claude 5.6 cutover lane (${c.id}): the holder never reported its pid.`);
+    const started = Date.now();
+    let done = null;
+    attempt = dockerPsql(container, `BEGIN;\n${text}\nROLLBACK;\n`).then((r) => (done = r));
+    let seen = "";
+    await waitUntil(async () => {
+      if (done) return true;
+      seen = await dbScalar(container,
+        "SELECT COALESCE((SELECT l.relation::regclass::text || ':' || l.mode || '|' || " +
+        "COALESCE((SELECT string_agg(h.relation::regclass::text, ',' ORDER BY h.relation::regclass::text) " +
+        "FROM pg_locks h WHERE h.pid = l.pid AND h.granted AND h.locktype = 'relation' AND h.mode = 'ExclusiveLock'), '') " +
+        `FROM pg_locks l WHERE NOT l.granted AND l.locktype = 'relation' AND ${holderPid} = ANY (pg_blocking_pids(l.pid)) LIMIT 1), '');`);
+      return seen !== "";
+    }, C6_GATE_MS, `Claude 5.6 cutover lane (${c.id}): the file was never seen waiting on the held lock.`);
+    const r = await withTimeout(attempt, C6_GATE_MS, `Claude 5.6 cutover lane (${c.id}) attempt`);
+    attempt = null;
+    const ms = Date.now() - started;
+    if (seen !== c.seen) {
+      throw new Error(`Claude 5.6 cutover lane (${c.id}): the file waited as "${seen}", expected "${c.seen}" (waiting lock|EXCLUSIVE locks held).`);
+    }
+    if (r.code === 0) throw new Error(`Claude 5.6 cutover lane (${c.id}): the file ran despite ${c.what}.`);
+    if (!/canceling statement due to lock timeout/.test(`${r.out}\n${r.err}`)) {
+      throw new Error(`Claude 5.6 cutover lane (${c.id}): the file failed, but not on its lock_timeout:\n${c6Tail(r)}`);
+    }
+    if (ms < 5000 || ms > 14000) throw new Error(`Claude 5.6 cutover lane (${c.id}): it gave up after ${ms} ms; the file's lock_timeout is 5 s.`);
+    assertC6Same(`(${c.id}) the timed-out file changed something.`, clean, await c6State(container));
+    log(`${c.id} OK: with ${c.what}, the file waited on ${seen.split("|")[0]} and gave up after ${ms} ms — nothing changed.`);
+  } finally {
+    if (holder) {
+      try { holder.child.stdin.write("ROLLBACK;\n"); holder.child.stdin.end(); } catch { /* noop */ }
+      try { await withTimeout(holder.done, PROBE_KILL_WAIT_MS, `${c.id} holder exit`); } catch { await killPsql(holder); }
+    }
+    if (attempt) { try { await withTimeout(attempt, C6_GATE_MS, `${c.id} attempt`); } catch { /* reported above */ } }
+  }
+}
+
+/**
+ * Start each racer in the window a blocker (`blockerPid`) holds both EXCLUSIVE
+ * locks uncommitted; require every one to be blocked exactly as stated (or, for
+ * a `waitsOn: null` caller, to return in the window); return their handles.
+ */
+async function startC6Racers(container, racers, blockerPid, tag) {
+  const started = [];
+  for (const r of racers) {
+    const h = spawnDockerPsql(container);
+    h.child.stdin.write(solSessionSql(C6_UID(r.n)) + solCallSql("OUTCOME", r.sql) + "SELECT 'DONE';\n");
+    h.child.stdin.end();
+    started.push({ r, h });
+  }
+  for (const { r, h } of started) {
+    await waitUntil(() => plPid(h.readOut()) !== null, PROBE_WORKER_MS, `${tag}: the caller making ${r.what} never reported its pid.`);
+    const pid = plPid(h.readOut());
+    if (r.waitsOn === null) {
+      await waitUntil(() => /OUTCOME=/.test(h.readOut()), PROBE_WORKER_MS, `${tag}: ${r.what} did not return in the window.`);
+      continue;
+    }
+    await waitUntil(async () => (await dbScalar(container,
+      `SELECT (pg_blocking_pids(${pid}) = ARRAY[${blockerPid}])::text;`)) === "true",
+    PROBE_BARRIER_MS, `${tag}: ${r.what} was never seen blocked by it.`);
+    const locks = await dbScalar(container,
+      "SELECT COALESCE((SELECT string_agg(relation::regclass::text || ':' || mode, ',' ORDER BY relation::regclass::text) " +
+      `FROM pg_locks WHERE pid = ${pid} AND NOT granted AND locktype = 'relation'), '') || '|' || ` +
+      "COALESCE((SELECT string_agg(mode, ',' ORDER BY mode) FROM pg_locks " +
+      `WHERE pid = ${pid} AND granted AND locktype = 'relation' AND relation = 'public.ai_model_catalog'::regclass), '');`);
+    if (locks !== `${r.waitsOn}|${r.catalog}`) {
+      throw new Error(`${tag}: ${r.what} waits as "${locks}", expected "${r.waitsOn}|${r.catalog}" (waiting lock|catalog locks held).`);
+    }
+  }
+  for (const { r, h } of started) {
+    const said = plOutcome(h.readOut(), "OUTCOME");
+    if (r.waitsOn !== null && said !== "") throw new Error(`${tag}: ${r.what} returned "${said}" before the commit.`);
+    if (r.waitsOn === null && said !== r.result) throw new Error(`${tag}: ${r.what} returned "${said}" in the window, expected "${r.result}".`);
+  }
+  return started;
+}
+
+/** After the commit: every racer's result and the row it left. */
+async function finishC6Racers(container, started, tag) {
+  while (started.length > 0) {
+    const { r, h } = started.shift();
+    const res = await withTimeout(h.done, PROBE_WORKER_MS, `${tag}: ${r.what} exit`);
+    const said = plOutcome(res.out, "OUTCOME");
+    const final = await plState(container, C6_UID(r.n));
+    if (res.code !== 0 || !/DONE/.test(res.out) || said !== r.result || final !== r.final) {
+      throw new Error(`${tag}: ${r.what} gave "${said}" and left ${final} (exit ${res.code}); expected "${r.result}" and ${r.final}.`);
+    }
+    log(`${tag}: ${r.what} → ${said}, leaving ${final}.`);
+  }
+}
+
+/** The holder's locks in the window: EXCLUSIVE on the two tables, nothing on any other application table. */
+async function assertC6WindowLocks(container, pid, tag) {
+  const held = await dbScalar(container,
+    "SELECT COALESCE(string_agg(DISTINCT c.relname, ',' ORDER BY c.relname) FILTER (WHERE l.mode = 'ExclusiveLock'), '') || '|' || " +
+    "COALESCE(string_agg(DISTINCT n.nspname || '.' || c.relname, ',' ORDER BY n.nspname || '.' || c.relname), '') " +
+    "FROM pg_locks l JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace " +
+    `WHERE l.pid = ${pid} AND l.granted AND l.locktype = 'relation' AND c.relkind IN ('r','p') ` +
+    "AND n.nspname IN ('public','auth','storage');");
+  if (held !== "ai_model_catalog,user_ai_preferences|public.ai_model_catalog,public.user_ai_preferences") {
+    throw new Error(`${tag}: in the window it holds "${held}", expected EXCLUSIVE on the two tables and no other application-table lock.`);
+  }
+}
+
+/**
+ * The real apply, raced, through the GPT-6.2 Sol lane's ledger gate: the CLI's
+ * ledger INSERT, in the migration's transaction after the cutover block, waits
+ * on an advisory lock this lane holds, so the cutover is complete, guard
+ * included, but uncommitted.
+ */
+async function runC6RacedApply(container) {
+  const tag = "Claude 5.6 cutover lane";
+  const gate = await dockerPsql(container,
+    "CREATE FUNCTION lane_c6.gate() RETURNS trigger LANGUAGE plpgsql AS $f$\n" +
+    `BEGIN\n  IF NEW.version = '${C6_VERSION}' THEN\n    PERFORM pg_advisory_xact_lock(${C6_GATE_KEY});\n  END IF;\n` +
+    "  RETURN NEW;\nEND\n$f$;\n" +
+    "CREATE TRIGGER lane_c6_gate BEFORE INSERT ON supabase_migrations.schema_migrations " +
+    "FOR EACH ROW EXECUTE FUNCTION lane_c6.gate();");
+  if (gate.code !== 0) throw new Error(`${tag}: could not install the ledger gate: ${gate.err.trim() || "(no stderr)"}`);
+  let coord = null;
+  let attempt = null;
+  let racers = [];
+  try {
+    coord = spawnDockerPsql(container);
+    coord.child.stdin.write(`SELECT pg_advisory_lock(${C6_GATE_KEY});\nSELECT 'GATE_HELD';\n`);
+    await waitUntil(() => /GATE_HELD/.test(coord.readOut()), PROBE_COORD_ACQUIRE_MS, `${tag}: the gate session never took the advisory lock.`);
+    let done = null;
+    attempt = migrationUpTo(C6_VERSION, { capture: true }).then((r) => (done = r));
+    let migPid = null;
+    await waitUntil(async () => {
+      if (done) throw new Error(`${tag}: the migration ended before reaching the ledger gate (code ${done.code}):\n${c6Tail(done)}`);
+      const pid = await dbScalar(container,
+        "SELECT COALESCE((SELECT pid::text FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 " +
+        `AND objid = ${C6_GATE_KEY} AND objsubid = 1 AND NOT granted LIMIT 1), '');`);
+      if (pid) migPid = Number(pid);
+      return migPid !== null;
+    }, C6_GATE_MS, `${tag}: the migration never reached the ledger gate.`);
+    await assertC6WindowLocks(container, migPid, `${tag} (migration ${migPid})`);
+    const read = await dbScalar(container,
+      "SET statement_timeout = '5s';\n" +
+      "SELECT (SELECT string_agg(id || ':' || selectable, ',' ORDER BY id) FROM public.ai_model_catalog WHERE provider = 'anthropic') " +
+      `|| '|' || (SELECT preferred_model_id || ':' || COALESCE(preferred_reasoning_level, 'AUTOMATIC') FROM public.user_ai_preferences WHERE user_id = '${C6_UID(1)}') ` +
+      `|| '|' || (SELECT count(*) FROM pg_trigger WHERE tgname = '${C6_GUARD}');`);
+    const expectedRead = `${C6_O55}:true,${C6_O56}:false,${C6_S55}:true,${C6_S56}:false|${C6_S55}:AUTOMATIC|0`;
+    if (read !== expectedRead) throw new Error(`${tag}: a reader in the window saw "${read}", expected "${expectedRead}" (the pre-commit state).`);
+    log(`${tag}: the cutover is done but uncommitted (backend ${migPid}): EXCLUSIVE on the two tables only, and a reader still sees Claude 5.5 live and no guard — unblocked.`);
+    racers = await startC6Racers(container, C6_RACERS, migPid, tag);
+    log(`${tag}: ${racers.filter((x) => x.r.waitsOn).length} callers blocked by the migration; Claude Sonnet 5.6 refused as model_not_selectable without waiting.`);
+    coord.child.stdin.write(`SELECT pg_advisory_unlock(${C6_GATE_KEY});\nSELECT 'GATE_RELEASED';\n`);
+    coord.child.stdin.end();
+    const up = await withTimeout(attempt, C6_GATE_MS, `${tag}: the migration after the gate opened`);
+    attempt = null;
+    const cr = await withTimeout(coord.done, PROBE_COORD_EXIT_MS, `${tag}: the gate session's exit`);
+    coord = null;
+    if (up.code !== 0) throw new Error(`${tag}: \`supabase migration up\` failed on the populated database:\n${c6Tail(up)}`);
+    if (cr.code !== 0 || !/GATE_RELEASED/.test(cr.out)) throw new Error(`${tag}: the gate session did not release cleanly.`);
+    await finishC6Racers(container, racers, tag);
+  } catch (err) {
+    for (const { h } of racers) await killPsql(h);
+    await killPsql(coord);
+    if (attempt) { try { await withTimeout(attempt, C6_GATE_MS, "migration attempt"); } catch { /* reported by err */ } }
+    throw err;
+  } finally {
+    const drop = await dockerPsql(container,
+      "DROP TRIGGER IF EXISTS lane_c6_gate ON supabase_migrations.schema_migrations;\nDROP FUNCTION IF EXISTS lane_c6.gate();");
+    if (drop.code !== 0) throw new Error(`${tag}: could not remove the ledger gate: ${drop.err.trim() || "(no stderr)"}`);
+  }
+}
+
+/**
+ * The reversal, run the way an operator runs it — the whole file, one session,
+ * no end-user identity — inside a transaction held open after the block by an
+ * advisory lock, so its callers can be started in the same window.
+ */
+async function runC6RacedReverse(container, reverseText) {
+  const tag = "Claude 5.6 cutover lane (reversal)";
+  let coord = null;
+  let rev = null;
+  let racers = [];
+  try {
+    coord = spawnDockerPsql(container);
+    coord.child.stdin.write(`SELECT pg_advisory_lock(${C6_REVERSE_KEY});\nSELECT 'GATE_HELD';\n`);
+    await waitUntil(() => /GATE_HELD/.test(coord.readOut()), PROBE_COORD_ACQUIRE_MS, `${tag}: the gate session never took the advisory lock.`);
+    rev = spawnDockerPsql(container);
+    rev.child.stdin.write(`SELECT 'PID=' || pg_backend_pid();\nBEGIN;\n${reverseText}\nSELECT 'BLOCK_DONE';\n` +
+      `SELECT pg_advisory_xact_lock(${C6_REVERSE_KEY});\nCOMMIT;\nSELECT 'COMMITTED';\n`);
+    rev.child.stdin.end();
+    await waitUntil(() => plPid(rev.readOut()) !== null, PROBE_WORKER_MS, `${tag}: the operator session never reported its pid.`);
+    const revPid = plPid(rev.readOut());
+    await waitUntil(async () => {
+      const waiting = await dbScalar(container,
+        "SELECT count(*)::text FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 " +
+        `AND objid = ${C6_REVERSE_KEY} AND objsubid = 1 AND NOT granted AND pid = ${revPid};`);
+      return waiting === "1";
+    }, C6_GATE_MS, `${tag}: the reversal never reached its gate:\n${rev.readOut().slice(-400)}\n${rev.readErr().slice(-400)}`);
+    if (!/^BLOCK_DONE$/m.test(rev.readOut()) || !/reversal complete/.test(rev.readErr())) {
+      throw new Error(`${tag}: the reversal block did not complete before its gate:\n${rev.readErr().slice(-600)}`);
+    }
+    await assertC6WindowLocks(container, revPid, `${tag} (backend ${revPid})`);
+    racers = await startC6Racers(container, C6_REVERSE_RACERS, revPid, tag);
+    log(`${tag}: ${racers.filter((x) => x.r.waitsOn).length} callers blocked by the uncommitted reversal; Claude Sonnet 5.5 refused as model_disabled without waiting.`);
+    coord.child.stdin.write(`SELECT pg_advisory_unlock(${C6_REVERSE_KEY});\nSELECT 'GATE_RELEASED';\n`);
+    coord.child.stdin.end();
+    const rr = await withTimeout(rev.done, C6_GATE_MS, `${tag}: the reversal's commit`);
+    rev = null;
+    const cr = await withTimeout(coord.done, PROBE_COORD_EXIT_MS, `${tag}: the gate session's exit`);
+    coord = null;
+    if (rr.code !== 0 || !/^COMMITTED$/m.test(rr.out)) throw new Error(`${tag}: the reversal did not commit cleanly:\n${c6Tail(rr)}`);
+    if (cr.code !== 0 || !/GATE_RELEASED/.test(cr.out)) throw new Error(`${tag}: the gate session did not release cleanly.`);
+    await finishC6Racers(container, racers, tag);
+    return rr;
+  } catch (err) {
+    for (const { h } of racers) await killPsql(h);
+    await killPsql(rev);
+    await killPsql(coord);
+    throw err;
+  }
+}
+
+/**
+ * The guard, and the defect it closes, on a fixture row. A holder takes the
+ * cutover's two locks; an entitled caller's setter validates the fixture model
+ * while it is still open and waits; the holder retires the row in place and
+ * commits. With the guard the caller's write fails (23514) and no row is left.
+ * With the guard disabled in the same commit, the write lands on the retired
+ * row — the persistent invalid preference this change exists to prevent.
+ */
+async function runC6GuardControl(container, withGuard) {
+  const tag = `Claude 5.6 cutover lane (C6-GUARD-${withGuard ? "ON" : "OFF"})`;
+  const user = C6_UID(50);
+  const reset = await dockerPsql(container,
+    `DELETE FROM public.user_ai_preferences WHERE user_id = '${user}';\n` +
+    `UPDATE public.ai_model_catalog SET enabled = true, selectable = true WHERE id = '${C6_PROBE_MODEL}';`);
+  if (reset.code !== 0) throw new Error(`${tag}: could not reset the fixture: ${reset.err.trim()}`);
+  let holder = null;
+  let racer = null;
+  try {
+    holder = spawnDockerPsql(container);
+    holder.child.stdin.write("SELECT 'PID=' || pg_backend_pid();\nBEGIN;\n" +
+      "LOCK TABLE public.user_ai_preferences IN EXCLUSIVE MODE;\nLOCK TABLE public.ai_model_catalog IN EXCLUSIVE MODE;\nSELECT 'HELD';\n");
+    await waitUntil(() => /^HELD$/m.test(holder.readOut()), PROBE_WORKER_MS, `${tag}: the holder never took its locks.`);
+    const holderPid = plPid(holder.readOut());
+    racer = spawnDockerPsql(container);
+    racer.child.stdin.write(solSessionSql(user) +
+      solCallSql("OUTCOME", `SELECT reason FROM public.set_current_user_ai_model('${C6_PROBE_MODEL}')`) + "SELECT 'DONE';\n");
+    racer.child.stdin.end();
+    await waitUntil(() => plPid(racer.readOut()) !== null, PROBE_WORKER_MS, `${tag}: the caller never reported its pid.`);
+    const racerPid = plPid(racer.readOut());
+    await waitUntil(async () => (await dbScalar(container,
+      `SELECT (pg_blocking_pids(${racerPid}) = ARRAY[${holderPid}])::text;`)) === "true",
+    PROBE_BARRIER_MS, `${tag}: the caller was never seen blocked after validating the open fixture model.`);
+    holder.child.stdin.write(
+      `UPDATE public.ai_model_catalog SET enabled = false, selectable = false WHERE id = '${C6_PROBE_MODEL}';\n` +
+      (withGuard ? "" : `ALTER TABLE public.user_ai_preferences DISABLE TRIGGER ${C6_GUARD};\n`) +
+      "COMMIT;\nSELECT 'RETIRED';\n");
+    holder.child.stdin.end();
+    const hr = await withTimeout(holder.done, PROBE_WORKER_MS, `${tag}: the holder's commit`);
+    holder = null;
+    if (hr.code !== 0 || !/^RETIRED$/m.test(hr.out)) throw new Error(`${tag}: the holder did not commit cleanly.`);
+    const rr = await withTimeout(racer.done, PROBE_WORKER_MS, `${tag}: the caller's exit`);
+    racer = null;
+    const said = plOutcome(rr.out, "OUTCOME");
+    const final = await plState(container, user);
+    const want = withGuard ? ["ERR:23514", "NO_ROW"] : ["ok", `${C6_PROBE_MODEL}:AUTOMATIC`];
+    if (rr.code !== 0 || said !== want[0] || final !== want[1]) {
+      throw new Error(`${tag}: the caller gave "${said}" and left ${final}; expected "${want[0]}" and ${want[1]}.`);
+    }
+    log(withGuard
+      ? `${tag} OK: the setter validated the fixture model while it was open, waited, and its write failed at the guard (23514) — no row.`
+      : `${tag} OK (expected defect): with the guard disabled, the same stale save landed on the retired fixture row — the state the guard prevents.`);
+  } finally {
+    await killPsql(racer);
+    await killPsql(holder);
+    const restore = await dockerPsql(container,
+      `ALTER TABLE public.user_ai_preferences ENABLE TRIGGER ${C6_GUARD};\n` +
+      `DELETE FROM public.user_ai_preferences WHERE user_id = '${user}';`);
+    if (restore.code !== 0) throw new Error(`${tag}: could not restore the guard and the fixture: ${restore.err.trim()}`);
+  }
+}
+
+/** The lane. Resets to a migration checkpoint, so it runs with the replay lanes. */
+async function runClaude56CutoverLane() {
+  const tag = "Claude 5.6 cutover lane";
+  log("running Claude 5.6 catalog cutover lane (ANTHROPIC-MODEL-UPGRADE-001D)…");
+  for (const rel of [C6_MIGRATION, C6_REVERSE, C6_SUITE, C6_REVERSED_SUITE]) {
+    if (!existsSync(resolve(ROOT, rel))) throw new Error(`${tag}: missing ${rel}.`);
+  }
+  if (!(C6_VERSION > C6_BASELINE_VERSION)) throw new Error(`${tag}: ${C6_VERSION} is not after the checkpoint ${C6_BASELINE_VERSION}.`);
+  const forwardText = readFileSync(resolve(ROOT, C6_MIGRATION), "utf-8");
+  const reverseText = readFileSync(resolve(ROOT, C6_REVERSE), "utf-8");
+  const forwardDone = /anthropic_model_upgrade_001d: cutover complete/;
+  const reverseDone = /anthropic_model_upgrade_001d_reverse: reversal complete/;
+
+  // ── 1. The checkpoint Production is at: Claude 5.6 staged, Claude 5.5 live ──
+  const code = await runInherit("supabase", ["db", "reset", "--local", "--no-seed", "--version", C6_BASELINE_VERSION]);
+  if (code !== 0) throw new Error(`${tag}: \`supabase db reset --version ${C6_BASELINE_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const start = await dbScalar(container,
+    "SELECT max(version) || '|' || (SELECT count(*) FROM public.ai_model_catalog) || '|' || " +
+    "(SELECT count(*) FROM public.ai_model_catalog WHERE enabled AND selectable) || '|' || " +
+    `count(*) FILTER (WHERE version = '${C6_VERSION}') FROM supabase_migrations.schema_migrations;`);
+  if (start !== `${C6_BASELINE_VERSION}|9|7|0`) {
+    throw new Error(`${tag}: the checkpoint is ${start}, expected ${C6_BASELINE_VERSION}|9|7|0 (ledger|rows|open rows|cutover applied).`);
+  }
+
+  // ── 2. Populate: every shape that moves, and everything that must not ─────
+  const lit = (v) => (v === null ? "NULL" : `'${v}'`);
+  const users = [
+    ...C6_MOVING.map(([n]) => n), ...C6_UNRELATED.map(([n]) => n), ...C6_NO_PREF, ...C6_RACERS.map((r) => r.n),
+    30, 31, ...C6_LATE_SEEDED.map(([n]) => n), ...C6_REVERSE_RACERS.map((r) => r.n), 50,
+  ];
+  const prefs = [...C6_MOVING, ...C6_UNRELATED, ...C6_LATE_SEEDED, ...C6_RACERS.filter((r) => r.start).map((r) => [r.n, ...r.start])];
+  const entitled = [1, 7, 30, 31, 32, 50, ...C6_RACERS.map((r) => r.n), ...C6_REVERSE_RACERS.map((r) => r.n)]
+    .map((n) => `'${C6_UID(n)}'`).join(",");
+  const seeded = await dockerPsql(container, [
+    ...users.map((n) => `INSERT INTO auth.users (id, email) VALUES ('${C6_UID(n)}','c6-${n}@paperlume.test');`),
+    ...prefs.map(([n, model, level]) =>
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) " +
+      `VALUES ('${C6_UID(n)}','${model}',${lit(level)});`),
+    `UPDATE public.user_entitlements SET plan = 'pro', plan_status = 'active', ai_model_selection_enabled = true WHERE user_id IN (${entitled});`,
+    "INSERT INTO public.usage_counters (user_id, feature, period_type, period_start, used, reserved) VALUES " +
+      `('${C6_UID(1)}','ai_analysis','monthly','2026-12-01T00:00:00Z',3,0), ('${C6_UID(7)}','ai_analysis','lifetime','2026-01-01T00:00:00Z',7,1);`,
+    `INSERT INTO public.usage_credits (user_id, source, quantity_granted, quantity_remaining) VALUES ('${C6_UID(7)}','manual_grant',50,12);`,
+    `INSERT INTO public.internal_user_access (user_id, role) VALUES ('${C6_UID(17)}','owner');`,
+    `INSERT INTO public.papers (id, user_id, title, insert_order) VALUES ('${C6_PAPER}','${C6_UID(7)}','Claude 5.6 lane paper',1);`,
+    `INSERT INTO public.projects (id, user_id, name) VALUES ('${C6_PROJECT}','${C6_UID(7)}','Claude 5.6 lane project');`,
+    `INSERT INTO public.tags (id, user_id, name) VALUES ('${C6_TAG}','${C6_UID(7)}','Claude 5.6 lane tag');`,
+    `INSERT INTO public.paper_projects (paper_id, project_id) VALUES ('${C6_PAPER}','${C6_PROJECT}');`,
+    `INSERT INTO public.paper_tags (paper_id, tag_id) VALUES ('${C6_PAPER}','${C6_TAG}');`,
+    "INSERT INTO public.ai_provider_usage_events (occurred_at, user_id, telemetry_version, operation, provider, provider_model, " +
+      "model_selection_source, reasoning_source, resolved_reasoning_level, provider_outcome, provider_attempts, operation_outcome, " +
+      "usage_status, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens, " +
+      "provider_total_tokens, has_unmodeled_usage, cost_status, list_price_estimate_usd, price_record_id, input_usd_per_mtok, " +
+      "cached_input_usd_per_mtok, cache_write_input_usd_per_mtok, output_usd_per_mtok) VALUES " +
+      // Each retiring model and each successor under its own record — the
+      // successors' as the 001C canaries wrote them on the staged rows.
+      `('2026-12-20T12:00:00Z','${C6_UID(1)}',1,'analyze','anthropic','claude-sonnet-5-5','user_preference','manual','max','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.004,'anthropic/claude-sonnet-5-5@2026-10-07',2.00,0.10,NULL,10.00), " +
+      `('2026-12-20T12:00:00Z','${C6_UID(7)}',1,'suggest','anthropic','claude-opus-5-5','user_preference','automatic','medium','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.008,'anthropic/claude-opus-5-5@2026-09-30',4.00,0.20,NULL,20.00), " +
+      `('2026-12-24T12:00:00Z','${C6_UID(17)}',1,'analyze','anthropic','claude-sonnet-5-6','user_preference','automatic','low','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.004,'anthropic/claude-sonnet-5-6@2026-12-23',2.00,0.10,NULL,10.00), " +
+      `('2026-12-24T12:00:00Z','${C6_UID(18)}',1,'analyze','anthropic','claude-opus-5-6','user_preference','manual','max','incomplete_response',1,'failed',` +
+      "'reported',1000,0,0,4096,4000,NULL,false,'estimated',0.08592,'anthropic/claude-opus-5-6@2026-12-23',4.00,0.20,NULL,20.00);",
+    "CREATE SCHEMA lane_c6;",
+  ].join("\n"));
+  if (seeded.code !== 0) throw new Error(`${tag}: seeding failed: ${seeded.err.trim() || "(no stderr)"}`);
+  log(`${tag}: seeded ${prefs.length} preferences across ${users.length} accounts, entitlements, counters, a credit, ` +
+    "internal access, a paper with a project and a tag, and four telemetry events.");
+
+  // ── 3. Refusal and lock controls on that populated checkpoint ─────────────
+  await runC6UncommittedControls(container, C6_REFUSAL_CASES, forwardText, forwardDone);
+  for (const c of C6_ROLLBACK_CASES) await runC6RollbackControl(container, c);
+  for (const c of C6_LOCK_CASES) await runC6LockControl(container, c, forwardText);
+
+  // ── 4. The real file, through the real CLI path, with callers racing it ────
+  const before = await c6State(container);
+  for (const table of C6_TABLES) {
+    if (before.some((line) => line.startsWith(`rows|${table}|0|`))) throw new Error(`${tag}: ${table} is empty, so "unchanged" would prove nothing about it.`);
+  }
+  if (c6GuardLines(before).length !== 0) throw new Error(`${tag}: the guard exists before the cutover.`);
+  await runC6RacedApply(container);
+  const ledger = await dbScalar(container,
+    `SELECT max(version) || '|' || count(*) FILTER (WHERE version = '${C6_VERSION}') FROM supabase_migrations.schema_migrations;`);
+  if (ledger !== `${C6_VERSION}|1`) throw new Error(`${tag}: the ledger after the apply is ${ledger}, expected ${C6_VERSION}|1.`);
+
+  // Every moved preference: same owner, level and created_at, on its family's
+  // Claude 5.6 model, stamped by the cutover. The four Claude rows moved only
+  // their flags and positions. The guard's two lines are new; everything else
+  // is byte-identical, timestamps included.
+  const stamp = await dbScalar(container, `SELECT updated_at::text FROM public.ai_model_catalog WHERE id = '${C6_S56}';`);
+  const afterForward = await c6State(container);
+  const guardLines = c6GuardLines(afterForward);
+  if (guardLines.length !== 2 ||
+      !guardLines.includes(`trg|user_ai_preferences|${C6_GUARD}|O|23|${C6_GUARD}()`) ||
+      !guardLines.some((line) => new RegExp(`^fn\\|${C6_GUARD}\\(\\)\\|[0-9a-f]{32}\\|\\{postgres=X/postgres\\}$`).test(line))) {
+    throw new Error(`${tag}: the cutover's guard lines are ${guardLines.join(" ; ") || "missing"}.`);
+  }
+  if ((await dbScalar(container, `SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.${C6_GUARD}()'::regprocedure;`)) !== C6_GUARD_BODY_MD5) {
+    throw new Error(`${tag}: the guard's body is not the reviewed one.`);
+  }
+  const forwardFlags = {
+    [C6_S56]: ["true", "true", "true", "50"], [C6_O56]: ["true", "true", "true", "60"],
+    [C6_S55]: ["false", "false", "false", "150"], [C6_O55]: ["false", "false", "false", "160"],
+  };
+  const moving = new Set(C6_MOVING.map(([n]) => C6_UID(n)));
+  const wantForward = [...before.flatMap((line) => {
+    const f = line.split("|");
+    if (f[0] === "pref" && moving.has(f[1])) return [["pref", f[1], C6_FORWARD_MAP[f[2]], f[3], f[4], stamp].join("|")];
+    if (f[0] === "cat" && forwardFlags[f[1]]) return [[...f.slice(0, 5), ...forwardFlags[f[1]], ...f.slice(9, 13), stamp].join("|")];
+    return [line];
+  }), ...guardLines].sort();
+  assertC6Same("the cutover changed something other than the twelve moved preferences, the four Claude rows and the guard.",
+    wantForward, afterForward);
+  log(`${tag}: ${C6_MOVING.length} preferences moved with their levels and created_at kept; five other catalog rows, ` +
+    "six unrelated preferences, entitlements, counters, credits, internal access, papers, projects, tags, junctions, " +
+    "auth users, telemetry, RLS, grants, policies, constraints and every other function unchanged; the guard added.");
+
+  // After the commit the retired models are refused and the successors are
+  // ordinary choices, reasoning included.
+  const late = [
+    [21, [`SELECT reason FROM public.set_current_user_ai_model('${C6_S55}')`], "model_disabled", `${C6_S56}:high`],
+    [27, [`SELECT reason FROM public.set_current_user_ai_model('${C6_S56}')`,
+      "SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')"], "ok,ok", `${C6_S56}:xhigh`],
+    // Preferences saved after the cutover, which the reversal must move too.
+    [30, [`SELECT reason FROM public.set_current_user_ai_model('${C6_O56}')`,
+      "SELECT reason FROM public.set_current_user_ai_reasoning('high')"], "ok,ok", `${C6_O56}:high`],
+    [31, [`SELECT reason FROM public.set_current_user_ai_model('${C6_S56}')`], "ok", `${C6_S56}:AUTOMATIC`],
+    [32, [`SELECT reason FROM public.set_current_user_ai_model('${C6_S56}')`], "ok", `${C6_S56}:AUTOMATIC`],
+  ];
+  for (const [n, sqls, result, final] of late) {
+    const said = await solCalls(container, C6_UID(n), sqls);
+    const left = await plState(container, C6_UID(n));
+    if (said !== result || left !== final) {
+      throw new Error(`${tag}: after the commit user ${n} got "${said}" and ${left}, expected "${result}" and ${final}.`);
+    }
+  }
+  log(`${tag}: after the commit Claude 5.5 is model_disabled, Claude 5.6 is saved and takes manual levels; three accounts saved Claude 5.6 after the cutover.`);
+
+  // ── 5. A second run refuses by name; suite 037 passes on the populated result ─
+  await runC6UncommittedControls(container, [{
+    id: "C6-NC20", what: "a second run on the cut-over catalog", inject: "",
+    refusal: /the catalog is already cut over \(Claude 5\.6 selectable, Claude 5\.5 retired\); refusing to run again/,
+  }], forwardText, forwardDone);
+  const suite = await runDbSuite(C6_SUITE);
+  if (!suite.passed) {
+    throw new Error(`${tag}: ${C6_SUITE} fails against the populated cutover (${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
+  }
+  log(`${tag}: suite 037 passes against the POPULATED cutover, not only an empty replay.`);
+
+  // ── 6. The reversal: refusals, an after-write failure, then the raced run ──
+  const reverseStart = await dockerPsql(container,
+    "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+    C6_REVERSE_RACERS.filter((r) => r.start).map((r) => `('${C6_UID(r.n)}','${r.start[0]}',${lit(r.start[1])})`).join(", ") + ";");
+  if (reverseStart.code !== 0) throw new Error(`${tag}: seeding the reversal's callers failed: ${reverseStart.err.trim()}`);
+  await runC6UncommittedControls(container, C6_REVERSE_REFUSAL_CASES, reverseText, reverseDone);
+
+  // An operator runs the file in autocommit. A CHECK that refuses to re-stage
+  // Claude Opus 5.6 fails the block in section 6 — after both 5.5 rows were
+  // re-opened and every 5.6 preference moved — and the block rolls back whole.
+  const preReverseClean = await c6State(container);
+  const nc = await dockerPsql(container,
+    `ALTER TABLE public.ai_model_catalog ADD CONSTRAINT lane_c6r_nc10 CHECK (id <> '${C6_O56}' OR selectable);`);
+  if (nc.code !== 0) throw new Error(`${tag} (C6R-NC10): could not add the constraint: ${nc.err.trim()}`);
+  try {
+    const injected = await c6State(container);
+    const r = await dockerPsql(container, reverseText);
+    if (r.code === 0 || reverseDone.test(`${r.out}\n${r.err}`)) throw new Error(`${tag} (C6R-NC10): the reversal ACCEPTED a catalog that refuses to re-stage Claude Opus 5.6.`);
+    if (!/violates check constraint "lane_c6r_nc10"/.test(r.err)) throw new Error(`${tag} (C6R-NC10): the reversal failed for the wrong reason:\n${c6Tail(r)}`);
+    assertC6Same("(C6R-NC10) the failed reversal did not roll back completely.", injected, await c6State(container));
+    log("C6R-NC10 OK: run in autocommit, the reversal failed after writing and rolled back whole.");
+  } finally {
+    const undo = await dockerPsql(container, "ALTER TABLE public.ai_model_catalog DROP CONSTRAINT lane_c6r_nc10;");
+    if (undo.code !== 0) throw new Error(`${tag} (C6R-NC10): could not drop the constraint: ${undo.err.trim()}`);
+  }
+  assertC6Same("(C6R-NC10) the control's clean-up did not restore the state.", c6Timeless(preReverseClean), c6Timeless(await c6State(container)));
+
+  const beforeReverse = await c6State(container);
+  // Every row on a Claude 5.6 model when the reversal starts — the racers'
+  // included, which the state capture leaves out — is what it must move back.
+  const onSuccessor = await dbScalar(container,
+    `SELECT count(*)::text FROM public.user_ai_preferences WHERE preferred_model_id IN ('${C6_S56}','${C6_O56}');`);
+  const reversal = await runC6RacedReverse(container, reverseText);
+  const noticed = /reversal complete — .*?, (\d+) preference\(s\) moved back/.exec(reversal.err);
+  if (!noticed || noticed[1] !== onSuccessor) {
+    throw new Error(`${tag}: the reversal reported ${noticed ? noticed[1] : "no count"} preference(s) moved back; ${onSuccessor} were on Claude 5.6.`);
+  }
+  const reverseStamp = await dbScalar(container, `SELECT updated_at::text FROM public.ai_model_catalog WHERE id = '${C6_S55}';`);
+  const afterReverse = await c6State(container);
+  // Every 5.6 preference — the twelve the cutover moved, the two operator rows,
+  // the racers' and the three saved after the cutover — is back on its family's
+  // 5.5 model with its level and created_at. The catalog is the staged one
+  // again, field for field; the guard and everything else are as they were.
+  const reverseFlags = {
+    [C6_S55]: ["true", "true", "true", "50"], [C6_O55]: ["true", "true", "true", "60"],
+    [C6_S56]: ["true", "false", "false", "80"], [C6_O56]: ["true", "false", "false", "90"],
+  };
+  const wantReverse = beforeReverse.map((line) => {
+    const f = line.split("|");
+    if (f[0] === "pref" && C6_REVERSE_MAP[f[2]]) return ["pref", f[1], C6_REVERSE_MAP[f[2]], f[3], f[4], reverseStamp].join("|");
+    if (f[0] === "cat" && reverseFlags[f[1]]) return [...f.slice(0, 5), ...reverseFlags[f[1]], ...f.slice(9, 13), reverseStamp].join("|");
+    return line;
+  }).sort();
+  assertC6Same("the reversal changed something other than the Claude 5.6 preferences and the four Claude rows.", wantReverse, afterReverse);
+  const catalogOnly = (lines) => c6Timeless(lines).filter((line) => line.startsWith("cat|"));
+  assertC6Same("the reversed catalog is not the staged catalog the cutover started from.", catalogOnly(before), catalogOnly(afterReverse));
+  if (c6GuardLines(afterReverse).join("\n") !== guardLines.join("\n")) throw new Error(`${tag}: the reversal changed the guard.`);
+  // The cutover's racers are left out of the state lines; each is checked here,
+  // on the row its own call and the calls after the commit left.
+  const lateFinal = Object.fromEntries(late.map(([n, , , final]) => [n, final]));
+  for (const r of C6_RACERS) {
+    const atReversal = lateFinal[r.n] ?? r.final;
+    const [model, level] = atReversal === "NO_ROW" ? [null, null] : atReversal.split(":");
+    const want = model === null ? "NO_ROW" : `${C6_REVERSE_MAP[model] ?? model}:${level}`;
+    const left = await plState(container, C6_UID(r.n));
+    if (left !== want) throw new Error(`${tag}: after the reversal the account behind ${r.what} holds ${left}, expected ${want}.`);
+  }
+  log(`${tag}: the reversal moved all ${onSuccessor} Claude 5.6 preferences back with their levels — the ${C6_MOVING.length} the cutover moved, ` +
+    "those saved after it and the racers' — restored the staged catalog field for field, and kept the guard.");
+
+  // ── 7. What the reversed state does, and what it refuses ──────────────────
+  const reversedSuite = await runDbSuite(C6_REVERSED_SUITE);
+  if (!reversedSuite.passed) {
+    throw new Error(`${tag}: ${C6_REVERSED_SUITE} fails after the reversal (${reversedSuite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
+  }
+  await runC6UncommittedControls(container, [{
+    id: "C6R-NC11", what: "a second run of the reversal", inject: "",
+    refusal: /the catalog is already reversed \(Claude 5\.5 open, Claude 5\.6 staged\); refusing to run again/,
+  }], reverseText, reverseDone);
+  await runC6UncommittedControls(container, [{
+    id: "C6-NC21", what: "the cutover file again, on the reversed catalog that kept the guard", inject: "",
+    refusal: /3 trigger\(s\) on the two tables; expected exactly the two updated_at triggers/,
+  }], forwardText, forwardDone);
+  log(`${tag}: the reversed-state suite passes; the reversal refuses a second run, and the cutover file refuses the reversed catalog — re-cutting needs a new migration.`);
+
+  // ── 8. What the guard is for, shown on a fixture row ───────────────────────
+  const probe = await dockerPsql(container,
+    `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('${C6_PROBE_MODEL}','google','paperlume-lane-guard-probe',` +
+    "'Guard probe',true,true,990,ARRAY['low','medium','high'],'low','medium',false);");
+  if (probe.code !== 0) throw new Error(`${tag}: could not add the guard-probe row: ${probe.err.trim()}`);
+  try {
+    await runC6GuardControl(container, true);
+    await runC6GuardControl(container, false);
+  } finally {
+    const drop = await dockerPsql(container, `DELETE FROM public.ai_model_catalog WHERE id = '${C6_PROBE_MODEL}';`);
+    if (drop.code !== 0) throw new Error(`${tag}: could not remove the guard-probe row: ${drop.err.trim()}`);
+  }
+
+  // ── 9. Remove the lane's scaffolding, and prove it gone ────────────────────
+  const scaffold = await dockerPsql(container, "DROP SCHEMA lane_c6 CASCADE;");
+  if (scaffold.code !== 0) throw new Error(`${tag}: could not drop its scaffolding: ${scaffold.err.trim()}`);
+  const residue = await dbScalar(container,
+    "SELECT (SELECT count(*) FROM pg_namespace WHERE nspname = 'lane_c6') || '|' || " +
+    "(SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'supabase_migrations.schema_migrations'::regclass) || '|' || " +
+    "(SELECT count(*) FROM pg_class WHERE relname LIKE 'lane_c6%') || '|' || " +
+    "(SELECT count(*) FROM pg_constraint WHERE conname LIKE 'lane_c6%') || '|' || " +
+    `(SELECT count(*) FROM public.ai_model_catalog WHERE id = '${C6_PROBE_MODEL}') || '|' || ` +
+    `(SELECT tgenabled::text FROM pg_trigger WHERE tgname = '${C6_GUARD}');`);
+  if (residue !== "0|0|0|0|0|O") {
+    throw new Error(`${tag}: scaffolding remains (schema|ledger triggers|relations|constraints|probe rows|guard enabled = ${residue}).`);
+  }
+  log(`${tag} OK: ${C6_REFUSAL_CASES.length + C6_ROLLBACK_CASES.length + C6_LOCK_CASES.length + 2} forward and ` +
+    `${C6_REVERSE_REFUSAL_CASES.length + 2} reversal controls, ${C6_RACERS.length} callers racing the cutover and ` +
+    `${C6_REVERSE_RACERS.length} the reversal, populated cutover and reversal exact, suites 037 and the reversed-state ` +
+    "suite pass, and the guard shown closing the stale-save window that is open without it.");
+}
 
 /** Every grant in public and every default-privilege entry, as order-free canonical lines. */
 const SVC_CANONICAL_STATE_SQL = [
@@ -8649,6 +9694,12 @@ async function cmdDbTests() {
     // the Claude 5.6 staging on a populated database, after ten refusal
     // controls. It too runs before the 001D lane for that lane's final reset.
     await runClaude56StagingLane();
+
+    // ANTHROPIC-MODEL-UPGRADE-001D. Resets once to the Claude 5.6 staging
+    // checkpoint, raced and populated: the cutover, its refusal and rollback
+    // controls, and the reviewed reversal in supabase/rollbacks/. It too runs
+    // before the Phase-D lane for that lane's final reset.
+    await runClaude56CutoverLane();
 
     // AI-MODEL-CATALOG-REFRESH-001D (C59). Resets to the staged nine-row
     // baseline and replays forward nine times (once populated, seven refusal

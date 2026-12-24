@@ -389,7 +389,9 @@ SELECT is(
 -- study-record gate and match normalization v1, pinned in section L. Sixteen
 -- since EVIDENCE-RECORDS-001A3 added three more owner-only helpers — quote
 -- location, the FK-PROOF-001 section J rule and the value digest — also pinned
--- in section L. Ordered under the "C" collation so the expected string does not
+-- in section L. Seventeen since ANTHROPIC-MODEL-UPGRADE-001D added the
+-- preference guard's trigger function (C62), owner-only and pinned in suite
+-- 037. Ordered under the "C" collation so the expected string does not
 -- depend on the database's default collation (which sorts `search_papers_short`
 -- first).
 SELECT is(
@@ -404,8 +406,9 @@ SELECT is(
   || 'get_duplicate_papers(), get_keyword_options(uuid,uuid[],integer,integer,text[]), '
   || 'safe_bulk_insert_papers(uuid,jsonb), '
   || 'search_papers(uuid,text,integer,integer), search_papers_short(uuid,text), '
-  || 'set_updated_at(), update_updated_at_column()',
-  'ACL-H1 the SECURITY INVOKER routine inventory in public is exactly the classified sixteen');
+  || 'set_updated_at(), update_updated_at_column(), '
+  || 'user_ai_preferences_require_selectable_model()',
+  'ACL-H1 the SECURITY INVOKER routine inventory in public is exactly the classified seventeen');
 
 SELECT is(
   (SELECT coalesce(string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text), '')

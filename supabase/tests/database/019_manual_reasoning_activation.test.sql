@@ -3,10 +3,11 @@
 -- Owns the database half of migration 20260919075655, which set
 -- `reasoning_selectable = true` on exactly the six catalog rows that existed
 -- then, and granted EXECUTE on `set_current_user_ai_reasoning(text)` to
--- `authenticated`. The OPEN SET has since moved twice — 001A staged three rows
--- closed, and 001D's Phase-D cutover (20261001092335) retired two rows and
--- opened the three replacements — so what this suite asserts is the CURRENT
--- open set of seven, with the grant and the client path unchanged.
+-- `authenticated`. The OPEN SET has since moved — 001A staged three rows
+-- closed, 001D's Phase-D cutover (20261001092335) retired two rows and opened
+-- the three replacements, and the later cutovers section 1 narrates swapped in
+-- GPT-6.2 Sol and Claude 5.6 — so what this suite asserts is the CURRENT open
+-- set of seven, with the grant and the client path unchanged.
 --
 -- ## Where the boundary is
 --
@@ -174,26 +175,31 @@ SELECT plan(83);
 -- seven live models. 002A staged GPT-6.2 Sol closed; 002D's cutover
 -- (20261220215316) then retired GPT-6.1 Sol and opened GPT-6.2 Sol in its place,
 -- so the open set is seven rows again. ANTHROPIC-MODEL-UPGRADE-001B
--- (20261223191923) staged Claude Sonnet 5.6 and Claude Opus 5.6 closed, the only
--- rows that are. Both halves are asserted exactly rather than weakened to a count.
+-- (20261223191923) staged Claude Sonnet 5.6 and Claude Opus 5.6 closed, and
+-- ANTHROPIC-MODEL-UPGRADE-001D (20261224120807) opened both and retired the two
+-- Claude 5.5 rows in place — kept, but closed — so the open set is seven rows
+-- once more and the 5.5 rows are the only closed ones. Both halves are asserted
+-- exactly rather than weakened to a count.
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE reasoning_selectable$$,
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
   'exactly the seven approved models offer manual reasoning');
--- Nothing but the two staged rows is closed, so no row activation opened has
--- since been closed again.
+-- Nothing but the two retired Claude 5.5 rows is closed: their retirement
+-- closed them, and no live row has been closed again.
 SELECT is((SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
             WHERE NOT reasoning_selectable),
-  ARRAY['anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6'],
-  'the only rows closed to manual reasoning are the staged Claude Sonnet 5.6 and Claude Opus 5.6');
+  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
+  'the only rows closed to manual reasoning are the retired Claude Sonnet 5.5 and Claude Opus 5.5');
 
 -- Whole-row identity: `reasoning_selectable` is the only field activation moved,
 -- and Phase D moved only it, `selectable` and `sort_order` on the three
--- replacements; 002D moved the same three on GPT-6.2 Sol, to 70. The vocabulary
--- (order included) and the Automatic matrix are exactly what 001C, 001A and
--- 002A staged.
+-- replacements; 002D moved the same three on GPT-6.2 Sol, to 70, and the Claude
+-- 5.6 cutover on both 5.6 rows, to 50 and 60. Retiring the two 5.5 rows moved
+-- those three and `enabled`, to 150 and 160. The vocabulary (order included)
+-- and the Automatic matrix are exactly what 001C, 001A, 002A and
+-- ANTHROPIC-MODEL-UPGRADE-001B staged.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -207,13 +213,17 @@ SELECT is(
        ARRAY['low','medium','high'],'low','medium',true),
       ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
        ARRAY['low','medium','high'],'low','medium',true),
-      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',true,true,50,
+      ('anthropic/claude-sonnet-5-6','anthropic','claude-sonnet-5-6','Claude Sonnet 5.6',true,true,50,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',true,true,60,
+      ('anthropic/claude-opus-5-6','anthropic','claude-opus-5-6','Claude Opus 5.6',true,true,60,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
       ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',true,true,70,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
-  7, 'all seven rows match their approved metadata as whole rows, all reasoning_selectable');
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
+      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
+      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
+  9, 'all nine rows match their approved metadata as whole rows: seven open to manual reasoning, the two retired Claude 5.5 rows closed');
 
 -- A FUTURE row still starts closed: activation opened rows, not the column.
 SELECT col_default_is('public', 'ai_model_catalog', 'reasoning_selectable', 'false',
@@ -318,11 +328,12 @@ UPDATE public.user_entitlements
 -- The downgraded account: it chose a model and a level while entitled, and has
 -- since lost the capability. Written directly because that history predates
 -- this suite; its row is DORMANT, not deleted, exactly as C33 requires.
--- Names a model that still exists: the FK has NO ON DELETE action, so after the
+-- Names a model that is still live: the FK has NO ON DELETE action, so after the
 -- Phase-D retirement a fixture naming `anthropic/claude-sonnet-5` would be
--- refused with 23503 rather than testing dormancy.
+-- refused with 23503 rather than testing dormancy, and the Claude 5.6 cutover
+-- moved every saved Claude Sonnet 5.5 choice onto Claude Sonnet 5.6.
 INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
-VALUES ('e9000000-0000-0000-0000-000000000004', 'anthropic/claude-sonnet-5-5', 'high');
+VALUES ('e9000000-0000-0000-0000-000000000004', 'anthropic/claude-sonnet-5-6', 'high');
 
 -- A bystander on a pinned model with Automatic reasoning, to prove nothing in
 -- this suite — or in activation — writes anyone else's row.
@@ -336,8 +347,8 @@ VALUES ('e9000000-0000-0000-0000-000000000007', 'google/gemini-3.7-flash');
 -- For each model: pin it, sweep EVERY level it supports (each must save and
 -- leave the model pinned), then sweep every canonical level it does NOT support
 -- (each must be refused and move nothing). Together the two sweeps cover all
--- eight canonical literals for all six models: 48 setter calls through the real
--- client privilege context.
+-- eight canonical literals for all seven models: 56 setter calls through the
+-- real client privilege context.
 
 -- ── Gemini 3.5 Flash: minimal | low | medium | high ─────────────────────────
 SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'google/gemini-3.5-flash'),
@@ -379,35 +390,37 @@ SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['minimal',
   pg_temp.all_refused('google/gemini-3.8-flash', 'high', ARRAY['minimal','off','none','xhigh','max']),
   'Gemini 3.8 Flash REFUSES minimal (and off, none, xhigh, max), and keeps high');
 
--- The three paid rows this suite sweeps are the Phase-D survivors. Claude
+-- The three paid rows this suite sweeps are the three live ones. Claude
 -- Sonnet 5 and GPT-5.6 Terra were swept here until 20261001092335 retired them;
 -- their `off` / `none` first elements went with them, so the three sweeps below
 -- share one five-level vocabulary and all three reject the same three foreign
 -- spellings. Switching between them keeps `max`, which every one of them lists.
+-- Claude Sonnet 5.5 and Claude Opus 5.5 were swept here in turn until
+-- 20261224120807 retired them; their 5.6 replacements list exactly their levels.
 
--- ── Claude Sonnet 5.5: low | medium | high | xhigh | max ────────────────────
-SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'anthropic/claude-sonnet-5-5'),
-  'ok:false', 'switching Gemini 3.8 -> Claude Sonnet 5.5 keeps high, which both list');
+-- ── Claude Sonnet 5.6: low | medium | high | xhigh | max ────────────────────
+SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'anthropic/claude-sonnet-5-6'),
+  'ok:false', 'switching Gemini 3.8 -> Claude Sonnet 5.6 keeps high, which both list');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['low','medium','high','xhigh','max']),
-  pg_temp.all_ok('anthropic/claude-sonnet-5-5', ARRAY['low','medium','high','xhigh','max']),
-  'Claude Sonnet 5.5 accepts low, medium, high, xhigh and max');
+  pg_temp.all_ok('anthropic/claude-sonnet-5-6', ARRAY['low','medium','high','xhigh','max']),
+  'Claude Sonnet 5.6 accepts low, medium, high, xhigh and max');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['off','none','minimal']),
-  pg_temp.all_refused('anthropic/claude-sonnet-5-5', 'max', ARRAY['off','none','minimal']),
-  'Claude Sonnet 5.5 refuses off, none and minimal, and keeps max');
+  pg_temp.all_refused('anthropic/claude-sonnet-5-6', 'max', ARRAY['off','none','minimal']),
+  'Claude Sonnet 5.6 refuses off, none and minimal, and keeps max');
 
--- ── Claude Opus 5.5: low | medium | high | xhigh | max ──────────────────────
-SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'anthropic/claude-opus-5-5'),
-  'ok:false', 'switching Sonnet 5.5 -> Opus 5.5 keeps max, which both list');
+-- ── Claude Opus 5.6: low | medium | high | xhigh | max ──────────────────────
+SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'anthropic/claude-opus-5-6'),
+  'ok:false', 'switching Sonnet 5.6 -> Opus 5.6 keeps max, which both list');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['low','medium','high','xhigh','max']),
-  pg_temp.all_ok('anthropic/claude-opus-5-5', ARRAY['low','medium','high','xhigh','max']),
-  'Claude Opus 5.5 accepts low, medium, high, xhigh and max');
+  pg_temp.all_ok('anthropic/claude-opus-5-6', ARRAY['low','medium','high','xhigh','max']),
+  'Claude Opus 5.6 accepts low, medium, high, xhigh and max');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['off','none','minimal']),
-  pg_temp.all_refused('anthropic/claude-opus-5-5', 'max', ARRAY['off','none','minimal']),
-  'Claude Opus 5.5 refuses off, none and minimal, and keeps max');
+  pg_temp.all_refused('anthropic/claude-opus-5-6', 'max', ARRAY['off','none','minimal']),
+  'Claude Opus 5.6 refuses off, none and minimal, and keeps max');
 
 -- ── GPT-6.2 Sol: low | medium | high | xhigh | max ──────────────────────────
 SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'openai/gpt-6.2-sol'),
-  'ok:false', 'switching Opus 5.5 -> Sol keeps max, which both list');
+  'ok:false', 'switching Opus 5.6 -> Sol keeps max, which both list');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['low','medium','high','xhigh','max']),
   pg_temp.all_ok('openai/gpt-6.2-sol', ARRAY['low','medium','high','xhigh','max']),
   'GPT-6.2 Sol accepts low, medium, high, xhigh and max');
@@ -454,12 +467,12 @@ SELECT is(pg_temp.pair('e9000000-0000-0000-0000-000000000002'), 'NO_ROW',
 SELECT is(pg_temp.set_level('e9000000-0000-0000-0000-000000000004', 'low'),
   'not_entitled', 'a downgraded caller cannot choose a new level for a dormant model');
 SELECT is(pg_temp.pair('e9000000-0000-0000-0000-000000000004'),
-  'anthropic/claude-sonnet-5-5:high', 'the refused call moved nothing');
+  'anthropic/claude-sonnet-5-6:high', 'the refused call moved nothing');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e9000000-0000-0000-0000-000000000004'),
   $q$SELECT reason FROM public.clear_current_user_ai_reasoning()$q$),
   'ok', 'the downgraded caller can still clear the old manual level');
 SELECT is(pg_temp.pair('e9000000-0000-0000-0000-000000000004'),
-  'anthropic/claude-sonnet-5-5:AUTOMATIC', 'cleared to Automatic, dormant model kept');
+  'anthropic/claude-sonnet-5-6:AUTOMATIC', 'cleared to Automatic, dormant model kept');
 
 -- Capability flag set, plan no longer active.
 SELECT is(pg_temp.set_level('e9000000-0000-0000-0000-000000000005', 'high'),
@@ -539,22 +552,23 @@ SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gem
 
 -- The paid rows used to disagree at their FIRST level — Claude spelled it `off`,
 -- Terra `none` — and this block exercised a reset in both directions across
--- that divergence. Phase D retired both rows, and the three replacements share
--- one five-level vocabulary, so a paid-to-paid switch now always KEEPS the
--- level. The reset property itself is unchanged and is exercised below across
--- the boundaries where a real divergence still exists: paid levels Gemini does
--- not list (`xhigh`, `max`), and Google's `minimal`, which no paid row lists.
+-- that divergence. Phase D retired both rows, and the three replacements, like
+-- every paid row opened since, share one five-level vocabulary, so a
+-- paid-to-paid switch now always KEEPS the level. The reset property itself is
+-- unchanged and is exercised below across the boundaries where a real
+-- divergence still exists: paid levels Gemini does not list (`xhigh`, `max`),
+-- and Google's `minimal`, which no paid row lists.
 
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-sonnet-5-5'),
-  'ok:false>anthropic/claude-sonnet-5-5:AUTOMATIC', 'setup: pin Claude Sonnet 5.5');
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-sonnet-5-6'),
+  'ok:false>anthropic/claude-sonnet-5-6:AUTOMATIC', 'setup: pin Claude Sonnet 5.6');
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'max'),
-  'ok>anthropic/claude-sonnet-5-5:max', 'setup: choose manual max on Sonnet 5.5');
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-opus-5-5'),
-  'ok:false>anthropic/claude-opus-5-5:max',
-  'Sonnet 5.5 max -> Opus 5.5: kept, because both Claude rows list max');
+  'ok>anthropic/claude-sonnet-5-6:max', 'setup: choose manual max on Sonnet 5.6');
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-opus-5-6'),
+  'ok:false>anthropic/claude-opus-5-6:max',
+  'Sonnet 5.6 max -> Opus 5.6: kept, because both Claude 5.6 rows list max');
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt-6.2-sol'),
   'ok:false>openai/gpt-6.2-sol:max',
-  'Opus 5.5 max -> Sol: kept across providers, because all three paid rows list max');
+  'Opus 5.6 max -> Sol: kept across providers, because all three live paid rows list max');
 
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'xhigh'),
   'ok>openai/gpt-6.2-sol:xhigh', 'setup: choose manual xhigh on Sol');
@@ -575,9 +589,9 @@ SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gem
   'Sol low -> Gemini 3.5: kept, because 3.5 lists low too');
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'minimal'),
   'ok>google/gemini-3.5-flash:minimal', 'setup: choose manual minimal on Gemini 3.5 Flash');
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-sonnet-5-5'),
-  'ok:true>anthropic/claude-sonnet-5-5:AUTOMATIC',
-  'Gemini 3.5 minimal -> Sonnet 5.5: reset, because no paid row lists minimal');
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-sonnet-5-6'),
+  'ok:true>anthropic/claude-sonnet-5-6:AUTOMATIC',
+  'Gemini 3.5 minimal -> Sonnet 5.6: reset, because no paid row lists minimal');
 
 -- Returning to PaperLume default drops the model AND the level together.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e9000000-0000-0000-0000-000000000006'),

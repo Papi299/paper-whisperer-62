@@ -31,8 +31,14 @@
 --
 -- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) later staged Claude Sonnet 5.6
 -- and Claude Opus 5.6 at 80 and 90, neither selectable nor open to manual
--- reasoning (suite 036). Where §1 counts or lists the whole catalog it sets
--- those two aside by their exact ids, so any OTHER extra row still fails.
+-- reasoning (suite 036). ANTHROPIC-MODEL-UPGRADE-001D (20261224120807) then
+-- opened both at 50 and 60, retired the two Claude 5.5 rows in place at 150 and
+-- 160, and added a preference guard trigger (§3). Where §1 counts the whole
+-- catalog it sets the two 5.6 rows aside by their exact ids, so any OTHER extra
+-- row still fails; its lists and positions name them where they now stand. The
+-- copy frozen in `supabase/tests/catalog_checkpoints/20261223191923/` asserts
+-- the catalog as 001B left it, and `runClaude56StagingLane` runs it at exactly
+-- that migration.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -157,7 +163,7 @@ SELECT plan(45);
 
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 7,
-  'the catalog holds exactly seven rows besides the two staged Claude 5.6 rows');
+  'the catalog holds exactly seven rows besides the two Claude 5.6 rows');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -186,28 +192,27 @@ SELECT is(
        ARRAY['low','medium','high'],'low','medium',true),
       ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
        ARRAY['low','medium','high'],'low','medium',true),
-      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',true,true,50,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',true,true,60,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
-  6, 'the six other rows are exactly as they were before the cutover');
+      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
+      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
+  6, 'the four Gemini rows are exactly as they were before the cutover, both Claude 5.5 rows as 001D retired them');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
-  'the offered list is the seven, GPT-6.2 Sol last where GPT-6.1 Sol was');
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
+  'the offered list is the seven, GPT-6.2 Sol last where GPT-6.1 Sol was and Claude 5.6 where Claude 5.5 was');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE reasoning_selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
   'manual reasoning is open on the same seven');
 SELECT is(
-  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog
-    WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
-  ARRAY[10,20,30,40,50,60,70],
-  'positions run 10 through 70 with no gap');
+  (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
+  ARRAY[10,20,30,40,50,60,70,150,160],
+  'positions run 10 through 70 with no gap, then the retired Claude 5.5 pair at 150 and 160');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. No saved choice names the retired model, and none can
@@ -226,7 +231,7 @@ SELECT is(
        WHERE c.id = p.preferred_model_id
          AND (p.preferred_reasoning_level IS NULL
               OR p.preferred_reasoning_level = ANY (c.reasoning_levels)))),
-  0, 'every saved preference names a live row and a level that row lists');
+  0, 'every saved preference names a catalog row and a level that row lists');
 
 -- Fixtures. 01 entitled, 02 unentitled, 03 entitled but inactive; 04–09 hold a
 -- preference in each of the six shapes the cutover leaves a GPT-6.1 Sol
@@ -278,7 +283,10 @@ SELECT is(pg_temp.errcode_as('service_role', '',
 --
 -- The cutover checked both before writing: NO ACTION is why its DELETE could not
 -- discard a saved choice, and the updated_at triggers are the only thing allowed
--- to move a timestamp on a moved row.
+-- to move a timestamp on a moved row. 001D added a third trigger, the preference
+-- guard (C62): BEFORE INSERT OR UPDATE OF preferred_model_id, it writes nothing
+-- and refuses a signed-in user's write naming a model that is not both enabled
+-- and selectable.
 
 SELECT is(
   (SELECT pg_get_constraintdef(oid) FROM pg_constraint
@@ -293,13 +301,14 @@ SELECT is(
   'false/true', 'and is still checked immediately and validated');
 SELECT is(
   (SELECT string_agg(c.relname || ':' || t.tgname || ':' || t.tgenabled::text || ':' || t.tgtype::text
-                     || ':' || t.tgfoid::regprocedure::text, ',' ORDER BY c.relname)
+                     || ':' || t.tgfoid::regprocedure::text, ',' ORDER BY c.relname, t.tgname)
      FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     WHERE NOT t.tgisinternal
       AND t.tgrelid IN ('public.ai_model_catalog'::regclass, 'public.user_ai_preferences'::regclass)),
   'ai_model_catalog:update_ai_model_catalog_updated_at:O:19:update_updated_at_column(),'
-    'user_ai_preferences:update_user_ai_preferences_updated_at:O:19:update_updated_at_column()',
-  'the two tables carry exactly their enabled BEFORE UPDATE updated_at triggers');
+    'user_ai_preferences:update_user_ai_preferences_updated_at:O:19:update_updated_at_column(),'
+    'user_ai_preferences:user_ai_preferences_require_selectable_model:O:23:user_ai_preferences_require_selectable_model()',
+  'the two tables carry exactly their enabled BEFORE UPDATE updated_at triggers and the enabled 001D preference guard');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 4. A moved preference, in each of its six shapes
@@ -354,9 +363,9 @@ SELECT is(pg_temp.pair('e3500000-0000-0000-0000-000000000007'::uuid),
   'NO_ROW', 'which returns the account to the system default');
 -- The reset rule is the setter's, unchanged: a switch keeps the level only when
 -- the new row lists it.
-SELECT is(pg_temp.step_model('e3500000-0000-0000-0000-000000000008','anthropic/claude-opus-5-5'),
-  'ok:false>anthropic/claude-opus-5-5:xhigh',
-  'a moved xhigh preference keeps xhigh on a switch to Opus 5.5, which lists it');
+SELECT is(pg_temp.step_model('e3500000-0000-0000-0000-000000000008','anthropic/claude-opus-5-6'),
+  'ok:false>anthropic/claude-opus-5-6:xhigh',
+  'a moved xhigh preference keeps xhigh on a switch to Opus 5.6, which lists it');
 SELECT is(pg_temp.step_model('e3500000-0000-0000-0000-000000000009','google/gemini-3.7-flash'),
   'ok:true>google/gemini-3.7-flash:AUTOMATIC',
   'a moved max preference is reset to Automatic on a switch to Gemini 3.7, which does not list max');

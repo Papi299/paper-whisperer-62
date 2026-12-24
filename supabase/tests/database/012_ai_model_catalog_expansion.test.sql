@@ -108,11 +108,16 @@ SELECT plan(53);
 -- Sol row is remains owned by suite 034; the 002D cutover itself by suite 035.
 --
 -- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) then appended TWO staged rows,
--- Claude Sonnet 5.6 at 80 and Claude Opus 5.6 at 90, so the list is NINE rows
--- long while seven are offered. What those rows are, and that nobody can reach
--- them through the setters, is owned by suite 036.
+-- Claude Sonnet 5.6 at 80 and Claude Opus 5.6 at 90, so the list was NINE rows
+-- long while seven were offered. What those rows are is owned by suite 036.
+--
+-- ANTHROPIC-MODEL-UPGRADE-001D (20261224120807) then opened both at 50 and 60,
+-- moved every saved Claude 5.5 preference onto the 5.6 model of the same
+-- family, and retired both Claude 5.5 rows IN PLACE at 150 and 160: kept, but
+-- neither enabled nor selectable. The list is therefore still NINE rows long,
+-- and seven are offered.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 9,
-  'the catalog holds exactly the seven live models and the two staged Claude 5.6 rows');
+  'the catalog holds exactly the seven live models and the two retired Claude 5.5 rows');
 
 -- Ordered by the two keys the Settings control itself orders by (`sort_order`
 -- then `id`), so this is the order a user actually sees in the dropdown.
@@ -120,23 +125,23 @@ SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol',
-        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6'],
-  'catalog ids are provider-qualified and ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5, 6.2 Sol, Sonnet 5.6, Opus 5.6');
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol',
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
+  'catalog ids are provider-qualified and ordered 3.5, 3.6, 3.7, 3.8, Sonnet 5.6, Opus 5.6, 6.2 Sol, Sonnet 5.5, Opus 5.5');
 
 SELECT is(
   (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['gemini-3.5-flash','gemini-3.6-flash','gemini-3.7-flash','gemini-3.8-flash',
-        'claude-sonnet-5-5','claude-opus-5-5','gpt-6.2-sol',
-        'claude-sonnet-5-6','claude-opus-5-6'],
-  'provider model strings are exactly the seven live and two staged models');
+        'claude-sonnet-5-6','claude-opus-5-6','gpt-6.2-sol',
+        'claude-sonnet-5-5','claude-opus-5-5'],
+  'provider model strings are exactly the seven live and two retired models');
 
 SELECT is(
   (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['Gemini 3.5 Flash','Gemini 3.6 Flash','Gemini 3.7 Flash','Gemini 3.8 Flash',
-        'Claude Sonnet 5.5','Claude Opus 5.5','GPT-6.2 Sol',
-        'Claude Sonnet 5.6','Claude Opus 5.6'],
-  'display names are exactly the seven live and two staged labels');
+        'Claude Sonnet 5.6','Claude Opus 5.6','GPT-6.2 Sol',
+        'Claude Sonnet 5.5','Claude Opus 5.5'],
+  'display names are exactly the seven live and two retired labels');
 
 SELECT is(
   (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog),
@@ -153,36 +158,43 @@ SELECT is(
 -- left a permanent gap recording two models no user can ever see again. The
 -- four Google positions are still untouched. 002A appended 80 without moving one,
 -- and 002D moved GPT-6.2 Sol to 70 — the position GPT-6.1 Sol held — when it
--- retired GPT-6.1 Sol, so the list has no gap. ANTHROPIC-MODEL-UPGRADE-001B
--- appended 80 and 90 the same way, without moving one.
+-- retired GPT-6.1 Sol, so the list had no gap. ANTHROPIC-MODEL-UPGRADE-001B
+-- appended 80 and 90 the same way, without moving one, and
+-- ANTHROPIC-MODEL-UPGRADE-001D moved those two rows to 50 and 60 — the
+-- positions the Claude 5.5 rows held — and the retired 5.5 rows to 150 and
+-- 160, after every live row, so the seven live rows still have no gap.
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10,20,30,40,50,60,70,80,90],
-  'sort order is exactly 10 / 20 / 30 / 40 / 50 / 60 / 70 / 80 / 90');
+  ARRAY[10,20,30,40,50,60,70,150,160],
+  'sort order is exactly 10 / 20 / 30 / 40 / 50 / 60 / 70 / 150 / 160');
 
-SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog),
-  'all nine models are enabled');
+SELECT is(
+  (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE NOT enabled),
+  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
+  'every model is enabled except the retired Claude Sonnet 5.5 and Claude Opus 5.5');
 -- `enabled` and `selectable` part company whenever a model is staged — the 001E
 -- paid rows, then the 001A replacements, then GPT-6.2 Sol until 002D opened it,
--- now the two Claude 5.6 rows — and each time the claim here is split into its
--- two exact halves rather than weakened. Both are exact lists, so a live row
--- that silently lost selectability fails the first and a staged row that gained
--- it fails both.
+-- then the two Claude 5.6 rows until ANTHROPIC-MODEL-UPGRADE-001D opened them —
+-- and each time the claim here is split into its two exact halves rather than
+-- weakened. Nothing is staged now, but both halves are still exact lists: the
+-- non-selectable half is the two Claude 5.5 rows that cutover retired in place,
+-- so a live row that silently lost selectability, or a retired row that
+-- regained it, fails both.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','openai/gpt-6.2-sol'],
+        'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
   'exactly the seven live models are selectable');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE NOT selectable),
-  ARRAY['anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6'],
-  'the only non-selectable rows are the staged Claude Sonnet 5.6 and Claude Opus 5.6');
+  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
+  'the only non-selectable rows are the retired Claude Sonnet 5.5 and Claude Opus 5.5');
 SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog WHERE provider = 'google'),
   'all four Google models are selectable');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND selectable),
-  3, 'all three paid models are selectable after the Phase-D and 002D cutovers');
+  3, 'exactly three paid models are selectable after the Phase-D, 002D and Claude 5.6 cutovers');
 
 -- Whole-row identity, so a column cannot drift onto the wrong model while every
 -- individual array above still lines up.
@@ -297,7 +309,7 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000001'),
   $q$SELECT string_agg(id, ',' ORDER BY sort_order, id) FROM public.ai_model_catalog$q$),
-  'google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6',
+  'google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5',
   'an entitled user reads the whole catalog in catalog order');
 
 SELECT is(pg_temp.errcode_as('anon','',
