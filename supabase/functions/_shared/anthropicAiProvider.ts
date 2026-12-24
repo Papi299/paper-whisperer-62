@@ -207,13 +207,23 @@ const ANTHROPIC_DISABLED_THINKING_EFFORT = "low";
  * and C39's whole point is that one provider's transport constants are not
  * evidence about another's.
  *
- * 60 s, because the generation here is hard-bounded: `max_tokens` above caps
- * thinking and answer together at 4096 tokens, so a Sonnet 5 call cannot run
- * long the way an unbounded one could. Supabase documents a 150 s wall-clock
- * and idle limit for hosted Edge Functions, and with a single attempt (below)
- * the worst case is exactly one 60 s wait — leaving 90 s of that envelope for
- * everything else the request does. AI-MULTI-PROVIDER-001F may tune it against
- * a real Production canary; until then nothing measured justifies a larger one.
+ * 60 s, because the generation here is hard-bounded: `max_tokens` in the
+ * request body below caps thinking and answer together at the operation's
+ * ceiling — 4,096 for Analyze, 8,192 for Suggest and, since
+ * ANTHROPIC-MODEL-UPGRADE-001D (D6), 8,192 for Analyze on Claude Sonnet 5.6
+ * and Claude Opus 5.6 at `max` — so a call cannot run long the way an unbounded
+ * one could. Supabase documents a 150 s request idle timeout for hosted Edge
+ * Functions, and with a single attempt (below) the worst case is one 60 s wait
+ * plus a few seconds either side, well inside it.
+ *
+ * Kept at 60 s when D6 doubled that one ceiling, on the 001C Production
+ * canaries: the slowest Claude 5.6 call took 12.0 s for 2,134 output tokens,
+ * and a least-squares fit per model puts a full 8,192 tokens at about 44 s on
+ * Sonnet 5.6 and 60 s on Opus 5.6. An Opus 5.6 Analyze at `max` that writes
+ * close to the whole ceiling can therefore end as a timeout — refunded, like
+ * every failed Analyze — rather than an answer. No measured call came near
+ * that; the planned 001E rollout canary on Opus 5.6 at `max` flags any call
+ * over 45 s, and a larger timeout is what that evidence would have to justify.
  */
 export const ANTHROPIC_PROVIDER_TIMEOUT_MS = 60_000;
 
@@ -313,10 +323,12 @@ export function buildAnthropicRequestBody(
 
   const body: Record<string, unknown> = {
     model: model.providerModel,
-    // PaperLume's hard ceiling for THIS operation, bounding thinking and answer
-    // together. It arrives from the caller rather than being a constant here,
-    // because how much room an answer needs is the operation's knowledge and an
-    // adapter that guessed would be guessing about Projects and Tags.
+    // PaperLume's hard ceiling for THIS request, bounding thinking and answer
+    // together: the operation's, or the reviewed exception for this model at
+    // this level (`resolveAiOutputCeiling`, D6). It arrives from the caller
+    // rather than being a constant here, because how much room an answer needs
+    // is the operation's knowledge and an adapter that guessed would be
+    // guessing about Projects and Tags.
     max_tokens: policy.maxOutputTokens,
     system: request.systemInstruction,
     messages: [{ role: "user", content: request.userContent }],

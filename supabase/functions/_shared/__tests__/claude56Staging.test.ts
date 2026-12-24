@@ -44,7 +44,15 @@ const NOW = new Date("2026-12-24T12:00:00Z");
 const OPERATIONS = ["analyze", "suggest"] as const;
 const LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 const AUTOMATIC: Record<AiOperation, string> = { analyze: "low", suggest: "medium" };
-const CEILING: Record<AiOperation, number> = { analyze: 4096, suggest: 8192 };
+// The output ceiling each request in this suite must carry: 4,096 for Analyze
+// and 8,192 for Suggest, except Analyze at `max` on these two models, which
+// ANTHROPIC-MODEL-UPGRADE-001D (D6) raised to 8,192. Literals rather than the
+// policy's own tables, so a change there has to be made here too.
+const CLAUDE_56_MODELS: ReadonlySet<string> = new Set(["claude-sonnet-5-6", "claude-opus-5-6"]);
+function ceiling(providerModel: string, operation: AiOperation, effort: string | null): number {
+  if (operation === "suggest") return 8192;
+  return CLAUDE_56_MODELS.has(providerModel) && effort === "max" ? 8192 : 4096;
+}
 
 interface StagedModel {
   id: string;
@@ -290,7 +298,7 @@ function expectedBody(providerModel: string, operation: AiOperation, effort: str
   const schema = operation === "analyze" ? ANALYZE_JSON_SCHEMA : SUGGEST_JSON_SCHEMA;
   return {
     model: providerModel,
-    max_tokens: CEILING[operation],
+    max_tokens: ceiling(providerModel, operation, effort),
     system: REQUESTS[operation].systemInstruction,
     messages: [{ role: "user", content: REQUESTS[operation].userContent }],
     output_config: {
