@@ -16,8 +16,11 @@
 // that shape rather than what any deployment's catalog currently contains.
 import { describe, it, expect } from "vitest";
 import {
+  AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS,
   AI_OPERATION_MAX_OUTPUT_TOKENS,
+  AI_OUTPUT_CEILING_EXCEPTIONS,
   formatReasoningPolicyLog,
+  resolveAiOutputCeiling,
   resolveAiReasoningPolicy,
   type AiOperation,
 } from "../aiReasoningPolicy.ts";
@@ -74,6 +77,13 @@ const SONNET_55 = {
 };
 const OPUS_55 = { ...SONNET_55, provider_model: "claude-opus-5-5" };
 const SOL = { ...SONNET_55, provider: "openai", provider_model: "gpt-6.1-sol" };
+
+// ANTHROPIC-MODEL-UPGRADE-001D — the two Claude 5.6 rows as migration
+// 20261224120807 opens them, and GPT-6.2 Sol as it stands beside them: the same
+// five levels and the same Automatic policy as the rows above.
+const SONNET_56 = { ...SONNET_55, provider_model: "claude-sonnet-5-6" };
+const OPUS_56 = { ...SONNET_55, provider_model: "claude-opus-5-6" };
+const SOL_62 = { ...SOL, provider_model: "gpt-6.2-sol" };
 
 type Row = Record<string, unknown> | null;
 
@@ -471,6 +481,208 @@ describe("the per-operation output ceiling", () => {
         expect(decision.policy.maxOutputTokens).toBe(expected);
       }
     }
+  });
+});
+
+// ══ 5b. The one reviewed exception — ANTHROPIC-MODEL-UPGRADE-001D (D6) ═════
+//
+// Analyze at a RESOLVED `max` on Claude Sonnet 5.6 or Claude Opus 5.6 gets 8192
+// tokens. Every other cell keeps the per-operation default. The expected
+// numbers below are literals, never the module's own tables, so widening or
+// moving the exception fails here.
+
+describe("the Claude 5.6 Analyze `max` ceiling (D6)", () => {
+  const EXPECTED: Record<AiOperation, Record<string, number>> = {
+    analyze: { low: 4096, medium: 4096, high: 4096, xhigh: 4096, max: 8192 },
+    suggest: { low: 8192, medium: 8192, high: 8192, xhigh: 8192, max: 8192 },
+  };
+  const CLAUDE_56 = [
+    ["claude-sonnet-5-6", SONNET_56],
+    ["claude-opus-5-6", OPUS_56],
+  ] as const;
+  const OPERATIONS = ["analyze", "suggest"] as const;
+
+  it("is 8192, and is the only exception either operation has", () => {
+    expect(AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS).toBe(8192);
+    expect(AI_OUTPUT_CEILING_EXCEPTIONS).toEqual({
+      analyze: [
+        { provider: "anthropic", providerModel: "claude-sonnet-5-6", level: "max", maxOutputTokens: 8192 },
+        { provider: "anthropic", providerModel: "claude-opus-5-6", level: "max", maxOutputTokens: 8192 },
+      ],
+      suggest: [],
+    });
+    // The defaults themselves did not move.
+    expect(AI_OPERATION_MAX_OUTPUT_TOKENS).toEqual({ analyze: 4096, suggest: 8192 });
+  });
+
+  it("is frozen at every level, so nothing at runtime can add or widen a cell", () => {
+    expect(Object.isFrozen(AI_OUTPUT_CEILING_EXCEPTIONS)).toBe(true);
+    expect(Object.isFrozen(AI_OUTPUT_CEILING_EXCEPTIONS.analyze)).toBe(true);
+    expect(Object.isFrozen(AI_OUTPUT_CEILING_EXCEPTIONS.suggest)).toBe(true);
+    for (const exception of AI_OUTPUT_CEILING_EXCEPTIONS.analyze) {
+      expect(Object.isFrozen(exception)).toBe(true);
+    }
+  });
+
+  it.each(
+    CLAUDE_56.flatMap(([model, row]) =>
+      OPERATIONS.flatMap((operation) => STAGED_LEVELS.map((level) => [model, operation, level, row] as const)),
+    ),
+  )("%s: %s at manual `%s`", async (model, operation, level, row) => {
+    const sel = selection("anthropic", model, { reasoningPreference: level as AiReasoningLevel });
+    const { decision, warns } = await resolve(operation, sel, { row });
+    expect(decision.source).toBe("manual");
+    expect(levelOf(decision)).toBe(level);
+    expect(decision.policy.maxOutputTokens).toBe(EXPECTED[operation][level]);
+    expect(warns).toEqual([]);
+  });
+
+  it.each(CLAUDE_56)("%s on Automatic keeps the defaults: Analyze low, Suggest medium", async (model, row) => {
+    const sel = selection("anthropic", model);
+    const analyze = await resolve("analyze", sel, { row });
+    const suggest = await resolve("suggest", sel, { row });
+    expect([analyze.decision.source, levelOf(analyze.decision), analyze.decision.policy.maxOutputTokens]).toEqual([
+      "automatic",
+      "low",
+      4096,
+    ]);
+    expect([suggest.decision.source, levelOf(suggest.decision), suggest.decision.policy.maxOutputTokens]).toEqual([
+      "automatic",
+      "medium",
+      8192,
+    ]);
+  });
+
+  it.each(CLAUDE_56)("%s: a RESOLVED `max` is enough, whoever chose it", async (model, row) => {
+    // No catalog row states an Automatic `max` today. If one ever did, the
+    // request it sends is the request a manual `max` sends, so its ceiling is
+    // the same: `source` is not an input.
+    const autoMax = { ...row, auto_analyze_reasoning_level: "max" };
+    const automatic = await resolve("analyze", selection("anthropic", model), { row: autoMax });
+    expect([automatic.decision.source, automatic.decision.reason, levelOf(automatic.decision)]).toEqual([
+      "automatic",
+      null,
+      "max",
+    ]);
+    expect(automatic.decision.policy.maxOutputTokens).toBe(8192);
+
+    // …including when Automatic replaces a saved level the row does not list.
+    const stale = await resolve("analyze", selection("anthropic", model, { reasoningPreference: "off" }), {
+      row: autoMax,
+    });
+    expect([stale.decision.source, stale.decision.reason, levelOf(stale.decision)]).toEqual([
+      "automatic",
+      "manual_level_unsupported",
+      "max",
+    ]);
+    expect(stale.decision.policy.maxOutputTokens).toBe(8192);
+  });
+
+  it.each(CLAUDE_56)("%s: a saved `max` the row no longer lists runs at Automatic, with its ceiling", async (model, row) => {
+    const withoutMax = { ...row, reasoning_levels: ["low", "medium", "high", "xhigh"] };
+    const sel = selection("anthropic", model, { reasoningPreference: "max" });
+    const { decision, warns } = await resolve("analyze", sel, { row: withoutMax });
+    expect([decision.source, decision.reason, levelOf(decision)]).toEqual([
+      "automatic",
+      "manual_level_unsupported",
+      "low",
+    ]);
+    expect(decision.policy.maxOutputTokens).toBe(4096);
+    expect(warns).toEqual([
+      `test-op reasoning_policy_fallback reason=manual_level_unsupported provider=anthropic model=${model}`,
+    ]);
+  });
+
+  it.each(
+    CLAUDE_56.flatMap(([model, row]) =>
+      (
+        [
+          ["a catalog read error", { row: null, error: { message: "boom" } }],
+          ["a throwing client", { throws: true }],
+          ["a missing catalog row", { row: null }],
+          ["a malformed level list", { row: { ...row, reasoning_levels: "low,max" } }],
+          ["a row the filter did not filter", { row: { ...row, provider_model: "claude-opus-5-5" } }],
+        ] as const
+      ).map(([why, options]) => [model, why, options] as const),
+    ),
+  )("%s: a saved `max` on %s takes provider_default and the default ceiling", async (model, _why, options) => {
+    // The emergency path states no level, so it can never match the exception,
+    // whatever was saved.
+    const sel = selection("anthropic", model, { reasoningPreference: "max" });
+    const analyze = await resolve("analyze", sel, options as HarnessOptions);
+    const suggest = await resolve("suggest", sel, options as HarnessOptions);
+    expect(analyze.decision.policy).toEqual({ reasoning: { kind: "provider_default" }, maxOutputTokens: 4096 });
+    expect(suggest.decision.policy).toEqual({ reasoning: { kind: "provider_default" }, maxOutputTokens: 8192 });
+  });
+
+  it.each(
+    CLAUDE_56.flatMap(([model, row]) =>
+      (
+        [
+          ["an uncanonical Automatic level", { ...row, auto_analyze_reasoning_level: "ludicrous" }],
+          ["no stated Automatic policy", { ...row, auto_analyze_reasoning_level: null }],
+        ] as const
+      ).map(([why, broken]) => [model, why, broken] as const),
+    ),
+  )("%s with %s: only a request that needs Automatic falls back", async (model, _why, broken) => {
+    // A valid manual level is decided before the Automatic column is read, so a
+    // saved `max` the row lists is still honoured, with its ceiling…
+    const manual = await resolve("analyze", selection("anthropic", model, { reasoningPreference: "max" }), {
+      row: broken,
+    });
+    expect([manual.decision.source, levelOf(manual.decision), manual.decision.policy.maxOutputTokens]).toEqual([
+      "manual",
+      "max",
+      8192,
+    ]);
+    // …while Automatic, which needs that column, takes provider_default and the default.
+    const automatic = await resolve("analyze", selection("anthropic", model), { row: broken });
+    expect(automatic.decision.policy).toEqual({ reasoning: { kind: "provider_default" }, maxOutputTokens: 4096 });
+  });
+
+  it.each([
+    ["Claude Sonnet 5.5", "anthropic", { ...SONNET_55 }],
+    ["Claude Opus 5.5", "anthropic", { ...OPUS_55 }],
+    ["GPT-6.2 Sol", "openai", { ...SOL_62 }],
+    ["another provider serving a same-named model", "openai", { ...SONNET_56, provider: "openai" }],
+    ["a dated snapshot", "anthropic", { ...SONNET_56, provider_model: "claude-sonnet-5-6-20261223" }],
+    ["a case variant", "anthropic", { ...OPUS_56, provider_model: "Claude-Opus-5-6" }],
+    ["a padded name", "anthropic", { ...OPUS_56, provider_model: "claude-opus-5-6 " }],
+  ])("keeps 4096 for Analyze at `max` on %s", async (_label, provider, row) => {
+    const sel = selection(provider, row.provider_model, { reasoningPreference: "max" });
+    const { decision } = await resolve("analyze", sel, { row });
+    // The level itself is honoured: only the ceiling is withheld.
+    expect([decision.source, levelOf(decision)]).toEqual(["manual", "max"]);
+    expect(decision.policy.maxOutputTokens).toBe(4096);
+  });
+
+  it("decides from the operation, the exact model and the resolved level alone", () => {
+    const sonnet = { provider: "anthropic", providerModel: "claude-sonnet-5-6" };
+    const opus = { provider: "anthropic", providerModel: "claude-opus-5-6" };
+    const max = { kind: "level", level: "max" } as const;
+    expect(resolveAiOutputCeiling("analyze", sonnet, max)).toBe(8192);
+    expect(resolveAiOutputCeiling("analyze", opus, max)).toBe(8192);
+    expect(resolveAiOutputCeiling("suggest", sonnet, max)).toBe(8192);
+    expect(resolveAiOutputCeiling("analyze", sonnet, { kind: "level", level: "xhigh" })).toBe(4096);
+    expect(resolveAiOutputCeiling("analyze", opus, { kind: "provider_default" })).toBe(4096);
+    expect(resolveAiOutputCeiling("analyze", { provider: "google", providerModel: "claude-opus-5-6" }, max)).toBe(4096);
+    expect(resolveAiOutputCeiling("analyze", { provider: "anthropic", providerModel: "gemini-3.8-flash" }, max)).toBe(
+      4096,
+    );
+  });
+
+  it("states the raised ceiling in the bounded log line", async () => {
+    const sel = selection("anthropic", "claude-opus-5-6", { reasoningPreference: "max" });
+    const { decision } = await resolve("analyze", sel, { row: OPUS_56 });
+    expect(formatReasoningPolicyLog("analyze-paper", "analyze", decision)).toBe(
+      "analyze-paper reasoning_policy operation=analyze source=manual level=max max_output_tokens=8192",
+    );
+    const xhigh = await resolve("analyze", selection("anthropic", "claude-opus-5-6", { reasoningPreference: "xhigh" }), {
+      row: OPUS_56,
+    });
+    expect(formatReasoningPolicyLog("analyze-paper", "analyze", xhigh.decision)).toBe(
+      "analyze-paper reasoning_policy operation=analyze source=manual level=xhigh max_output_tokens=4096",
+    );
   });
 });
 

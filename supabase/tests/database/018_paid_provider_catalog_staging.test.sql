@@ -25,7 +25,7 @@
 -- `off` and `none` left the catalog with the rows that carried them, and that
 -- the setter treats both retired ids as models that never existed — while the
 -- Google rows, the entitlement gate and the client grant posture are untouched.
--- The seven-row final list is owned by 012; the cutover's own mechanics,
+-- The nine-row final list is owned by 012; the cutover's own mechanics,
 -- including the preference mapping, are owned by 029 and by
 -- `runCatalogCutoverLane` in `scripts/e2e-local.mjs`.
 --
@@ -67,7 +67,8 @@
 -- proves that at replay. AI-MANUAL-REASONING-001 (20260919075655) later set
 -- `reasoning_selectable = true` on these two rows and the four Google rows and
 -- granted `set_current_user_ai_reasoning`. The whole-row assertions below
--- therefore carry `true` for that flag, and everything else about manual
+-- therefore carry `true` for that flag on every live row (the two retired
+-- Claude 5.5 rows carry `false`), and everything else about manual
 -- reasoning — which rows are open, who may call the setter, and every level of
 -- both paid models through the real client path — is owned by suite 019.
 --
@@ -159,45 +160,53 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- GPT-6.2 Sol beside GPT-6.1 Sol, and 002D's cutover (20261220215316) retired
 -- GPT-6.1 Sol in its favour (suites 034 and 035), so the OpenAI set is one row.
 -- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) staged Claude Sonnet 5.6 and
--- Claude Opus 5.6 beside the two models they are meant to replace (suite 036).
+-- Claude Opus 5.6 beside the two models they were meant to replace (suite 036),
+-- and the Claude 5.6 cutover, ANTHROPIC-MODEL-UPGRADE-001D (20261224120807),
+-- opened both and retired the two Claude 5.5 rows IN PLACE, so the Anthropic
+-- set is still those four rows: two open, two retired.
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'anthropic'$$,
   ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6'],
-  'the anthropic rows are exactly the two Claude 5.5 models and the two staged Claude 5.6 models');
+  'the anthropic rows are exactly the two open Claude 5.6 models and the two retired Claude 5.5 models');
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE provider = 'openai'$$,
   ARRAY['openai/gpt-6.2-sol'],
   'the openai row is exactly GPT-6.2 Sol, which replaced GPT-6.1 Sol');
 
 -- The provider/provider_model pair is what the adapter actually sends, so it is
--- asserted exactly rather than by pattern — now for the successors.
-SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'anthropic/claude-sonnet-5-5'),
-  'claude-sonnet-5-5', 'the Sonnet successor sends provider model claude-sonnet-5-5');
-SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'anthropic/claude-opus-5-5'),
-  'claude-opus-5-5', 'the Opus row sends provider model claude-opus-5-5');
+-- asserted exactly rather than by pattern — now for the successors. On the
+-- Anthropic side those are now Claude Sonnet 5.6 and Claude Opus 5.6: the
+-- Claude 5.6 cutover retired the 5.5 pair, whose rows section 2 pins whole, in
+-- their retired state.
+SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'anthropic/claude-sonnet-5-6'),
+  'claude-sonnet-5-6', 'the current Sonnet successor sends provider model claude-sonnet-5-6');
+SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'anthropic/claude-opus-5-6'),
+  'claude-opus-5-6', 'the current Opus row sends provider model claude-opus-5-6');
 -- On the OpenAI side the successor is now GPT-6.2 Sol: Terra's own successor,
 -- GPT-6.1 Sol, was retired by 002D.
 SELECT is((SELECT provider_model FROM public.ai_model_catalog WHERE id = 'openai/gpt-6.2-sol'),
   'gpt-6.2-sol', 'the OpenAI successor sends provider model gpt-6.2-sol');
-SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'anthropic/claude-sonnet-5-5'),
-  'Claude Sonnet 5.5', 'the Sonnet successor carries its approved label');
+SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'anthropic/claude-sonnet-5-6'),
+  'Claude Sonnet 5.6', 'the current Sonnet successor carries its approved label');
 SELECT is((SELECT display_name FROM public.ai_model_catalog WHERE id = 'openai/gpt-6.2-sol'),
   'GPT-6.2 Sol', 'the OpenAI successor carries its approved label');
 
--- ── enabled AND selectable, on every paid row that remains ─────────────────
+-- ── enabled AND selectable, on every live paid row ─────────────────────────
 -- `enabled` is still asserted separately from `selectable` because they still
 -- mean different things: `enabled` is what makes a saved preference ROUTABLE,
 -- `selectable` is what lets a user acquire that preference in the first place.
 -- Phase D made both true for every paid row at once. Staged GPT-6.2 Sol was the
--- one exception until 002D opened it; the two Claude 5.6 rows 001B staged are
--- now the only exceptions, named here rather than allowed for.
-SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog
-            WHERE provider <> 'google'),
-  'every remaining paid model is enabled, so a saved preference for one is routable');
-SELECT ok((SELECT bool_and(selectable = (id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')))
+-- one exception until 002D opened it, and the two Claude 5.6 rows 001B staged
+-- were the next, until the Claude 5.6 cutover opened them. That cutover retired
+-- the two Claude 5.5 rows in place with both flags false, so those two are now
+-- the only exceptions, to both flags, named here rather than allowed for.
+SELECT ok((SELECT bool_and(enabled = (id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')))
              FROM public.ai_model_catalog WHERE provider <> 'google'),
-  'every paid model but the staged Claude Sonnet 5.6 and Claude Opus 5.6 is selectable, and those two are not');
+  'every paid model but the retired Claude Sonnet 5.5 and Claude Opus 5.5 is enabled, so a saved preference for one is routable, and those two are not');
+SELECT ok((SELECT bool_and(selectable = (id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')))
+             FROM public.ai_model_catalog WHERE provider <> 'google'),
+  'every paid model but the retired Claude Sonnet 5.5 and Claude Opus 5.5 is selectable, and those two are not');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. The C41 reasoning metadata, exactly and in order
@@ -223,9 +232,9 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- The successors' lists, in order. Both providers converged on the same five
 -- effort levels, which is why the first-element divergence above is gone.
 SELECT is((SELECT reasoning_levels FROM public.ai_model_catalog
-            WHERE id = 'anthropic/claude-sonnet-5-5'),
+            WHERE id = 'anthropic/claude-sonnet-5-6'),
   ARRAY['low','medium','high','xhigh','max'],
-  'Claude Sonnet 5.5 reasoning levels are low/medium/high/xhigh/max, in order');
+  'Claude Sonnet 5.6 reasoning levels are low/medium/high/xhigh/max, in order');
 SELECT is((SELECT reasoning_levels FROM public.ai_model_catalog
             WHERE id = 'openai/gpt-6.2-sol'),
   ARRAY['low','medium','high','xhigh','max'],
@@ -240,10 +249,11 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
   0, 'no paid row offers off, none or Google''s minimal');
 
 -- ── Automatic: the per-operation levels PaperLume chose ────────────────────
--- The retired rows' Automatic Analyze levels were the two provider-rejected
+-- The rows Phase D deleted had Automatic Analyze at the two provider-rejected
 -- values; every successor uses the lowest tier it really offers. The count is
--- five: the three live paid rows and the two staged Claude 5.6 rows, which
--- carry the same policy so that activating them changes no Automatic level.
+-- five: the three live paid rows and the two Claude 5.5 rows the Claude 5.6
+-- cutover retired in place, which keep their policy. The 5.6 rows were staged
+-- with that same policy, so opening them changed no Automatic level.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND auto_analyze_reasoning_level = 'low'),
   5, 'Automatic Analyze is low on every remaining paid model');
@@ -257,19 +267,25 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 
 -- Whole-row identity, so a column cannot drift onto the wrong model while every
 -- individual assertion above still lines up. Suite 029 owns the full seven-row
--- form; here it is scoped to the paid rows that replaced this suite's subjects.
+-- form; here it is scoped to the paid rows that replaced this suite's subjects:
+-- the three live ones, and the two Claude 5.5 rows as the Claude 5.6 cutover
+-- retired them — every flag false, at 150 and 160, all else unchanged.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',
+      ('anthropic/claude-sonnet-5-6','anthropic','claude-sonnet-5-6','Claude Sonnet 5.6',
        true,true,50,ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',
+      ('anthropic/claude-opus-5-6','anthropic','claude-opus-5-6','Claude Opus 5.6',
        true,true,60,ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
       ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',
-       true,true,70,ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
-  3, 'each remaining paid row matches its approved metadata as a whole row');
+       true,true,70,ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
+      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',
+       false,false,150,ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
+      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',
+       false,false,160,ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
+  5, 'each paid row, live or retired, matches its approved metadata as a whole row');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 3. The four Google rows are exactly as they were
@@ -311,7 +327,7 @@ SELECT ok((SELECT min(sort_order) FROM public.ai_model_catalog WHERE provider <>
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences), 0,
   'the migrations created no user preference row');
 -- On a fresh replay there is nothing to migrate, so this is the structural
--- half: no preference can reference a retired model, because the FK would have
+-- half: no preference can reference a deleted model, because the FK would have
 -- refused it and Phase D proved zero references before deleting the rows. The
 -- POPULATED case — a saved preference at every old level, migrated to its
 -- successor — is proved by `runCatalogCutoverLane` in `scripts/e2e-local.mjs`.
@@ -380,8 +396,8 @@ SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
 -- And each successor IS accepted for the same entitled caller, which is what
 -- makes the refusals above about the retirement rather than about the caller.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-5')$q$),
-  'ok', 'the setter accepts the Sonnet successor for an entitled caller');
+  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-6')$q$),
+  'ok', 'the setter accepts the current Sonnet successor for an entitled caller');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000001'),
   $q$SELECT reason FROM public.set_current_user_ai_model('openai/gpt-6.2-sol')$q$),
   'ok', 'the setter accepts the current OpenAI successor for an entitled caller');
@@ -397,12 +413,12 @@ SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
 INSERT INTO auth.users (id, email) VALUES
   ('e8000000-0000-0000-0000-000000000002','suite018-unentitled@paperlume.test');
 
--- Asserted against a model that EXISTS, so the refusal is attributable to
--- entitlement rather than to the retirement: a retired id would be refused for
--- the wrong reason and prove nothing about the gate.
+-- Asserted against a model that EXISTS and is open, so the refusal is
+-- attributable to entitlement rather than to the retirement: a retired id would
+-- be refused for the wrong reason and prove nothing about the gate.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000002'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-5')$q$),
-  'not_entitled', 'an unentitled caller is refused Claude Sonnet 5.5 as not entitled');
+  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-6')$q$),
+  'not_entitled', 'an unentitled caller is refused Claude Sonnet 5.6 as not entitled');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000002'),
   $q$SELECT saved::text FROM public.set_current_user_ai_model('openai/gpt-6.2-sol')$q$),
   'false', 'an unentitled caller cannot save GPT-6.2 Sol either');
@@ -426,8 +442,8 @@ SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
 -- pinned by the Vitest suites for `_shared/aiModelSelection.ts`.
 
 INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
-VALUES ('e8000000-0000-0000-0000-000000000001', 'anthropic/claude-sonnet-5-5')
-ON CONFLICT (user_id) DO UPDATE SET preferred_model_id = 'anthropic/claude-sonnet-5-5';
+VALUES ('e8000000-0000-0000-0000-000000000001', 'anthropic/claude-sonnet-5-6')
+ON CONFLICT (user_id) DO UPDATE SET preferred_model_id = 'anthropic/claude-sonnet-5-6';
 
 SELECT is(
   (SELECT c.provider_model
@@ -435,8 +451,8 @@ SELECT is(
      JOIN public.ai_model_catalog c ON c.id = p.preferred_model_id
     WHERE p.user_id = 'e8000000-0000-0000-0000-000000000001'
       AND c.enabled),
-  'claude-sonnet-5-5',
-  'a saved Sonnet 5.5 preference resolves to a routable provider model');
+  'claude-sonnet-5-6',
+  'a saved Sonnet 5.6 preference resolves to a routable provider model');
 
 -- And it is selectable as well as routable: after Phase D the two flags agree
 -- for every paid row, which is what the cutover completed.
@@ -478,7 +494,7 @@ SELECT is(pg_temp.errcode_as('anon','',
 -- "the grant refused it". The grant check fires before any row is examined, and
 -- naming a live row is what makes that unambiguous.
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000001'),
-  $q$UPDATE public.ai_model_catalog SET selectable = false WHERE id = 'anthropic/claude-sonnet-5-5'$q$),
+  $q$UPDATE public.ai_model_catalog SET selectable = false WHERE id = 'anthropic/claude-sonnet-5-6'$q$),
   '42501',
   'an entitled user cannot close a paid model by writing the catalog');
 -- And cannot bring a retired one back, which is the Phase-D-specific form.

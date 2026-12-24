@@ -1,29 +1,32 @@
--- ANTHROPIC-MODEL-UPGRADE-001B suite 036: Claude Sonnet 5.6 and Claude Opus 5.6,
--- staged.
+-- ANTHROPIC-MODEL-UPGRADE-001B suite 036: Claude Sonnet 5.6 and Claude Opus 5.6.
 --
--- Owns the two rows 20261223191923 inserted: what they are, that staging them
--- moved nothing a user can see or choose, and that no client role can reach
--- them. The older catalog suites keep their own subjects — 012 still owns the
--- catalog as a list, 018 the paid-provider family, 019 manual reasoning, and
--- 028/029/034/035 what the 001 and 002 refreshes left, each setting these two
--- rows aside by their exact ids.
+-- Owns the two rows 20261223191923 inserted: what they are, and that no client
+-- role can point an account at either except through the setters. The older
+-- catalog suites keep their own subjects — 012 still owns the catalog as a
+-- list, 018 the paid-provider family, 019 manual reasoning, and 028/029/034/035
+-- what the 001 and 002 refreshes left.
 --
--- ## The property this suite exists to defend
+-- ## Staged, then opened
 --
--- Both rows are ENABLED, because a canary has to route to them, and both are
--- refused at every client entry point: the model setter, the reasoning setter,
--- and a direct write to either table. So only an operator can point an account
--- at one — the acceptance-account path in docs/deployment.md §18.
+-- 20261223191923 staged both rows ENABLED, so a canary could route to them, and
+-- refused them at every client entry point: the model setter, the reasoning
+-- setter, and a direct write to either table — so only an operator could point
+-- an account at one, the acceptance-account path in docs/deployment.md §18.
+-- ANTHROPIC-MODEL-UPGRADE-001D (20261224120807) then opened both at 50 and 60,
+-- where Claude Sonnet 5.5 and Claude Opus 5.5 stood, moved every saved 5.5
+-- preference onto the 5.6 model of its family at its own level, and retired
+-- both 5.5 rows in place at 150 and 160. The staging gates in §3–§5 are
+-- therefore historical: this suite asserts their inverted form. The staged form
+-- itself, every gate included, is asserted by the unedited copy of this file in
+-- `supabase/tests/catalog_checkpoints/20261223191923/`.
 --
--- When a later cutover opens the rows, §3, §4 and §5 are what must change with
--- it, and this file is frozen under supabase/tests/catalog_checkpoints/ first.
---
--- What a replay against an EMPTY database cannot show — that the migration
--- leaves real preferences, entitlements, counters, credits, internal access and
--- telemetry alone, and that it refuses a catalog it was not reviewed against —
+-- What a replay against an EMPTY database cannot show — that the staging left
+-- real preferences, entitlements, counters, credits, internal access and
+-- telemetry alone, and that it refused a catalog it was not reviewed against —
 -- is proved by the populated lane in `scripts/e2e-local.mjs`
--- (`runClaude56StagingLane`), which then runs this same file on that populated
--- database. Nothing here may therefore assume an empty table.
+-- (`runClaude56StagingLane`), which then runs that frozen copy on the populated
+-- database at exactly that migration. Nothing here may therefore assume an
+-- empty table.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -108,25 +111,27 @@ $hlp$;
 SELECT plan(55);
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 1. The two staged rows, exactly
+-- 1. The two rows, exactly
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- Identity and reasoning metadata are what 001B staged; the two flags and the
+-- sort position are what 001D changed, and nothing else.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
         = ('anthropic/claude-sonnet-5-6','anthropic','claude-sonnet-5-6','Claude Sonnet 5.6',
-           true,false,80,ARRAY['low','medium','high','xhigh','max'],'low','medium',false)),
-  1, 'Claude Sonnet 5.6 is staged exactly as reviewed: enabled, not selectable, reasoning closed, at 80');
+           true,true,50,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
+  1, 'Claude Sonnet 5.6 is open exactly as approved: enabled, selectable, reasoning open, at 50');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
         = ('anthropic/claude-opus-5-6','anthropic','claude-opus-5-6','Claude Opus 5.6',
-           true,false,90,ARRAY['low','medium','high','xhigh','max'],'low','medium',false)),
-  1, 'Claude Opus 5.6 is staged exactly as reviewed: enabled, not selectable, reasoning closed, at 90');
+           true,true,60,ARRAY['low','medium','high','xhigh','max'],'low','medium',true)),
+  1, 'Claude Opus 5.6 is open exactly as approved: enabled, selectable, reasoning open, at 60');
 SELECT is((SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
             WHERE provider_model ILIKE '%5-6%' OR provider_model ILIKE '%5.6%'
                OR id ILIKE '%5-6%' OR id ILIKE '%5.6%' OR display_name ILIKE '%5.6%'),
@@ -140,9 +145,11 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
   0, 'neither lists a level the provider rejects');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 2. The seven live rows are unchanged, as whole rows
+-- 2. The seven other rows, as whole rows
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- Five are unchanged; the two Claude 5.5 rows are the ones 001D retired in
+-- place, identity and reasoning metadata kept.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -156,53 +163,55 @@ SELECT is(
        ARRAY['low','medium','high'],'low','medium',true),
       ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
        ARRAY['low','medium','high'],'low','medium',true),
-      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',true,true,50,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',true,true,60,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
+      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
+      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
       ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',true,true,70,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
-  7, 'the seven live rows are exactly as the 002D cutover left them, both Claude 5.5 rows included');
+  7, 'the five other live rows are exactly as the 002D cutover left them, both Claude 5.5 rows retired in place at 150 and 160');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 9,
-  'and with the two staged rows they are the whole catalog');
--- Staging moves no preference: nobody may be pointed at a staged row except by
--- the operator fixture in §5, which does not exist yet.
+  'and with the two Claude 5.6 rows they are the whole catalog');
+-- Staging moved no preference. The cutover moved every Claude 5.5 preference
+-- onto the 5.6 model of its family before it retired the 5.5 rows, so — stated
+-- over the whole table — none is left on a retired row.
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
-            WHERE preferred_model_id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
-  0, 'no saved preference names either staged model');
+            WHERE preferred_model_id IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
+  0, 'no saved preference names either retired Claude 5.5 model');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 3. What a signed-in user is offered
 -- ════════════════════════════════════════════════════════════════════════════
 
 -- Read as `authenticated`, with the predicates the Settings controls filter on.
--- The staged rows' metadata is readable, as every catalog row's is; what matters
--- is that neither list contains them.
+-- While staged, neither list contained the rows; now they stand at 50 and 60 in
+-- both, where the Claude 5.5 pair stood, so the lists keep their length and
+-- order.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3600000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
-  'the models offered are exactly the seven live ones, in their existing order');
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
+  'the models offered are the seven, with Claude Sonnet 5.6 and Opus 5.6 where the 5.5 pair was');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3600000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE reasoning_selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
   'manual reasoning is open on exactly the same seven');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 4. No client role can reach either staged model
+-- 4. Only the setters can point an account at either
 -- ════════════════════════════════════════════════════════════════════════════
 
 --
 -- Five accounts: entitled, unentitled, entitled but inactive, and two whose
--- preferences an operator writes in §5.
+-- preferences arrive in §5 the way the cutover writes them.
 
 INSERT INTO auth.users (id, email) VALUES
   ('e3600000-0000-0000-0000-000000000001','suite036-entitled@paperlume.test'),
   ('e3600000-0000-0000-0000-000000000002','suite036-unentitled@paperlume.test'),
   ('e3600000-0000-0000-0000-000000000003','suite036-inactive@paperlume.test'),
-  ('e3600000-0000-0000-0000-000000000004','suite036-operator-sonnet@paperlume.test'),
-  ('e3600000-0000-0000-0000-000000000005','suite036-operator-opus@paperlume.test');
+  ('e3600000-0000-0000-0000-000000000004','suite036-moved-sonnet@paperlume.test'),
+  ('e3600000-0000-0000-0000-000000000005','suite036-moved-opus@paperlume.test');
 UPDATE public.user_entitlements
    SET plan = 'pro', plan_status = 'active', ai_model_selection_enabled = true
  WHERE user_id IN ('e3600000-0000-0000-0000-000000000001', 'e3600000-0000-0000-0000-000000000004',
@@ -211,22 +220,24 @@ UPDATE public.user_entitlements
    SET plan = 'pro', plan_status = 'past_due', ai_model_selection_enabled = true
  WHERE user_id = 'e3600000-0000-0000-0000-000000000003';
 
--- A saved pair that every refusal below must leave alone: the model 5.6 is meant
--- to replace, which stays selectable while its successor is only staged.
-SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-5'),
-  'ok', 'Claude Sonnet 5.5 is still selectable while its successor is staged');
-SELECT is(pg_temp.set_level('e3600000-0000-0000-0000-000000000001','xhigh'),
-  'ok', 'and still accepts a manual level');
+-- A saved pair that every refusal below must leave alone. In the staged form it
+-- was saved on Claude Sonnet 5.5, and both 5.6 models were refused. Inverted:
+-- Claude Sonnet 5.6 is an ordinary choice, and the retired 5.5 pair is refused
+-- as `model_disabled` — the setter reads `enabled` before `selectable`.
 SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-6'),
-  'model_not_selectable', 'an entitled caller is refused the staged Claude Sonnet 5.6');
-SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000001','anthropic/claude-opus-5-6'),
-  'model_not_selectable', 'and the staged Claude Opus 5.6');
--- The setter takes a catalog id, so the bare wire name is no way around it.
+  'ok', 'an entitled caller can now choose Claude Sonnet 5.6');
+SELECT is(pg_temp.set_level('e3600000-0000-0000-0000-000000000001','xhigh'),
+  'ok', 'and a manual level on it');
+SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-5'),
+  'model_disabled', 'an entitled caller is refused the retired Claude Sonnet 5.5');
+SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000001','anthropic/claude-opus-5-5'),
+  'model_disabled', 'and the retired Claude Opus 5.5');
+-- The setter takes a catalog id, so the bare wire name is no way in either.
 SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000001','claude-sonnet-5-6'),
   'unknown_model', 'the bare Sonnet provider model name is refused too');
 SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000001','claude-opus-5-6'),
   'unknown_model', 'and the bare Opus one');
-SELECT is(pg_temp.pair('e3600000-0000-0000-0000-000000000001'::uuid), 'anthropic/claude-sonnet-5-5:xhigh',
+SELECT is(pg_temp.pair('e3600000-0000-0000-0000-000000000001'::uuid), 'anthropic/claude-sonnet-5-6:xhigh',
   'every refusal left the saved pair untouched');
 
 SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000002','anthropic/claude-opus-5-6'),
@@ -253,72 +264,74 @@ SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3600000-0000-0000
      VALUES ('e3600000-0000-0000-0000-000000000002','anthropic/claude-sonnet-5-6')$q$),
   '42501', 'nor insert a preference naming one');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3600000-0000-0000-0000-000000000001'),
-  $q$UPDATE public.ai_model_catalog SET selectable = true, reasoning_selectable = true
+  $q$UPDATE public.ai_model_catalog SET selectable = false, reasoning_selectable = false
       WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')$q$),
-  '42501', 'nor open the rows');
+  '42501', 'nor close the rows');
 SELECT is(pg_temp.errcode_as('service_role', '',
-  $q$UPDATE public.ai_model_catalog SET selectable = true
+  $q$UPDATE public.ai_model_catalog SET selectable = false
       WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')$q$),
-  '42501', 'the service role an Edge Function holds cannot open them either');
+  '42501', 'the service role an Edge Function holds cannot close them either');
 SELECT is(pg_temp.errcode_as('service_role', '',
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
      VALUES ('e3600000-0000-0000-0000-000000000002','anthropic/claude-opus-5-6')$q$),
   '42501', 'nor write a preference naming one');
-SELECT is(pg_temp.pair('e3600000-0000-0000-0000-000000000001'::uuid), 'anthropic/claude-sonnet-5-5:xhigh',
+SELECT is(pg_temp.pair('e3600000-0000-0000-0000-000000000001'::uuid), 'anthropic/claude-sonnet-5-6:xhigh',
   'the saved pair is still exactly what the entitled caller chose');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE id IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')
-              AND (selectable OR reasoning_selectable)),
-  0, 'and both rows are still closed');
+              AND enabled AND selectable AND reasoning_selectable),
+  2, 'and both rows are still open');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 5. The acceptance path: an operator-written preference routes to each
+-- 5. A preference the cutover moved routes to each, and keeps working
 -- ════════════════════════════════════════════════════════════════════════════
 
 --
--- The canary path an operator would use on the acceptance account: an active,
--- entitled account and a preference row written outside the setters. Read the
--- way the resolver reads it, as that caller, with its `enabled` requirement.
--- The runtime half is pinned by claude56Staging.test.ts.
+-- An active, entitled account holding the shape 001D leaves an Automatic Claude
+-- 5.5 preference in: the 5.6 model of its family on Automatic, written by the
+-- table owner as the migration writes it — the path an operator's canary
+-- preference took while the rows were staged. Read the way the resolver reads
+-- it, as that caller, with its `enabled` requirement.
 
 SELECT is(pg_temp.resolved_as('e3600000-0000-0000-0000-000000000004'), 'true NONE',
-  'before the operator writes anything, the entitled account resolves to no saved model');
+  'before its preference is written, the entitled account resolves to no saved model');
 INSERT INTO public.user_ai_preferences (user_id, preferred_model_id) VALUES
   ('e3600000-0000-0000-0000-000000000004','anthropic/claude-sonnet-5-6'),
   ('e3600000-0000-0000-0000-000000000005','anthropic/claude-opus-5-6');
 SELECT is(pg_temp.resolved_as('e3600000-0000-0000-0000-000000000004'),
   'true anthropic/claude-sonnet-5-6@low/medium',
-  'an operator-written preference resolves to claude-sonnet-5-6 on Automatic low / medium');
+  'a moved Automatic preference resolves to claude-sonnet-5-6 on Automatic low / medium');
 SELECT is(pg_temp.resolved_as('e3600000-0000-0000-0000-000000000005'),
   'true anthropic/claude-opus-5-6@low/medium',
   'and to claude-opus-5-6 on Automatic low / medium');
--- Row-level security still scopes the read: one canary account cannot see the
--- other's preference.
+-- Row-level security still scopes the read: one account cannot see the other's
+-- preference.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3600000-0000-0000-0000-000000000004'),
   $q$SELECT string_agg(preferred_model_id, ',') FROM public.user_ai_preferences$q$),
-  'anthropic/claude-sonnet-5-6', 'each canary account reads only its own preference');
+  'anthropic/claude-sonnet-5-6', 'each account reads only its own preference');
+-- Inverted from the staged form, which refused both as reasoning_not_selectable.
 SELECT is(pg_temp.set_level('e3600000-0000-0000-0000-000000000004','high'),
-  'reasoning_not_selectable', 'a manual level is refused even on an account already pinned to Sonnet 5.6');
+  'ok', 'a manual level is now accepted on an account already on Sonnet 5.6');
 SELECT is(pg_temp.set_level('e3600000-0000-0000-0000-000000000005','max'),
-  'reasoning_not_selectable', 'and on one pinned to Opus 5.6');
+  'ok', 'and on one already on Opus 5.6');
 SELECT is(pg_temp.pair('e3600000-0000-0000-0000-000000000004'::uuid) || ' ' || pg_temp.pair('e3600000-0000-0000-0000-000000000005'::uuid),
-  'anthropic/claude-sonnet-5-6:AUTOMATIC anthropic/claude-opus-5-6:AUTOMATIC',
-  'and both refusals left those accounts on Automatic');
--- Re-choosing the staged model through the setter is still refused, even for an
--- account already pinned to it: the setter checks the row, not the history.
+  'anthropic/claude-sonnet-5-6:high anthropic/claude-opus-5-6:max',
+  'and both were saved with the model kept');
+-- Re-choosing the model through the setter is accepted too, from an account
+-- already on it: the setter checks the row, not the history.
 SELECT is(pg_temp.set_model('e3600000-0000-0000-0000-000000000005','anthropic/claude-opus-5-6'),
-  'model_not_selectable', 'the setter refuses the staged model even to the account pinned to it');
--- Leaving is always possible: clearing removes the row, so a canary account is
--- returned to the system default without an operator.
+  'ok', 'the setter accepts the model from the account already on it');
+-- Leaving is always possible: clearing removes the row, so the account returns to
+-- the system default without an operator.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3600000-0000-0000-0000-000000000004'),
   $q$SELECT cleared::text FROM public.clear_current_user_ai_model()$q$),
-  'true', 'a pinned account can clear the preference itself');
+  'true', 'the account can clear the preference itself');
 SELECT is(pg_temp.pair('e3600000-0000-0000-0000-000000000004'::uuid), 'NO_ROW', 'which returns it to the system default');
 -- A disabled row is not routed even with the preference in place: `enabled` is
 -- the resolver's switch, and the one an operator would throw first.
 UPDATE public.ai_model_catalog SET enabled = false WHERE id = 'anthropic/claude-opus-5-6';
 SELECT is(pg_temp.resolved_as('e3600000-0000-0000-0000-000000000005'), 'true NONE',
-  'a disabled staged row is not routed, though the preference names it');
+  'a disabled row is not routed, though the preference names it');
 UPDATE public.ai_model_catalog SET enabled = true WHERE id = 'anthropic/claude-opus-5-6';
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -376,7 +389,7 @@ SELECT is(
   'the four preference RPCs are executable by authenticated only');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 8. Telemetry attributes each staged model to itself
+-- 8. Telemetry attributes each model to itself
 -- ════════════════════════════════════════════════════════════════════════════
 
 --

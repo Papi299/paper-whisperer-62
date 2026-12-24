@@ -78,7 +78,8 @@ import type { AiModelSelection, AiModelSelectionClient } from "./aiModelSelectio
 export type AiOperation = "analyze" | "suggest";
 
 /**
- * PaperLume's per-operation hard output ceiling, in tokens.
+ * PaperLume's per-operation hard output ceiling, in tokens — the default for
+ * every model and level, with the one exception below.
  *
  * SAFETY CEILINGS, not expected usage. On every current provider this bound
  * covers reasoning AND answer together, so it is also the backstop that keeps
@@ -86,11 +87,13 @@ export type AiOperation = "analyze" | "suggest";
  * "maximum reasoning effort within PaperLume's output limits" rather than
  * "unlimited".
  *
- * Analyze is 4096: it returns three short strings from one abstract, and a
- * larger ceiling would buy nothing but exposure. Suggest is 8192: it returns up
- * to three existing Projects, five existing Tags, two new Projects and three new
- * Tags, each with a reason of up to 400 characters, so its worst legitimate
- * answer is several times Analyze's.
+ * Analyze is 4096 by default: it returns three short strings from one
+ * abstract, so for most models and levels a larger ceiling would buy nothing
+ * but exposure. The one exception below covers Claude Sonnet 5.6 and Claude
+ * Opus 5.6 at `max`, where thinking alone has used about half of it. Suggest
+ * is 8192: it returns up to five existing Projects, fifteen existing Tags,
+ * three new Projects and five new Tags, each with a reason of up to 400
+ * characters, so its worst legitimate answer is several times Analyze's.
  *
  * These replace the provisional flat 4096 the two 001B adapters carried as
  * their own constants. The number belonged to the OPERATION all along: an
@@ -107,6 +110,93 @@ export const AI_OPERATION_MAX_OUTPUT_TOKENS: Readonly<Record<AiOperation, number
   analyze: 4096,
   suggest: 8192,
 });
+
+/**
+ * The Analyze ceiling for Claude Sonnet 5.6 and Claude Opus 5.6 at `max` —
+ * ANTHROPIC-MODEL-UPGRADE-001D, decision D6.
+ *
+ * The 001C Production canary called Claude Sonnet 5.6 Analyze at `max` once,
+ * on a short synthetic abstract: it used 2,134 of the 4,096 tokens, 2,024 of
+ * them thinking. That crossed the 2,048 output tokens at which
+ * ANTHROPIC-MODEL-UPGRADE-001A's D6 called for a decision, and a longer
+ * abstract could need more. A request that reaches the ceiling ends as
+ * `incomplete_response` and its quota unit is refunded, so at `max` the 4,096
+ * default could turn the effort the user chose into a failed Analyze. 8,192 is
+ * Suggest's ceiling, so no Anthropic or OpenAI request asks for more; Gemini is
+ * sent no ceiling at all (above).
+ *
+ * The exception is the manager's decision for these two models, not a finding
+ * that earlier models need less: Claude Sonnet 5.5 used 2,583 output tokens at
+ * `max` in its own canary of 2026-10-01, and it keeps 4,096.
+ *
+ * Exactly this one cell is raised. Every other level on these models, every
+ * other Analyze model, and Suggest on every model keep the per-operation
+ * default above.
+ */
+export const AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS = 8192;
+
+/** One reviewed exception to the per-operation ceiling. */
+export interface AiOutputCeilingException {
+  readonly provider: string;
+  readonly providerModel: string;
+  /** The RESOLVED level: what is sent, whoever chose it. */
+  readonly level: AiReasoningLevel;
+  readonly maxOutputTokens: number;
+}
+
+/**
+ * Every exception to `AI_OPERATION_MAX_OUTPUT_TOKENS`, per operation.
+ *
+ * Indexed by operation like every other table here, so a third operation must
+ * state its exceptions, even as none. Matched on the exact provider and wire
+ * model, the way the catalog's (provider, provider_model) key names a row: a
+ * look-alike — another provider serving a same-named model, a dated snapshot,
+ * a case variant — is a different model and keeps the default.
+ */
+export const AI_OUTPUT_CEILING_EXCEPTIONS: Readonly<
+  Record<AiOperation, readonly AiOutputCeilingException[]>
+> = Object.freeze({
+  analyze: Object.freeze([
+    Object.freeze({
+      provider: "anthropic",
+      providerModel: "claude-sonnet-5-6",
+      level: "max",
+      maxOutputTokens: AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS,
+    }),
+    Object.freeze({
+      provider: "anthropic",
+      providerModel: "claude-opus-5-6",
+      level: "max",
+      maxOutputTokens: AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS,
+    }),
+  ]),
+  suggest: Object.freeze([]),
+});
+
+/**
+ * The hard output ceiling for one request: the operation's default, unless the
+ * effective model and the RESOLVED level match an exception above.
+ *
+ * Decided here, from the validated effective model, rather than in an adapter:
+ * the adapter only sends the number it is handed. `source` is not an input —
+ * an Automatic `max` and a manual `max` are the same request — and the
+ * `provider_default` emergency path never matches, because it states no level.
+ */
+export function resolveAiOutputCeiling(
+  operation: AiOperation,
+  model: { readonly provider: string; readonly providerModel: string },
+  reasoning: AiCallPolicy<AiReasoningLevel>["reasoning"],
+): number {
+  const ceiling = AI_OPERATION_MAX_OUTPUT_TOKENS[operation];
+  if (reasoning.kind !== "level") return ceiling;
+  const exception = AI_OUTPUT_CEILING_EXCEPTIONS[operation].find(
+    (e) =>
+      e.provider === model.provider &&
+      e.providerModel === model.providerModel &&
+      e.level === reasoning.level,
+  );
+  return exception === undefined ? ceiling : exception.maxOutputTokens;
+}
 
 /** Which catalog column holds the Automatic level for each operation. */
 const AI_OPERATION_AUTOMATIC_COLUMN: Readonly<Record<AiOperation, string>> = Object.freeze({
@@ -209,7 +299,14 @@ export async function resolveAiReasoningPolicy(
   input: AiReasoningPolicyInput,
 ): Promise<AiReasoningPolicyDecision> {
   const { client, operation, selection, label, logger } = input;
-  const maxOutputTokens = AI_OPERATION_MAX_OUTPUT_TOKENS[operation];
+
+  // Every policy below carries the ceiling for its own resolved level.
+  const policyFor = (
+    reasoning: AiCallPolicy<AiReasoningLevel>["reasoning"],
+  ): AiCallPolicy<AiReasoningLevel> => ({
+    reasoning,
+    maxOutputTokens: resolveAiOutputCeiling(operation, selection, reasoning),
+  });
 
   const warn = (reason: AiReasoningPolicyReason): void => {
     // Bounded and non-sensitive by construction: a fixed label, the operation,
@@ -224,7 +321,7 @@ export async function resolveAiReasoningPolicy(
   const providerDefault = (reason: AiReasoningPolicyReason): AiReasoningPolicyDecision => {
     warn(reason);
     return {
-      policy: { reasoning: { kind: "provider_default" }, maxOutputTokens },
+      policy: policyFor({ kind: "provider_default" }),
       source: "provider_default_fallback",
       reason,
     };
@@ -284,7 +381,7 @@ export async function resolveAiReasoningPolicy(
   // operation's Automatic level for BOTH operations.
   if (manualLevel !== null && levels.includes(manualLevel)) {
     return {
-      policy: { reasoning: { kind: "level", level: manualLevel }, maxOutputTokens },
+      policy: policyFor({ kind: "level", level: manualLevel }),
       source: "manual",
       reason: null,
     };
@@ -312,14 +409,14 @@ export async function resolveAiReasoningPolicy(
     // left exactly as they set it.
     warn("manual_level_unsupported");
     return {
-      policy: { reasoning: { kind: "level", level: autoRaw }, maxOutputTokens },
+      policy: policyFor({ kind: "level", level: autoRaw }),
       source: "automatic",
       reason: "manual_level_unsupported",
     };
   }
 
   return {
-    policy: { reasoning: { kind: "level", level: autoRaw }, maxOutputTokens },
+    policy: policyFor({ kind: "level", level: autoRaw }),
     source: "automatic",
     reason: null,
   };

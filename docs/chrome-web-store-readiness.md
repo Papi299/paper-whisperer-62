@@ -1402,10 +1402,12 @@ restate its contents.
   **Standing, not one-off.** What remains is **confirming it loads in Production,
   signed out, from a clean browser — and that its extension section still carries
   the amended §4 disclosure** — before *each* submission. *(The policy-wide
-  effective date has been **September 18, 2026** since the AI-provider
-  amendments. `ANTHROPIC-MODEL-UPGRADE-001B` proposes a Covered Model amendment
-  that moves it again when published, proposed as December 24, 2026; §4 is
-  unchanged — §6.)* Last passed **2026-09-30**
+  effective date has been **December 24, 2026** since PR #409 published the
+  Covered Model amendment for Claude Opus 5.6 (`ANTHROPIC-MODEL-UPGRADE-001B`).
+  It merged at 22:00:21Z on 2026-12-23 UTC, already December 24 in
+  Asia/Jerusalem. §4 is unchanged — §6. `ANTHROPIC-MODEL-UPGRADE-001C`'s
+  signed-out check at 22:03:26Z read the new date but did not check the
+  extension section.)* Last passed **2026-09-30**
 - ~~**Promotional video — requirement unresolved.**~~ **RESOLVED 2026-08-30:
   OPTIONAL** in the live form (`Global promo video`, no `*`). No longer an owner
   gate; producing one is a marketing choice

@@ -28,6 +28,12 @@
 -- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) later staged two more rows,
 -- Claude Sonnet 5.6 and Claude Opus 5.6 (suite 036). They are set aside by
 -- their exact ids where this suite counts the whole catalog.
+-- ANTHROPIC-MODEL-UPGRADE-001D (20261224120807) then opened both at 50 and 60,
+-- where Claude Sonnet 5.5 and Claude Opus 5.5 stood, and retired the two 5.5
+-- rows in place at 150 and 160: §2 asserts them retired, and §3 lists the 5.6
+-- pair where the 5.5 pair was. The copy frozen in
+-- `supabase/tests/catalog_checkpoints/20261223191923/` asserts the catalog as
+-- 001B left it, and `runClaude56StagingLane` runs it at exactly that migration.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -119,9 +125,11 @@ SELECT ok((SELECT NOT reasoning_levels && ARRAY['none','off','minimal'] FROM pub
   'it lists no level the provider rejects');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 2. The six other rows are unchanged, as whole rows
+-- 2. The six other rows, as whole rows
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- The four Gemini rows are unchanged; the two Claude 5.5 rows are the ones 001D
+-- retired in place, identity and reasoning metadata kept.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -135,14 +143,14 @@ SELECT is(
        ARRAY['low','medium','high'],'low','medium',true),
       ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
        ARRAY['low','medium','high'],'low','medium',true),
-      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',true,true,50,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
-      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',true,true,60,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
-  6, 'the six other live rows are exactly as the 001 cutover left them');
+      ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
+      ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
+  6, 'the four Gemini rows are exactly as the 001 cutover left them, both Claude 5.5 rows as 001D retired them');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 7,
-  'and with GPT-6.2 Sol they are the whole live catalog — GPT-6.1 Sol is gone');
+  'and with GPT-6.2 Sol they are the whole catalog besides the two Claude 5.6 rows — GPT-6.1 Sol is gone');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 3. What a signed-in user is offered
@@ -150,16 +158,17 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 
 -- Read as `authenticated`, with the predicates the Settings controls filter on.
 -- While staged, neither list contained the row; now it stands last in both,
--- where GPT-6.1 Sol stood, so the lists keep their length and order.
+-- where GPT-6.1 Sol stood, so the lists keep their length and order. 001D later
+-- put the Claude 5.6 pair where the 5.5 pair stood, in the same way.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
-  'the models offered are the seven, with GPT-6.2 Sol where GPT-6.1 Sol was');
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
+  'the models offered are the seven, with GPT-6.2 Sol where GPT-6.1 Sol was and Claude 5.6 where Claude 5.5 was');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE reasoning_selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,openai/gpt-6.2-sol}',
+  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
   'manual reasoning is open on exactly the same seven');
 
 -- ════════════════════════════════════════════════════════════════════════════
