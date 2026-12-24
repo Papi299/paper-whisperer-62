@@ -21,7 +21,10 @@
 //     `incomplete_response`, logged with a bounded reason and never retried —
 //     and a block reason wins over any candidate that came with it;
 //   * the usage: a count this reader does not know marks the report as
-//     carrying unmodeled usage, so the estimate cannot claim to be exact.
+//     carrying unmodeled usage, so the estimate cannot claim to be exact;
+//   * the billing: an outcome Google does not bill as the usage it reports (a
+//     blocked prompt, a stop other than STOP, MAX_TOKENS or CONTINUATION) is
+//     marked, so no list-price amount is computed from its tokens.
 //
 // No network: `fetchImpl` is injected everywhere.
 import { describe, it, expect, vi } from "vitest";
@@ -30,6 +33,7 @@ import {
   boundedGeminiFinishReason,
   buildGeminiRequestBody,
   buildGeminiRequestInit,
+  gemini4BilledAsReported,
   GOOGLE_AI_PROVIDER,
   GOOGLE_AI_PROVIDER_ADAPTER,
   readGemini4Answer,
@@ -674,5 +678,184 @@ describe("reading Gemini 4 usage", () => {
     expect(gemini4.usage).toMatchObject({ kind: "reported", unmodeledUsage: true });
     const flash = await run(makeHarness([json(payload)]), { provider: GOOGLE_AI_PROVIDER, providerModel: "gemini-3.8-flash" }, policy("low"));
     expect(flash.usage).toMatchObject({ kind: "reported", unmodeledUsage: false });
+  });
+});
+
+// ── 8. Whether Google bills the outcome as the usage it reports ────────────
+//
+// Google's billing FAQ ("Am I charged for failed, blocked, or canceled
+// requests?", read 2026-12-24), for a unary request: a blocked prompt bills
+// nothing; `STOP`, `MAX_TOKENS` and `CONTINUATION` bill as usual; `SAFETY`
+// bills the input only; any other finish reason bills nothing — while the
+// usage block can still carry the prompt's count. The tokens are kept exactly
+// as reported; the flag is what stops a list-price amount being computed from
+// them.
+
+describe("whether Google bills a Gemini 4 outcome as the usage it reports", () => {
+  it.each([["STOP"], ["MAX_TOKENS"], ["CONTINUATION"]])("is billed as reported for finishReason %s", (reason) => {
+    expect(gemini4BilledAsReported({ candidates: [{ content: { parts: [] }, finishReason: reason }], usageMetadata: USAGE })).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["SAFETY", "SAFETY"],
+    ["PROHIBITED_CONTENT", "PROHIBITED_CONTENT"],
+    ["RECITATION", "RECITATION"],
+    ["BLOCKLIST", "BLOCKLIST"],
+    ["SPII", "SPII"],
+    ["OTHER", "OTHER"],
+    ["LANGUAGE", "LANGUAGE"],
+    ["MALFORMED_FUNCTION_CALL", "MALFORMED_FUNCTION_CALL"],
+    ["MALFORMED_RESPONSE", "MALFORMED_RESPONSE"],
+    ["IMAGE_SAFETY", "IMAGE_SAFETY"],
+    ["FINISH_REASON_UNSPECIFIED", "FINISH_REASON_UNSPECIFIED"],
+    ["an undocumented string", "NEW_REASON_FROM_2027"],
+    ["a lowercase stop", "stop"],
+    ["a padded STOP", " STOP"],
+    ["a number", 1],
+    ["an object", { reason: "STOP" }],
+    ["null", null],
+  ])("is not billed as reported for finishReason %s", (_label, reason) => {
+    expect(gemini4BilledAsReported({ candidates: [{ finishReason: reason }], usageMetadata: USAGE })).toBe(false);
+  });
+
+  it("is not billed as reported with no finishReason at all", () => {
+    expect(gemini4BilledAsReported({ candidates: [{ content: { parts: [{ text: "{}" }] } }], usageMetadata: USAGE })).toBe(
+      false,
+    );
+  });
+
+  it("is not billed as reported for a blocked prompt — with no candidates, or beside a STOP candidate", () => {
+    const usageMetadata = { promptTokenCount: 9, totalTokenCount: 9 };
+    expect(gemini4BilledAsReported({ promptFeedback: { blockReason: "SAFETY" }, usageMetadata })).toBe(false);
+    expect(gemini4BilledAsReported({ candidates: [], promptFeedback: { blockReason: "OTHER" }, usageMetadata })).toBe(false);
+    expect(gemini4BilledAsReported({ ...finished([{ text: "{}" }]), promptFeedback: { blockReason: "SAFETY" } })).toBe(false);
+    expect(gemini4BilledAsReported({ ...finished([{ text: "{}" }]), promptFeedback: { blockReason: "SENTINEL prose" } })).toBe(
+      false,
+    );
+  });
+
+  it("is billed as reported for a STOP candidate whose promptFeedback names no block reason", () => {
+    expect(gemini4BilledAsReported({ ...finished([{ text: "{}" }]), promptFeedback: { safetyRatings: [] } })).toBe(true);
+    expect(gemini4BilledAsReported({ ...finished([{ text: "{}" }]), promptFeedback: { blockReason: null } })).toBe(true);
+  });
+
+  it.each([
+    ["no candidates and no block reason", { usageMetadata: USAGE }],
+    ["an empty candidate list", { candidates: [], usageMetadata: USAGE }],
+    ["candidates that are not a list", { candidates: { finishReason: "STOP" } }],
+    ["a null first candidate", { candidates: [null] }],
+    ["a string first candidate", { candidates: ["STOP"] }],
+    ["an array first candidate", { candidates: [[{ finishReason: "STOP" }]] }],
+  ])("is not billed as reported for %s", (_label, payload) => {
+    expect(gemini4BilledAsReported(payload)).toBe(false);
+  });
+
+  it.each([[null], [undefined], ["STOP"], [42], [[]]])("is not billed as reported for a payload that is %j", (payload) => {
+    expect(gemini4BilledAsReported(payload)).toBe(false);
+  });
+
+  it("reads only the first candidate, as the answer reader does", () => {
+    expect(gemini4BilledAsReported({ candidates: [{ finishReason: "SAFETY" }, { finishReason: "STOP" }] })).toBe(false);
+    expect(gemini4BilledAsReported({ candidates: [{ finishReason: "STOP" }, { finishReason: "SAFETY" }] })).toBe(true);
+  });
+});
+
+describe("the usage a Gemini 4 generation returns, by outcome", () => {
+  const levelFor = (model: GoogleAiProviderModel) => policy(model === HYDROGEN ? "low" : "minimal");
+
+  it.each(BOTH)("leaves %s's answered generation billed as reported — no flag", async (_name, model) => {
+    const result = await run(makeHarness([json({ ...finished([{ text: "{}" }]), usageMetadata: USAGE })]), model, levelFor(model));
+    expect(result.ok).toBe(true);
+    expect(result.usage).toMatchObject({ kind: "reported", unmodeledUsage: false });
+    expect("notBilledAsReported" in result.usage).toBe(false);
+  });
+
+  it.each(BOTH)("leaves %s's truncated generation billed as reported — no flag", async (_name, model) => {
+    const result = await run(
+      makeHarness([json({ candidates: [{ content: { parts: [{ text: "x" }] }, finishReason: "MAX_TOKENS" }], usageMetadata: USAGE })]),
+      model,
+      levelFor(model),
+    );
+    expect(result).toMatchObject({ ok: false, kind: "incomplete_response" });
+    expect("notBilledAsReported" in result.usage).toBe(false);
+  });
+
+  it.each(BOTH)("marks %s's generation stopped for SAFETY, keeping every count as reported", async (_name, model) => {
+    const result = await run(
+      makeHarness([json({ candidates: [{ content: { parts: [{ text: "x" }] }, finishReason: "SAFETY" }], usageMetadata: USAGE })]),
+      model,
+      levelFor(model),
+    );
+    expect(result).toMatchObject({ ok: false, kind: "incomplete_response" });
+    expect(result.usage).toEqual({
+      kind: "reported",
+      unmodeledUsage: false,
+      notBilledAsReported: true,
+      dimensions: {
+        inputTokens: { state: "reported", tokens: 520 },
+        cachedInputTokens: { state: "reported", tokens: 0 },
+        cacheWriteInputTokens: { state: "not_applicable" },
+        outputTokens: { state: "reported", tokens: 100 },
+        reasoningOutputTokens: { state: "reported", tokens: 30 },
+        providerTotalTokens: { state: "reported", tokens: 620 },
+      },
+    });
+    expect(Object.isFrozen(result.usage)).toBe(true);
+  });
+
+  it.each(BOTH)("marks %s's blocked prompt, keeping the prompt's count", async (_name, model) => {
+    const result = await run(
+      makeHarness([json({ promptFeedback: { blockReason: "PROHIBITED_CONTENT" }, usageMetadata: { promptTokenCount: 520, totalTokenCount: 520 } })]),
+      model,
+      levelFor(model),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      kind: "incomplete_response",
+      usage: {
+        kind: "reported",
+        notBilledAsReported: true,
+        dimensions: { inputTokens: { state: "reported", tokens: 520 }, outputTokens: { state: "reported", tokens: 0 } },
+      },
+    });
+  });
+
+  it.each(BOTH)("marks %s's generation with no finishReason", async (_name, model) => {
+    const result = await run(
+      makeHarness([json({ candidates: [{ content: { parts: [{ text: "{}" }] } }], usageMetadata: USAGE })]),
+      model,
+      levelFor(model),
+    );
+    expect(result.usage).toMatchObject({ kind: "reported", notBilledAsReported: true });
+  });
+
+  it.each(BOTH)("keeps the unmodeled-usage flag beside the billing flag on %s", async (_name, model) => {
+    const result = await run(
+      makeHarness([json({ candidates: [{ finishReason: "OTHER" }], usageMetadata: { ...USAGE, cacheWriteTokenCount: 4096 } })]),
+      model,
+      levelFor(model),
+    );
+    expect(result.usage).toMatchObject({ kind: "reported", unmodeledUsage: true, notBilledAsReported: true });
+  });
+
+  it.each(BOTH)("adds nothing to %s's usage when Google returned none", async (_name, model) => {
+    const result = await run(makeHarness([json({ promptFeedback: { blockReason: "SAFETY" } })]), model, levelFor(model));
+    expect(result).toMatchObject({ ok: false, kind: "incomplete_response" });
+    expect(result.usage).toEqual(NO_USAGE);
+  });
+
+  it("leaves every Flash outcome's usage exactly as it was — no flag, blocked or stopped", async () => {
+    const flash = { provider: GOOGLE_AI_PROVIDER, providerModel: "gemini-3.8-flash" } as const;
+    for (const payload of [
+      { promptFeedback: { blockReason: "PROHIBITED_CONTENT" }, usageMetadata: { promptTokenCount: 520, totalTokenCount: 520 } },
+      { candidates: [{ content: { parts: [{ text: "x" }] }, finishReason: "SAFETY" }], usageMetadata: USAGE },
+      { candidates: [{ content: { parts: [{ text: "{}" }] }, finishReason: "OTHER" }], usageMetadata: USAGE },
+    ]) {
+      const result = await run(makeHarness([json(payload)]), flash, policy("low"));
+      expect(result.usage).toMatchObject({ kind: "reported" });
+      expect("notBilledAsReported" in result.usage).toBe(false);
+    }
   });
 });

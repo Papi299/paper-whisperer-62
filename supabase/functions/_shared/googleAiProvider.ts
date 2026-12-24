@@ -478,6 +478,45 @@ function gemini4PromptBlockReason(payload: Record<string, unknown>): unknown {
   return reason === undefined ? null : reason;
 }
 
+/**
+ * The finish reasons Google bills as reported: every input and output token
+ * at its rate — GEMINI-MODEL-UPGRADE-001A.
+ */
+const GEMINI_BILLED_AS_REPORTED_FINISH_REASONS: ReadonlySet<string> = new Set([
+  "STOP",
+  "MAX_TOKENS",
+  "CONTINUATION",
+]);
+
+/**
+ * Does Google bill this Gemini Helium or Gemini Hydrogen response as the usage
+ * it reports? — GEMINI-MODEL-UPGRADE-001A.
+ *
+ * Google's billing FAQ ("Am I charged for failed, blocked, or canceled
+ * requests?", read 2026-12-24) for a unary request such as PaperLume's:
+ *
+ *   * a blocked prompt (`promptFeedback.blockReason`): nothing is billed;
+ *   * `finishReason` `STOP`, `MAX_TOKENS` or `CONTINUATION`: billed as usual;
+ *   * `finishReason` `SAFETY`: input billed, output and thinking not;
+ *   * any other `finishReason`: nothing is billed.
+ *
+ * The page also says the usage block can still carry `promptTokenCount` on an
+ * unbilled response. An absent finish reason, or no candidate and no block
+ * reason, is an outcome the page does not describe, so it is not claimed to be
+ * billed as reported either. `false` makes the cost estimate `unpriced`; the
+ * tokens are still recorded exactly as reported.
+ */
+export function gemini4BilledAsReported(payload: unknown): boolean {
+  if (!isPlainObject(payload)) return false;
+  if (gemini4PromptBlockReason(payload) !== null) return false;
+  const candidates = payload.candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return false;
+  const first = candidates[0];
+  if (!isPlainObject(first)) return false;
+  return typeof first.finishReason === "string" &&
+    GEMINI_BILLED_AS_REPORTED_FINISH_REASONS.has(first.finishReason);
+}
+
 /** The six `UsageMetadata` counts, in the order `readGeminiUsage` destructures them. */
 const GEMINI_USAGE_COUNT_FIELDS = [
   "promptTokenCount",
@@ -665,10 +704,17 @@ async function generate(
   }
 
   // Read once, from the same payload the text comes from, and returned on the
-  // `empty` and `incomplete_response` paths too: a blocked or truncated
-  // generation still consumed the prompt, and a truncated one was still billed
-  // for the thinking and text it produced.
-  const usage = readGeminiUsage(payload, { flagUnlistedCounts: gemini4 });
+  // `empty` and `incomplete_response` paths too: the counts are what Google
+  // reported about this request, whatever its outcome. Whether Google BILLS
+  // them is a separate fact: on a Gemini 4 model, an outcome it does not bill
+  // as reported (a blocked prompt, a non-standard stop) is marked so that no
+  // list-price amount is computed from them. The historical models are read
+  // exactly as before.
+  const reported = readGeminiUsage(payload, { flagUnlistedCounts: gemini4 });
+  const usage: AiProviderUsage =
+    gemini4 && reported.kind === "reported" && !gemini4BilledAsReported(payload)
+      ? Object.freeze({ ...reported, notBilledAsReported: true as const })
+      : reported;
 
   if (!gemini4) {
     // The historical reading, unchanged: first candidate, first part, no

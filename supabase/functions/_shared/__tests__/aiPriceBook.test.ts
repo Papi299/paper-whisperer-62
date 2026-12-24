@@ -106,6 +106,10 @@ describe("the seeded set is exactly what was verified", () => {
       // models, whose records stay.
       "anthropic/claude-sonnet-5-6@2026-12-23",
       "anthropic/claude-opus-5-6@2026-12-23",
+      // GEMINI-MODEL-UPGRADE-001A — the staged replacements for the four Flash
+      // models, whose records stay.
+      "google/gemini-helium@2026-12-24",
+      "google/gemini-4-hydrogen@2026-12-24",
     ]);
   });
 
@@ -123,6 +127,8 @@ describe("the seeded set is exactly what was verified", () => {
       ["openai", "gpt-6.2-sol", "2026-12-16"],
       ["anthropic", "claude-sonnet-5-6", "2026-12-23"],
       ["anthropic", "claude-opus-5-6", "2026-12-23"],
+      ["google", "gemini-helium", "2026-12-24"],
+      ["google", "gemini-4-hydrogen", "2026-12-24"],
     ]) {
       const matches = AI_LIST_PRICE_RECORDS.filter(
         (r) => r.provider === provider && r.providerModel === model,
@@ -144,6 +150,44 @@ describe("the seeded set is exactly what was verified", () => {
     expect(findAiListPriceRecord("openai", "gpt-5.6-terra", at)?.id).toBe(
       "openai/gpt-5.6-terra@2026-09-17",
     );
+  });
+
+  it("carries Google's published Gemini Helium and Gemini Hydrogen rates, read 2026-12-24", () => {
+    for (const model of ["gemini-helium", "gemini-4-hydrogen"]) {
+      const records = AI_LIST_PRICE_RECORDS.filter((r) => r.provider === "google" && r.providerModel === model);
+      // One flat rate: no prompt-size tier and no dated change on Google's page.
+      expect(records).toHaveLength(1);
+      expect(records[0]).toEqual({
+        id: `google/${model}@2026-12-24`,
+        provider: "google",
+        providerModel: model,
+        validFrom: "2026-12-24T00:00:00Z",
+        validUntil: null,
+        inputUsdPerMTok: "1.50",
+        cachedInputUsdPerMTok: "0.075",
+        cacheWriteInputUsdPerMTok: null,
+        outputUsdPerMTok: "7.50",
+        maxInputTokens: null,
+        sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+        verifiedOn: "2026-12-24",
+      });
+      expect(Object.isFrozen(records[0])).toBe(true);
+      // Never before the day it was read, and still in force after the
+      // 2027-01-01 Flash change and the 2027-01-12 cache-write change.
+      expect(findAiListPriceRecord("google", model, new Date("2026-12-23T23:59:59.999Z"))).toBeNull();
+      for (const iso of ["2026-12-24T00:00:00Z", "2027-01-02T00:00:00Z", "2027-02-01T00:00:00Z"]) {
+        expect(findAiListPriceRecord("google", model, new Date(iso))?.id).toBe(`google/${model}@2026-12-24`);
+      }
+    }
+    // `gemini-4-helium` is in none of Google's pages and is not priced.
+    expect(AI_LIST_PRICE_RECORDS.some((r) => r.providerModel === "gemini-4-helium")).toBe(false);
+  });
+
+  it("keeps every Flash record in force: retiring a model does not edit its price history", () => {
+    const at = new Date("2027-02-01T00:00:00Z");
+    for (const model of ["gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"]) {
+      expect(findAiListPriceRecord("google", model, at)).not.toBeNull();
+    }
   });
 
   it("carries Google's published rates, read 2026-09-13", () => {
@@ -168,11 +212,17 @@ describe("the seeded set is exactly what was verified", () => {
     // Scoped to the Google records: the book now holds paid-provider records
     // read from other pages on another day. The claim itself is unweakened —
     // every Google record still has to carry Google's page and Google's date.
+    // GEMINI-MODEL-UPGRADE-001A added two Google records read on another day;
+    // the seven Flash records are still exactly the 2026-09-13 reading.
     const googleRecords = AI_LIST_PRICE_RECORDS.filter((r) => r.provider === "google");
-    expect(googleRecords).toHaveLength(7);
+    expect(googleRecords).toHaveLength(9);
+    const flashRecords = googleRecords.filter((r) => r.providerModel.includes("flash"));
+    expect(flashRecords).toHaveLength(7);
+    for (const r of flashRecords) {
+      expect(r.verifiedOn).toBe("2026-09-13");
+    }
     for (const r of googleRecords) {
       expect(r.sourceUrl).toBe("https://ai.google.dev/gemini-api/docs/pricing");
-      expect(r.verifiedOn).toBe("2026-09-13");
       // Google's usage has no cache-write dimension; there is no rate to hold.
       expect(r.cacheWriteInputUsdPerMTok).toBeNull();
       // No prompt-size tier is published for these models.

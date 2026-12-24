@@ -63,6 +63,12 @@
 // record stays exactly as it was, and the open ones stay open: the 5.5 models
 // remain selectable while their replacements are staged.
 //
+// GEMINI-MODEL-UPGRADE-001A appends Gemini Helium and Gemini Hydrogen, the
+// staged replacements for the four Gemini Flash models, read 2026-12-24. Every
+// Flash record stays exactly as it was, and the open ones stay open: they are
+// what the stored estimates used, and the Flash models stay routable until the
+// cutover retires them.
+//
 // Pricing a model here does not make it reachable. These records exist so that
 // the FIRST paid request is measured rather than guessed at: a request whose
 // cost is `unpriced` is honest but useless for deciding whether a paid provider
@@ -97,6 +103,27 @@
 // These are the only records whose `validFrom` precedes the day they were read.
 // The provider dated the change itself, so that is its published fact, not an
 // assumption about prices nobody here observed.
+//
+// ## What Google's pages say about the Flash models now
+//
+// Read again on 2026-12-24, Google's deprecations page says requests to
+// `gemini-3.5-flash` are now routed to `gemini-3.6-flash`, and requests to
+// `gemini-3.7-flash` to `gemini-3.8-flash`, and its pricing page no longer
+// lists either routed model. Their records are not edited: a record says what
+// Google published on the day it was read, and nothing here can tell which
+// model, or which price, Google applies to a routed request. Estimates for
+// those two models are estimates at the price they were published at, nothing
+// more.
+//
+// ## Gemini 4 cache writes from 2027-01-12
+//
+// From January 12, 2027 Google bills cache WRITES on every Gemini 4 model at
+// 1.25x the input rate, and its usage report has no count for them. PaperLume
+// turns cache writes off on every Gemini Helium and Gemini Hydrogen request
+// (`cacheControl: { mode: "OFF" }`, see `googleAiProvider.ts`), so their input
+// is billed at the ordinary rate these records hold. If Google adds a usage
+// count for cache writes, the adapter flags it as unmodeled usage instead of
+// dropping it, so the estimate is marked as a lower bound.
 //
 // Pure module: no Deno APIs, no remote imports, no I/O.
 
@@ -244,6 +271,14 @@ const SONNET_55_NEW_CACHE_READ_RATE_STARTS = "2026-10-08T12:00:00Z";
 const VERIFIED_2026_12_23 = "2026-12-23";
 /** See `FROM_VERIFICATION`: a record never predates the day it was read. */
 const FROM_VERIFICATION_UPGRADE_001B = "2026-12-23T00:00:00Z";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Gemini Helium and Gemini Hydrogen — GEMINI-MODEL-UPGRADE-001A
+// ─────────────────────────────────────────────────────────────────────────────
+
+const VERIFIED_2026_12_24 = "2026-12-24";
+/** See `FROM_VERIFICATION`: a record never predates the day it was read. */
+const FROM_VERIFICATION_GEMINI_001A = "2026-12-24T00:00:00Z";
 
 /** Every list-price record PaperLume knows. Append only. */
 export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze([
@@ -583,6 +618,53 @@ export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze
     maxInputTokens: null,
     sourceUrl: ANTHROPIC_PRICING_URL,
     verifiedOn: VERIFIED_2026_12_23,
+  }),
+
+  /**
+   * Gemini Helium — Google's pricing page, read 2026-12-24, and the model's own
+   * page, which agrees: Standard tier, paid, input $1.50, output (including
+   * thinking tokens) $7.50, context caching $0.075 (implicit caching only), all
+   * per MTok. One flat rate: no prompt-size tier and no dated change. Staged,
+   * so nothing routes to it yet.
+   *
+   * The page was requested at `GOOGLE_PRICING_URL`, which now redirects to
+   * Google AI Studio's copy of the same page. The record names the requested
+   * URL, as every other Google record does.
+   */
+  Object.freeze({
+    id: `google/gemini-helium@${VERIFIED_2026_12_24}`,
+    provider: "google",
+    providerModel: "gemini-helium",
+    validFrom: FROM_VERIFICATION_GEMINI_001A,
+    validUntil: null,
+    inputUsdPerMTok: "1.50",
+    cachedInputUsdPerMTok: "0.075",
+    cacheWriteInputUsdPerMTok: null,
+    outputUsdPerMTok: "7.50",
+    maxInputTokens: null,
+    sourceUrl: GOOGLE_PRICING_URL,
+    verifiedOn: VERIFIED_2026_12_24,
+  }),
+
+  /**
+   * Gemini Hydrogen — the same pages, read the same day. Google publishes the
+   * same rates as for Helium (the two pricing sections are identical), so this
+   * record holds the same values, and the test suite tells the two apart by id
+   * and model string rather than by rate.
+   */
+  Object.freeze({
+    id: `google/gemini-4-hydrogen@${VERIFIED_2026_12_24}`,
+    provider: "google",
+    providerModel: "gemini-4-hydrogen",
+    validFrom: FROM_VERIFICATION_GEMINI_001A,
+    validUntil: null,
+    inputUsdPerMTok: "1.50",
+    cachedInputUsdPerMTok: "0.075",
+    cacheWriteInputUsdPerMTok: null,
+    outputUsdPerMTok: "7.50",
+    maxInputTokens: null,
+    sourceUrl: GOOGLE_PRICING_URL,
+    verifiedOn: VERIFIED_2026_12_24,
   }),
 ]);
 
