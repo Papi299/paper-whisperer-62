@@ -47,8 +47,8 @@ const GEMINI_35_LABEL = "Gemini 3.5 Flash";
 const GEMINI_36_LABEL = "Gemini 3.6 Flash";
 const GEMINI_37_LABEL = "Gemini 3.7 Flash";
 const GEMINI_38_LABEL = "Gemini 3.8 Flash";
-const CLAUDE_SONNET_55_LABEL = "Claude Sonnet 5.5";
-const CLAUDE_OPUS_55_LABEL = "Claude Opus 5.5";
+const CLAUDE_SONNET_56_LABEL = "Claude Sonnet 5.6";
+const CLAUDE_OPUS_56_LABEL = "Claude Opus 5.6";
 const GPT_62_SOL_LABEL = "GPT-6.2 Sol";
 const AUTOMATIC_REASONING_LABEL = "Automatic (Recommended)";
 const REASONING_RESET_TOAST =
@@ -69,10 +69,11 @@ const EXPECTED_REASONING_OPTIONS: ReadonlyArray<readonly [string, readonly strin
   // retired rows' `Off` and `None` first entries went with them: Claude Sonnet
   // 5.5 rejects disabled thinking and GPT-6.1 Sol does not support `none`, so
   // neither is a catalog level any more and neither may appear here. GPT-6.2
-  // Sol, which takes GPT-6.1 Sol's place in `20261220215316`, lists the same
-  // five levels.
-  [CLAUDE_SONNET_55_LABEL, ["Low", "Medium", "High", "Extra High", "Max"]],
-  [CLAUDE_OPUS_55_LABEL, ["Low", "Medium", "High", "Extra High", "Max"]],
+  // Sol, which takes GPT-6.1 Sol's place in `20261220215316`, and Claude Sonnet
+  // 5.6 and Claude Opus 5.6, which take the 5.5 rows' places in
+  // `20261224120807`, list the same five levels.
+  [CLAUDE_SONNET_56_LABEL, ["Low", "Medium", "High", "Extra High", "Max"]],
+  [CLAUDE_OPUS_56_LABEL, ["Low", "Medium", "High", "Extra High", "Max"]],
   [GPT_62_SOL_LABEL, ["Low", "Medium", "High", "Extra High", "Max"]],
 ];
 
@@ -87,12 +88,13 @@ const PREFERENCE_RPCS = [
 /**
  * Exactly what the dropdown must contain after a full local migration replay:
  * the sentinel first, then the SEVEN catalog models in `sort_order`. 3.7 and
- * 3.8 arrive from migration `20260903120000` (AI-MODEL-SELECTION-001D, C35);
- * Claude Sonnet 5.5 and Claude Opus 5.5 are staged by `20260930203613` and
- * opened by the Phase-D cutover `20261001092335` (AI-MODEL-CATALOG-REFRESH-001,
- * C59). GPT-6.2 Sol is staged by `20261216221906` and opened by
- * `20261220215316` (AI-MODEL-CATALOG-REFRESH-002A and 002D, C59's addendum).
- * None of them needed a frontend change:
+ * 3.8 arrive from migration `20260903120000` (AI-MODEL-SELECTION-001D, C35).
+ * GPT-6.2 Sol is staged by `20261216221906` and opened by `20261220215316`
+ * (AI-MODEL-CATALOG-REFRESH-002A and 002D, C59's addendum). Claude Sonnet 5.6
+ * and Claude Opus 5.6 are staged by `20261223191923` and opened at 50 and 60 by
+ * the cutover `20261224120807` (ANTHROPIC-MODEL-UPGRADE-001B and 001D), in the
+ * places Claude Sonnet 5.5 and Claude Opus 5.5 held.
+ * None of them needed a frontend change to be offered:
  * this list is read out of the live local database through the ordinary
  * authenticated catalog SELECT, so it is the end-to-end evidence that a
  * reviewed row is all a new model needs.
@@ -109,10 +111,11 @@ const PREFERENCE_RPCS = [
  * asserted by the list being exact — with no model id named in any UI code, and
  * no frontend change in either cutover.
  *
- * The same exactness proves a STAGING: `20261223191923`
- * (ANTHROPIC-MODEL-UPGRADE-001B) stages `Claude Sonnet 5.6` and `Claude Opus
- * 5.6` — present in the catalog this spec reads, enabled, but not selectable —
- * and neither may appear here until a reviewed cutover opens them.
+ * `20261224120807` retires differently, and the list proves that too: `Claude
+ * Sonnet 5.5` and `Claude Opus 5.5` keep their rows, at 150 and 160, but
+ * disabled and closed to choice, so they are still in the catalog this spec
+ * reads and still absent from the menu. A direct save of either is refused
+ * further down.
  */
 const EXPECTED_OPTIONS = [
   DEFAULT_LABEL,
@@ -120,8 +123,8 @@ const EXPECTED_OPTIONS = [
   GEMINI_36_LABEL,
   GEMINI_37_LABEL,
   GEMINI_38_LABEL,
-  CLAUDE_SONNET_55_LABEL,
-  CLAUDE_OPUS_55_LABEL,
+  CLAUDE_SONNET_56_LABEL,
+  CLAUDE_OPUS_56_LABEL,
   GPT_62_SOL_LABEL,
 ];
 
@@ -663,9 +666,33 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     // divergence at the two retired rows' first level. All three surviving paid
     // rows share one vocabulary, so the reset is now exercised where a real
     // divergence remains: `Max` is a paid level no Gemini model lists.
-    await chooseModel(page, CLAUDE_SONNET_55_LABEL);
+    await chooseModel(page, CLAUDE_SONNET_56_LABEL);
     await chooseReasoning(page, "Max");
-    expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-sonnet-5-5", level: "max" });
+    expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-sonnet-5-6", level: "max" });
+
+    // ── The row a moved preference becomes, read on a fresh mount ─────────
+    // The cutover moves a Claude Sonnet 5.5 + `max` row to exactly this one.
+    // Every local replay runs it with no preferences, so no truly moved row
+    // exists here: pgTAP suite 037 and the db-tests lane prove the move, and
+    // this proves how Settings shows a row of that shape — open to choice, its
+    // level in force, and none of the staged-era "permanent" wording.
+    await closeSettings(page);
+    await openSettings(page);
+    const modelTrigger = settingsDialog(page).getByRole("combobox", { name: "AI model" });
+    await expect(modelTrigger).toHaveText(CLAUDE_SONNET_56_LABEL);
+    const statusId = await modelTrigger.getAttribute("aria-describedby");
+    expect(statusId, "the model control must be described by visible text").toBeTruthy();
+    const modelStatus = settingsDialog(page).locator(`[id="${statusId}"]`);
+    await expect(modelStatus).toContainText("Claude Sonnet 5.6 is saved for this account.");
+    await expect(modelStatus).not.toContainText("permanent");
+    const moved = await reasoningControl(page);
+    await expect(moved.trigger).toHaveText("Max");
+    await expect(moved.trigger).toBeEnabled();
+    await expect(moved.description).toContainText(
+      "Automatic (Recommended) would use Analyze: Low · Organization suggestions: Medium.",
+    );
+    await expect(moved.description).not.toContainText("permanent");
+
     await chooseModel(page, GEMINI_37_LABEL);
     await expect(
       settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
@@ -675,9 +702,9 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     // ── Across providers: a level BOTH list survives the move ──────────────
     // Anthropic -> OpenAI, which is the strongest form of the keep case: the
     // level crosses a provider boundary because both catalog rows list it.
-    await chooseModel(page, CLAUDE_OPUS_55_LABEL);
+    await chooseModel(page, CLAUDE_OPUS_56_LABEL);
     await chooseReasoning(page, "Extra High");
-    expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-opus-5-5", level: "xhigh" });
+    expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-opus-5-6", level: "xhigh" });
     await chooseModel(page, GPT_62_SOL_LABEL);
     await expect(
       settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
@@ -708,7 +735,7 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
       .filter((w) => /\/rpc\/(set|clear)_current_user_ai_reasoning$/.test(w.path))
       .map((w) => `${w.path.split("/").pop()} ${w.body ?? ""}`.trim());
     // Exactly the three levels chosen, as canonical values, and one clear.
-    // `Minimal` on Gemini 3.5, `Max` on Sonnet 5.5 and `Extra High` on Opus 5.5
+    // `Minimal` on Gemini 3.5, `Max` on Sonnet 5.6 and `Extra High` on Opus 5.6
     // — the wire values, not the labels. The second was `off` on Claude Sonnet 5
     // until Phase D retired that row and the value with it.
     expect(reasoningWrites).toEqual([
@@ -731,6 +758,14 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     expect(
       await callRpcDirectly(page, "set_current_user_ai_reasoning", { p_reasoning_level: "off" }),
     ).toEqual({ errorCode: null, saved: false, reason: "reasoning_level_not_supported" });
+    // The retired rows are still in the catalog, so the setter finds them — and
+    // refuses them as disabled, before it would ask whether they are selectable.
+    for (const retired of ["anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"]) {
+      expect(
+        await callRpcDirectly(page, "set_current_user_ai_model", { p_model_id: retired }),
+        `${retired} must not be saved`,
+      ).toEqual({ errorCode: null, saved: false, reason: "model_disabled" });
+    }
     expect(await readSavedPreference(page)).toEqual({ model: "openai/gpt-6.2-sol", level: null });
 
     // ── Back to PaperLume default: model and level go together ─────────────
