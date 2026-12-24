@@ -219,6 +219,28 @@ const CLAUDE_OPUS_56 = {
 };
 const LIVE_SEVEN_AND_STAGED_CLAUDE_56 = [...CUTOVER_SEVEN, CLAUDE_SONNET_56, CLAUDE_OPUS_56];
 
+/**
+ * The catalog `20261224120807` leaves (ANTHROPIC-MODEL-UPGRADE-001D): Claude
+ * Sonnet 5.6 and Claude Opus 5.6 opened at 50 and 60, where 5.5 stood, and the
+ * two 5.5 rows kept but retired — disabled, closed to choice and to manual
+ * reasoning — at 150 and 160. Listed in the server's order: the stub does not
+ * sort.
+ */
+const RETIRED = { enabled: false, selectable: false, reasoning_selectable: false };
+const CLAUDE_SONNET_56_OPENED = { ...CLAUDE_SONNET_56, ...OPENED, sort_order: 50 };
+const CLAUDE_OPUS_56_OPENED = { ...CLAUDE_OPUS_56, ...OPENED, sort_order: 60 };
+const CLAUDE_56_CUTOVER_NINE = [
+  GEMINI_35,
+  GEMINI_36,
+  GEMINI_37,
+  GEMINI_38,
+  CLAUDE_SONNET_56_OPENED,
+  CLAUDE_OPUS_56_OPENED,
+  GPT_62_SOL_OPENED,
+  { ...CLAUDE_SONNET_55, ...RETIRED, sort_order: 150 },
+  { ...CLAUDE_OPUS_55, ...RETIRED, sort_order: 160 },
+];
+
 type Result = { data: unknown; error: unknown };
 
 /** `.select().order().order()` — thenable at the end of the chain. */
@@ -1530,5 +1552,224 @@ describe("useAiModelSettings — structured rejections", () => {
       description: "Please try again.",
       variant: "destructive",
     });
+  });
+});
+
+// ── ANTHROPIC-MODEL-UPGRADE-001D: the Claude 5.6 cutover ───────────────────
+
+describe("useAiModelSettings — after the Claude 5.6 cutover", () => {
+  const AFTER_CUTOVER = [
+    "Gemini 3.5 Flash",
+    "Gemini 3.6 Flash",
+    "Gemini 3.7 Flash",
+    "Gemini 3.8 Flash",
+    "Claude Sonnet 5.6",
+    "Claude Opus 5.6",
+    "GPT-6.2 Sol",
+  ];
+  const BEFORE_CUTOVER = [
+    "Gemini 3.5 Flash",
+    "Gemini 3.6 Flash",
+    "Gemini 3.7 Flash",
+    "Gemini 3.8 Flash",
+    "Claude Sonnet 5.5",
+    "Claude Opus 5.5",
+    "GPT-6.2 Sol",
+  ];
+
+  it.each([
+    [CLAUDE_SONNET_56_OPENED, "max"],
+    [CLAUDE_OPUS_56_OPENED, "high"],
+    [CLAUDE_OPUS_56_OPENED, "xhigh"],
+    [CLAUDE_SONNET_56_OPENED, null],
+  ] as const)("shows a moved $display_name preference as an ordinary saved choice (%#)", async (opened, level) => {
+    // The migration moves a 5.5 row to its 5.6 successor with the level kept,
+    // so this is what that user's Settings reads next.
+    mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(opened.id, level));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER);
+    expect(result.current.saved).toEqual({
+      status: "active",
+      modelId: opened.id,
+      displayName: opened.display_name,
+      selectable: true,
+      option: optionOf(opened),
+    });
+    expect(result.current.savedReasoning).toEqual(
+      level === null ? { status: "automatic" } : { status: "manual", level },
+    );
+    // Five levels, open to manual choice, with PaperLume's Automatic policy.
+    expect(optionOf(opened)).toMatchObject({
+      reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+      reasoningSelectable: true,
+      automaticAnalyzeReasoningLevel: "low",
+      automaticSuggestReasoningLevel: "medium",
+    });
+  });
+
+  it.each([CLAUDE_SONNET_55, CLAUDE_OPUS_55])(
+    "shows a leftover $display_name preference as unavailable, never as in force",
+    async (retired) => {
+      // No such row should survive the cutover. If one did, the runtime routes
+      // around it, and so must the description of it.
+      mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(retired.id, "max"));
+      const { result } = await renderLoaded();
+      expect(result.current.saved).toEqual({
+        status: "unavailable",
+        modelId: retired.id,
+        displayName: retired.display_name,
+      });
+      expect(result.current.savedReasoning).toEqual({ status: "automatic" });
+      expect(result.current.options.map((o) => o.id)).not.toContain(retired.id);
+    },
+  );
+
+  it("re-reads the catalog when Settings reopens, so a cutover in between is shown", async () => {
+    const client = makeClient();
+    mockTables(rows(...LIVE_SEVEN_AND_STAGED_CLAUDE_56), prefRow(CLAUDE_SONNET_55.id, "max"));
+    const first = await renderLoaded(client);
+    expect(first.result.current.options.map((o) => o.displayName)).toEqual(BEFORE_CUTOVER);
+    first.unmount();
+
+    // The cutover commits while Settings is closed, moving this row.
+    const after = mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(CLAUDE_SONNET_56.id, "max"));
+    const second = renderHook(() => useAiModelSettings(USER), { wrapper: wrapper(client) });
+    await waitFor(() =>
+      expect(second.result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER),
+    );
+    expect(after.catalog.select).toHaveBeenCalledTimes(1);
+    expect(second.result.current.saved).toMatchObject({
+      status: "active",
+      modelId: CLAUDE_SONNET_56.id,
+      selectable: true,
+    });
+    expect(second.result.current.savedReasoning).toEqual({ status: "manual", level: "max" });
+  });
+
+  it("recovers an open dialog when a stale pick of a retired model is refused", async () => {
+    mockTables(rows(...LIVE_SEVEN_AND_STAGED_CLAUDE_56), prefRow(CLAUDE_SONNET_55.id, "max"));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual(BEFORE_CUTOVER);
+
+    mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(CLAUDE_SONNET_56.id, "max"));
+    mockRpc.mockResolvedValue({ data: [{ saved: false, reason: "model_disabled" }], error: null });
+    await act(async () => {
+      result.current.saveModel(CLAUDE_OPUS_55.id);
+    });
+
+    await waitFor(() => expect(result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER));
+    expect(result.current.saved).toMatchObject({ status: "active", modelId: CLAUDE_SONNET_56.id, selectable: true });
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Model unchanged",
+      description: "That model is no longer available for selection. Refresh and choose another model.",
+      variant: "destructive",
+    });
+  });
+
+  it("recovers the same way when the save that waited on the cutover is refused with an error", async () => {
+    // A save that was already waiting on the preference row when the cutover
+    // committed is refused by the preference guard: a raised check violation,
+    // which reaches `onError` rather than a structured reason.
+    mockTables(rows(...LIVE_SEVEN_AND_STAGED_CLAUDE_56), prefRow(CLAUDE_SONNET_55.id, "max"));
+    const client = makeClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const { result } = await renderLoaded(client);
+
+    mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(CLAUDE_SONNET_56.id, "max"));
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { code: "23514", message: "AI model preference was not saved: that model is not open for selection" },
+    });
+    await act(async () => {
+      result.current.saveModel(CLAUDE_OPUS_55.id);
+    });
+
+    await waitFor(() => expect(result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.catalog(USER) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.preference(USER) });
+    expect(result.current.saved).toMatchObject({ status: "active", modelId: CLAUDE_SONNET_56.id, selectable: true });
+    // The generic message only: the server's own text never reaches the screen.
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Could not update AI model",
+      description: "Please try again.",
+      variant: "destructive",
+    });
+    expect(JSON.stringify(mockToast.mock.calls)).not.toContain("not open for selection");
+  });
+
+  it("refreshes the catalog with the preference after a reasoning save the cutover moved", async () => {
+    // Settings stayed open across the cutover. The reasoning save lands on the
+    // moved 5.6 row; re-reading only the preference would pair it with the
+    // cached, staged 5.6 row and call a model the user can choose "no longer
+    // offered".
+    mockTables(rows(...LIVE_SEVEN_AND_STAGED_CLAUDE_56), prefRow(CLAUDE_SONNET_55.id, "max"));
+    const { result } = await renderLoaded();
+
+    mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(CLAUDE_SONNET_56.id, "high"));
+    mockRpc.mockResolvedValue({ data: [{ saved: true, reason: "ok" }], error: null });
+    await act(async () => {
+      result.current.saveReasoning("high");
+    });
+
+    await waitFor(() =>
+      expect(result.current.saved).toEqual({
+        status: "active",
+        modelId: CLAUDE_SONNET_56.id,
+        displayName: "Claude Sonnet 5.6",
+        selectable: true,
+        option: optionOf(CLAUDE_SONNET_56_OPENED),
+      }),
+    );
+    expect(result.current.savedReasoning).toEqual({ status: "manual", level: "high" });
+    expect(result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER);
+  });
+
+  const WRITES: Array<[string, (r: ReturnType<typeof useAiModelSettings>) => void, unknown]> = [
+    ["a model save", (r) => r.saveModel(CLAUDE_OPUS_56.id), [{ saved: true, reason: "ok", display_name: "Claude Opus 5.6" }]],
+    ["a model clear", (r) => r.clearModel(), [{ cleared: true, reason: "ok" }]],
+    ["an idempotent model clear", (r) => r.clearModel(), [{ cleared: false, reason: "no_preference" }]],
+    ["a reasoning save", (r) => r.saveReasoning("max"), [{ saved: true, reason: "ok" }]],
+    ["a reasoning clear", (r) => r.clearReasoning(), [{ cleared: true, reason: "ok" }]],
+  ];
+
+  it.each(WRITES)("re-reads the catalog and the preference after %s", async (_label, write, answer) => {
+    const client = makeClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(CLAUDE_SONNET_56.id, "high"));
+    mockRpc.mockResolvedValue({ data: answer, error: null });
+    const { result } = await renderLoaded(client);
+
+    await act(async () => {
+      write(result.current);
+    });
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.catalog(USER) }),
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.preference(USER) });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: queryKeys.access.current(USER) });
+    expect(mockToast).not.toHaveBeenCalledWith(expect.objectContaining({ variant: "destructive" }));
+  });
+
+  it("re-reads both after a raised reasoning-save error too", async () => {
+    const client = makeClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    mockTables(rows(...CLAUDE_56_CUTOVER_NINE), prefRow(CLAUDE_SONNET_56.id, "high"));
+    mockRpc.mockResolvedValue({ data: null, error: { message: "SENTINEL raised error" } });
+    const { result } = await renderLoaded(client);
+
+    await act(async () => {
+      result.current.saveReasoning("max");
+    });
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: "Could not update reasoning level",
+        description: "Please try again.",
+        variant: "destructive",
+      }),
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.catalog(USER) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.preference(USER) });
+    expect(JSON.stringify(mockToast.mock.calls)).not.toContain("SENTINEL");
   });
 });

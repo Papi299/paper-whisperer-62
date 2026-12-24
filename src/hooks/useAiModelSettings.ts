@@ -431,7 +431,12 @@ export function useAiModelSettings(
       }));
     },
     enabled,
-    staleTime: 60_000,
+    // 0, like the preference read below: the catalog can change under an open
+    // session — a cutover opens one model and retires another in the same
+    // transaction — and a cached copy would then pair the fresh saved choice
+    // with the old list of choices. Reopening Settings re-reads it; the read is
+    // one small SELECT.
+    staleTime: 0,
   });
 
   const preferenceQuery = useQuery<PreferenceSnapshot>({
@@ -536,6 +541,19 @@ export function useAiModelSettings(
     queryClient.invalidateQueries({ queryKey: queryKeys.aiModelSettings.catalog(scopeId) });
   const invalidateAccess = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.access.current(scopeId) });
+  /**
+   * Re-read the saved choice AND the catalog it was made from, together. Used
+   * after every successful save, after every clear the server answers, and
+   * after a save that fails with a raised error (such as the server refusing a
+   * model that was closed while the save waited): the answer is the server's
+   * word on the preference, and the catalog may have changed since this dialog
+   * opened. A refusal that comes back with a reason keeps its own refresh rules
+   * in `reportRejection` / `reportReasoningRejection`.
+   */
+  const invalidateSettings = () => {
+    void invalidateCatalog();
+    void invalidatePreference();
+  };
 
   /**
    * Present a bounded rejection. Raw server reasons and raw Supabase errors are
@@ -604,7 +622,7 @@ export function useAiModelSettings(
         reportRejection(outcome.kind);
         return;
       }
-      void invalidatePreference();
+      invalidateSettings();
       if (outcome.reasoningReset) {
         // The server already reset the level atomically with the model change;
         // this only tells the user it happened, in product words. Nothing here
@@ -625,6 +643,10 @@ export function useAiModelSettings(
       });
     },
     onError: () => {
+      // A raised error can mean the model was closed while this save waited
+      // (the server refuses the write rather than saving a model nobody can
+      // choose), so the dialog re-reads both rather than keep offering it.
+      invalidateSettings();
       toast({
         title: "Could not update AI model",
         description: "Please try again.",
@@ -646,7 +668,7 @@ export function useAiModelSettings(
     },
     onSuccess: (ok) => {
       if (!ok) {
-        void invalidatePreference();
+        invalidateSettings();
         toast({
           title: "Could not update AI model",
           description: "Please try again.",
@@ -654,7 +676,7 @@ export function useAiModelSettings(
         });
         return;
       }
-      void invalidatePreference();
+      invalidateSettings();
       toast({
         title: "Using Paperlume default",
         description: "Paperlume will use its default model for this account.",
@@ -731,7 +753,7 @@ export function useAiModelSettings(
         reportReasoningRejection(outcome.reason);
         return;
       }
-      void invalidatePreference();
+      invalidateSettings();
       toast({
         title: "Reasoning level updated",
         // The product label, never the canonical value: `xhigh` is a wire word,
@@ -740,6 +762,9 @@ export function useAiModelSettings(
       });
     },
     onError: () => {
+      // As for a model save: re-read both, so a raised error never leaves a
+      // stale list of models or levels on screen.
+      invalidateSettings();
       toast({
         title: "Could not update reasoning level",
         description: "Please try again.",
@@ -760,7 +785,7 @@ export function useAiModelSettings(
       return row?.cleared === true || row?.reason === "no_reasoning_preference";
     },
     onSuccess: (ok) => {
-      void invalidatePreference();
+      invalidateSettings();
       if (!ok) {
         toast({
           title: "Could not update reasoning level",
