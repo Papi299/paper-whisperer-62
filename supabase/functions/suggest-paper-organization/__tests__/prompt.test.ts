@@ -18,7 +18,7 @@ import {
   type GoogleReasoningLevel,
 } from "../../_shared/googleAiProvider.ts";
 import type { AiCallPolicy, AiProviderCallDeps } from "../../_shared/aiProvider.ts";
-import { AI_OPERATION_MAX_OUTPUT_TOKENS } from "../../_shared/aiReasoningPolicy.ts";
+import { AI_OPERATION_MAX_OUTPUT_TOKENS, resolveAiOutputCeiling } from "../../_shared/aiReasoningPolicy.ts";
 
 /**
  * AI-PROJECT-TAG-SUGGESTIONS-001A — the privacy boundary and the ephemeral refs.
@@ -671,4 +671,46 @@ describe("the exact request suggest-paper-organization sends to Google", () => {
     expect(preferred.body).toBe(fallback.body);
     expect(preferred.init.headers).toEqual(fallback.init.headers);
   });
+
+  // ── GEMINI-MODEL-UPGRADE-001A — Gemini Helium and Gemini Hydrogen ─────────
+  //
+  // The two new models get the Gemini 4 protocol: the same request plus
+  // exactly `generationConfig.maxOutputTokens` and a top-level
+  // `cacheControl: { mode: "OFF" }`. Measured against the golden bytes above,
+  // so "nothing else moved" is a hash, not a sentence.
+  // Leading comma: the field follows `responseMimeType`, and on the fail-open
+  // path nothing follows it.
+  const GEMINI_4_CEILING_FIELD = (ceiling: number) => `,"maxOutputTokens":${ceiling}`;
+  const GEMINI_4_CACHE_FIELD = ',"cacheControl":{"mode":"OFF"}';
+
+  it.each([["gemini-helium"], ["gemini-4-hydrogen"]])(
+    "sends %s the golden Suggest body plus exactly the ceiling and cache control",
+    async (providerModel) => {
+      const ceiling = resolveAiOutputCeiling(
+        "suggest",
+        { provider: "google", providerModel },
+        { kind: "level", level: "medium" },
+      );
+      expect(ceiling).toBe(32768);
+      const { url, body } = await capture(providerModel, { ...SUGGEST_POLICY, maxOutputTokens: ceiling });
+      expect(url).toBe(`https://generativelanguage.googleapis.com/v1beta/models/${providerModel}:generateContent`);
+      expect(body.split(GEMINI_4_CEILING_FIELD(ceiling))).toHaveLength(2);
+      expect(body.endsWith(`${GEMINI_4_CACHE_FIELD}}`)).toBe(true);
+      const legacy = body.replace(GEMINI_4_CEILING_FIELD(ceiling), "").replace(GEMINI_4_CACHE_FIELD, "");
+      expect(sha256(legacy)).toBe(GOLDEN_SUGGEST_BODY_SHA256);
+      expect(legacy.length).toBe(GOLDEN_SUGGEST_BODY_BYTES);
+    },
+  );
+
+  it.each([["gemini-helium"], ["gemini-4-hydrogen"]])(
+    "sends %s the pre-001C body plus the ceiling and cache control on the fail-open path",
+    async (providerModel) => {
+      const ceiling = resolveAiOutputCeiling("suggest", { provider: "google", providerModel }, { kind: "provider_default" });
+      expect(ceiling).toBe(65536);
+      const { body } = await capture(providerModel, { ...PROVIDER_DEFAULT_POLICY, maxOutputTokens: ceiling });
+      expect(JSON.parse(body).generationConfig).toEqual({ responseMimeType: "application/json", maxOutputTokens: 65536 });
+      const legacy = body.replace(GEMINI_4_CEILING_FIELD(ceiling), "").replace(GEMINI_4_CACHE_FIELD, "");
+      expect(sha256(legacy)).toBe(GOLDEN_BODY_SHA256);
+    },
+  );
 });

@@ -74,7 +74,7 @@ describe("the registered provider set", () => {
     // The key ↔ adapter invariant extended to reasoning: each entry declares
     // exactly the levels ITS protocol accepts, and no two are the same list.
     expect(getAiProviderAdapter("google").reasoningLevels).toEqual([
-      "minimal", "low", "medium", "high",
+      "minimal", "low", "medium", "high", "xhigh",
     ]);
     expect(getAiProviderAdapter("anthropic").reasoningLevels).toEqual([
       "off", "low", "medium", "high", "xhigh", "max",
@@ -325,8 +325,8 @@ describe("generateWithRegisteredAiProvider", () => {
     await generateWithRegisteredAiProvider(
       { provider: "google", providerModel: "m" },
       REQUEST,
-      // `xhigh` is real and canonical, and Gemini has no such thing.
-      { reasoning: { kind: "level", level: "xhigh" }, maxOutputTokens: 4096 },
+      // `max` is real and canonical, and Google's protocol has no such thing.
+      { reasoning: { kind: "level", level: "max" }, maxOutputTokens: 4096 },
       {
         ...deps(async (_url, init) => {
           body = String(init.body);
@@ -336,10 +336,81 @@ describe("generateWithRegisteredAiProvider", () => {
       },
     );
     expect(body).not.toContain("thinking");
-    expect(body).not.toContain("xhigh");
+    expect(body).not.toContain("max");
     expect(warnings).toEqual([
-      "test reasoning_level_rejected_by_adapter provider=google level=xhigh",
+      "test reasoning_level_rejected_by_adapter provider=google level=max",
     ]);
+  });
+
+  // ── Per-model narrowing — GEMINI-MODEL-UPGRADE-001A ─────────────────────
+
+  async function sendGoogle(providerModel: string, level: "minimal" | "low" | "xhigh") {
+    const warnings: string[] = [];
+    let body = "";
+    const result = await generateWithRegisteredAiProvider(
+      { provider: "google", providerModel },
+      REQUEST,
+      { reasoning: { kind: "level", level }, maxOutputTokens: 32768 },
+      {
+        ...deps(async (_url, init) => {
+          body = String(init.body);
+          return new Response(
+            JSON.stringify({ candidates: [{ content: { parts: [{ text: "{}" }] }, finishReason: "STOP" }] }),
+            { status: 200 },
+          );
+        }),
+        logger: { warn: (m: string) => warnings.push(m) },
+      },
+    );
+    return { warnings, body, result };
+  }
+
+  it("never sends Gemini Hydrogen `minimal`: it is narrowed to the provider default", async () => {
+    // Google documents that Hydrogen rejects `minimal` with an error. The
+    // catalog never lists it for Hydrogen; this is the second line, for a row
+    // that ever did.
+    const { warnings, body, result } = await sendGoogle("gemini-4-hydrogen", "minimal");
+    expect(result.ok).toBe(true);
+    expect(body).not.toContain("thinking");
+    expect(body).not.toContain("minimal");
+    // Still the Gemini 4 request: the ceiling the policy carried and no cache writes.
+    expect(JSON.parse(body).generationConfig.maxOutputTokens).toBe(32768);
+    expect(JSON.parse(body).cacheControl).toEqual({ mode: "OFF" });
+    expect(warnings).toEqual([
+      "test reasoning_level_rejected_by_model provider=google model=gemini-4-hydrogen level=minimal",
+    ]);
+  });
+
+  it("sends Gemini Helium `minimal` and both Gemini 4 models `xhigh`, with no warning", async () => {
+    for (const [model, level] of [
+      ["gemini-helium", "minimal"],
+      ["gemini-helium", "xhigh"],
+      ["gemini-4-hydrogen", "low"],
+      ["gemini-4-hydrogen", "xhigh"],
+    ] as const) {
+      const { warnings, body } = await sendGoogle(model, level);
+      expect(JSON.parse(body).generationConfig.thinkingConfig).toEqual({ thinkingLevel: level });
+      expect(warnings).toEqual([]);
+    }
+  });
+
+  it("never sends a Flash model `xhigh`, which it never could", async () => {
+    for (const model of ["gemini-3.5-flash", "gemini-3.8-flash", "m"]) {
+      const { warnings, body } = await sendGoogle(model, "xhigh");
+      expect(body).not.toContain("thinking");
+      expect(body).not.toContain("xhigh");
+      expect(warnings).toEqual([
+        `test reasoning_level_rejected_by_model provider=google model=${model} level=xhigh`,
+      ]);
+    }
+  });
+
+  it("asks no per-model question of the Anthropic and OpenAI adapters", () => {
+    // Their behaviour is unchanged by 001A: judged on the protocol vocabulary
+    // alone, exactly as before.
+    expect(getAiProviderAdapter("anthropic").supportsReasoningLevelForModel).toBeUndefined();
+    expect(getAiProviderAdapter("openai").supportsReasoningLevelForModel).toBeUndefined();
+    expect(getAiProviderAdapter("google").supportsReasoningLevelForModel).toBeTypeOf("function");
   });
 
   it("passes an accepted level straight through, with no warning", async () => {
@@ -377,7 +448,9 @@ describe("generateWithRegisteredAiProvider", () => {
     }
     expect(JSON.parse(bodies.anthropic).max_tokens).toBe(8192);
     expect(JSON.parse(bodies.openai).max_output_tokens).toBe(8192);
-    // Google deliberately gets none — see the Google adapter's request builder.
+    // A Gemini model outside the Gemini 4 protocol deliberately gets none — see
+    // the Google adapter's request builder. (Gemini Helium and Gemini Hydrogen
+    // do; `googleAiProviderGemini4.test.ts` pins that.)
     expect(bodies.google).not.toContain("8192");
   });
 });

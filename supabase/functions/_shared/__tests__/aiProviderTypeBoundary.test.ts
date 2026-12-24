@@ -385,11 +385,12 @@ describe("the signatures that carry the invariant (pinned for CI)", () => {
     expect(adapter).toMatch(
       /GOOGLE_AI_PROVIDER_ADAPTER: AiProviderAdapter<\s*typeof GOOGLE_AI_PROVIDER,\s*GoogleReasoningLevel\s*> = \{/,
     );
-    // The Google adapter's own reasoning vocabulary — four values, and none of
-    // the other providers'. `AiCallPolicy<GoogleReasoningLevel>` carrying `off`
-    // does not compile.
+    // The Google adapter's own reasoning vocabulary — five values since
+    // GEMINI-MODEL-UPGRADE-001A added `xhigh`, and none of the other
+    // providers' `off`, `none` or `max`. `AiCallPolicy<GoogleReasoningLevel>`
+    // carrying `off` does not compile.
     expect(adapter).toMatch(
-      /export type GoogleReasoningLevel = "minimal" \| "low" \| "medium" \| "high";/,
+      /export type GoogleReasoningLevel = "minimal" \| "low" \| "medium" \| "high" \| "xhigh";/,
     );
   });
 

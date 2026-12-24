@@ -281,17 +281,20 @@ async function safeRefund(
  *   * `empty` — a well-formed envelope with no generated text.
  *   * `incomplete_response` — a readable envelope in which the provider itself
  *     reports the generation did not finish. AI-MULTI-PROVIDER-001B added this
- *     kind for the Anthropic and OpenAI adapters, so Google cannot produce it and
- *     nothing about this function's current behaviour changes. The branch is
- *     written now anyway: `classifyProviderFailure` had a catch-all tail, and a
+ *     kind for the Anthropic and OpenAI adapters. GEMINI-MODEL-UPGRADE-001A made
+ *     Gemini Helium and Gemini Hydrogen produce it too (a `finishReason` other
+ *     than `STOP`, or a blocked prompt); the Gemini Flash models still cannot.
+ *     The branch was written before any of them could reach it, because
+ *     `classifyProviderFailure` had a catch-all tail, and a
  *     kind that fell through it would have been classified by accident rather
  *     than by decision. It maps to `malformed_response` — the same class as an
  *     unreadable body — because the defining case is a provider that answered
  *     with a truncated or abandoned generation, which is an unusable response
  *     rather than a provider-availability problem, and retrying an answer our
  *     own output ceiling cut short would not help. 001C set that ceiling per
- *     operation (Suggest: 8192) and kept this classification; revisit it when
- *     it sets the real output budget.
+ *     operation (Suggest: 8192) and kept this classification, and so did
+ *     GEMINI-MODEL-UPGRADE-001A when it gave Gemini Helium and Gemini Hydrogen
+ *     their own ceilings (`AI_GEMINI_4_OUTPUT_CEILINGS`).
  *
  * The retry/timeout policy behind all of this remains
  * `_shared/geminiTransport.ts`'s, which the Google adapter calls: one policy

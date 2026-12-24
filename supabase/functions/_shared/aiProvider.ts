@@ -104,9 +104,12 @@ export interface AiJsonOutputSchema {
  *
  * `jsonSchema` is REQUIRED rather than optional, so that "this operation never
  * said what shape it wanted" is unexpressible: an operation that gains a
- * provider call has to state its output contract. An adapter whose provider has
- * no native schema mechanism may ignore it — the Google adapter does exactly
- * that, deliberately: a Google request carries no schema at all.
+ * provider call has to state its output contract. An adapter may still leave it
+ * off the wire, and the Google adapter does, deliberately: a Google request
+ * carries no schema at all. Google documents structured outputs for Gemini
+ * Helium and Gemini Hydrogen, but its pages spell the field three different
+ * ways; `buildGeminiRequestBody` explains why GEMINI-MODEL-UPGRADE-001A kept
+ * JSON mode.
  *
  * There is deliberately NO temperature, top-p, tool list or streaming flag
  * here. PaperLume sets none of those (`AI-PROVIDER-REQUEST-CONTRACT-001A`).
@@ -138,7 +141,9 @@ export interface AiGenerationRequest {
  *   * `off`           — Anthropic's thinking disabled.
  *   * `none`          — OpenAI's zero-reasoning effort.
  *   * `low` … `high`  — all three.
- *   * `xhigh`, `max`  — the two paid providers only.
+ *   * `xhigh`         — the two paid providers, and Gemini Helium and Gemini
+ *                       Hydrogen (GEMINI-MODEL-UPGRADE-001A).
+ *   * `max`           — the two paid providers only.
  *
  * `automatic` is deliberately NOT a member. Automatic is PaperLume's POLICY —
  * "choose a level from the catalog for this model and this operation" — and it
@@ -270,11 +275,13 @@ export interface AiCallPolicy<Level extends AiReasoningLevel> {
  * This is why the neutral vocabulary has to carry the kind at all: different
  * registered provider protocols expose different failure SHAPES, and the
  * contract has to represent them without leaking any provider's response body,
- * error envelope or request id to a caller. Google cannot produce this kind —
- * its envelope has no such field — while Anthropic and OpenAI can, and both
- * have been registered since AI-MULTI-PROVIDER-001C (C41). The branch is
- * therefore exercised by providers that requests can actually be routed to,
- * rather than being future-proofing for a hypothetical one.
+ * error envelope or request id to a caller. Anthropic and OpenAI produce it,
+ * and both have been registered since AI-MULTI-PROVIDER-001C (C41). Google
+ * produces it only for Gemini Helium and Gemini Hydrogen
+ * (GEMINI-MODEL-UPGRADE-001A): their answer is read only from a candidate whose
+ * `finishReason` is `STOP`, so a truncated, stopped or blocked generation is
+ * this kind. The Gemini Flash models are read as they always were — the first
+ * text part, with no finish-reason check — and never produce it.
  *
  * *(Historical: when this kind was added, Google was the only registered
  * adapter, so the branch was written before any provider that could produce it
@@ -370,8 +377,8 @@ export interface AiProviderCallDeps {
  * `generate` accepts only models of THIS adapter's provider AND only reasoning
  * levels of this adapter's own vocabulary: handing the Google adapter an
  * `AiProviderModel<"openai">` is a compile error, not a Gemini request carrying
- * another provider's model name, and handing it a directive for `off`, `none`,
- * `xhigh` or `max` is a compile error rather than a 400 from Google. Two
+ * another provider's model name, and handing it a directive for `off`, `none`
+ * or `max` is a compile error rather than a 400 from Google. Two
  * details make that hold, and both are deliberate:
  *
  *   * `Provider` has no default, and neither does `Level`. No provider-agnostic
@@ -414,6 +421,19 @@ export interface AiProviderAdapter<Provider extends string, Level extends AiReas
    * on a request the user has already paid a quota unit for.
    */
   readonly supportsReasoningLevel: (level: AiReasoningLevel) => level is Level;
+  /**
+   * Optional: may this level be sent to this particular MODEL? —
+   * GEMINI-MODEL-UPGRADE-001A.
+   *
+   * For a provider whose models disagree about which levels they accept, where
+   * the provider documents the refusal as an error: Gemini Hydrogen rejects
+   * `minimal`, which Gemini Helium accepts. The registry asks it after
+   * `supportsReasoningLevel` and narrows a refused level to `provider_default`,
+   * just as it narrows a level the protocol lacks. It never chooses a level;
+   * the catalog does that. An adapter without it — Anthropic's and OpenAI's —
+   * is judged on `supportsReasoningLevel` alone, as before.
+   */
+  readonly supportsReasoningLevelForModel?: (providerModel: string, level: Level) => boolean;
   readonly generate: (
     model: AiProviderModel<Provider>,
     request: AiGenerationRequest,
