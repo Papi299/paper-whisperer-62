@@ -40,6 +40,15 @@
 -- the catalog as 001B left it, and `runClaude56StagingLane` runs it at exactly
 -- that migration.
 --
+-- GEMINI-MODEL-UPGRADE-001A then staged Gemini Helium and Gemini Hydrogen
+-- (20261224230609) and cut over to them (20261224231518): it opened Helium at
+-- 10 and Hydrogen at 20, where Gemini 3.5 and 3.6 Flash stood, and retired the
+-- four Flash rows in place at 110 to 140 (suite 039). §1 sets the two new rows
+-- aside by their exact ids where it counts the whole catalog, asserts the Flash
+-- rows retired, and names Helium and Hydrogen where its lists and positions now
+-- have them. §4's switch to a row that does not list max moved from the retired
+-- Gemini 3.7 Flash to Gemini Hydrogen.
+--
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
 -- is created inside the transaction and rolled back with it.
@@ -162,8 +171,9 @@ SELECT plan(45);
 -- ════════════════════════════════════════════════════════════════════════════
 
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 7,
-  'the catalog holds exactly seven rows besides the two Claude 5.6 rows');
+            WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6',
+                             'google/gemini-helium','google/gemini-4-hydrogen')), 7,
+  'the catalog holds exactly seven rows besides the two Claude 5.6 rows and the two new Gemini rows');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -184,35 +194,33 @@ SELECT is(
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',true,true,10,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',true,true,20,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',true,true,30,
-       ARRAY['low','medium','high'],'low','medium',true),
-      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
-       ARRAY['low','medium','high'],'low','medium',true),
+      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',false,false,110,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',false,false,120,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',false,false,130,
+       ARRAY['low','medium','high'],'low','medium',false),
+      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',false,false,140,
+       ARRAY['low','medium','high'],'low','medium',false),
       ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
-  6, 'the four Gemini rows are exactly as they were before the cutover, both Claude 5.5 rows as 001D retired them');
+  6, 'the four Gemini Flash rows are exactly as GEMINI-MODEL-UPGRADE-001A retired them, both Claude 5.5 rows as 001D retired them');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
-  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
-        'google/gemini-3.7-flash','google/gemini-3.8-flash',
+  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'the offered list is the seven, GPT-6.2 Sol last where GPT-6.1 Sol was and Claude 5.6 where Claude 5.5 was');
+  'the offered list is the five, GPT-6.2 Sol last where GPT-6.1 Sol was, Claude 5.6 where Claude 5.5 was and Gemini Helium and Hydrogen where Gemini 3.5 and 3.6 Flash were');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE reasoning_selectable),
-  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
-        'google/gemini-3.7-flash','google/gemini-3.8-flash',
+  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'manual reasoning is open on the same seven');
+  'manual reasoning is open on the same five');
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10,20,30,40,50,60,70,150,160],
-  'positions run 10 through 70 with no gap, then the retired Claude 5.5 pair at 150 and 160');
+  ARRAY[10,20,50,60,70,110,120,130,140,150,160],
+  'positions are 10 and 20, then 50 through 70, then the retired Gemini Flash rows at 110 through 140 and the retired Claude 5.5 pair at 150 and 160');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. No saved choice names the retired model, and none can
@@ -366,9 +374,11 @@ SELECT is(pg_temp.pair('e3500000-0000-0000-0000-000000000007'::uuid),
 SELECT is(pg_temp.step_model('e3500000-0000-0000-0000-000000000008','anthropic/claude-opus-5-6'),
   'ok:false>anthropic/claude-opus-5-6:xhigh',
   'a moved xhigh preference keeps xhigh on a switch to Opus 5.6, which lists it');
-SELECT is(pg_temp.step_model('e3500000-0000-0000-0000-000000000009','google/gemini-3.7-flash'),
-  'ok:true>google/gemini-3.7-flash:AUTOMATIC',
-  'a moved max preference is reset to Automatic on a switch to Gemini 3.7, which does not list max');
+-- Moved from Gemini 3.7 Flash, retired in place, to Gemini Hydrogen: an open
+-- Google row that, like it, does not list max.
+SELECT is(pg_temp.step_model('e3500000-0000-0000-0000-000000000009','google/gemini-4-hydrogen'),
+  'ok:true>google/gemini-4-hydrogen:AUTOMATIC',
+  'a moved max preference is reset to Automatic on a switch to Gemini Hydrogen, which does not list max');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 5. A fresh choice after the cutover

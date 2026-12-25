@@ -1,14 +1,23 @@
 -- ANTHROPIC-MODEL-UPGRADE-001D suite 037: the Claude 5.6 cutover and the
 -- preference guard.
 --
--- Owns what 20261224120807 left: the nine-row catalog with Claude Sonnet 5.6
--- and Claude Opus 5.6 open at 50 and 60 and both Claude 5.5 rows retired in
--- place at 150 and 160; the preference guard it installed (C62) — its posture,
--- its binding and what it refuses; and what the four preference RPCs now do
--- with the old and the new models. The older catalog suites keep their own
--- subjects, rewritten for this catalog: 012 the catalog as a list, 018 the
--- paid-provider family, 019 manual reasoning, 028/029/034/035/036 what each
--- earlier refresh left.
+-- Owns what 20261224120807 left: Claude Sonnet 5.6 and Claude Opus 5.6 open at
+-- 50 and 60 and both Claude 5.5 rows retired in place at 150 and 160; the
+-- preference guard it installed (C62) — its posture, its binding and what it
+-- refuses; and what the four preference RPCs now do with the old and the new
+-- models. The older catalog suites keep their own subjects, rewritten for this
+-- catalog: 012 the catalog as a list, 018 the paid-provider family, 019 manual
+-- reasoning, 028/029/034/035/036 what each earlier refresh left; 039 owns the
+-- Gemini cutover that followed.
+--
+-- GEMINI-MODEL-UPGRADE-001A then staged Gemini Helium and Gemini Hydrogen
+-- (20261224230609) and cut over to them (20261224231518): it opened Helium at
+-- 10 and Hydrogen at 20, retired the four Gemini Flash rows in place at 110 to
+-- 140, moved no preference, and left the guard as this cutover created it. So
+-- §1 asserts the eleven-row catalog, with this cutover's Claude 5.6 facts in it
+-- unchanged. The nine-row catalog this cutover left, the four Flash rows open
+-- at 10 to 40, is asserted by the copy of this file frozen in
+-- `supabase/tests/catalog_checkpoints/20261224120807/`.
 --
 -- ## The property this suite exists to defend
 --
@@ -24,9 +33,10 @@
 -- any write, that a failure rolls back atomically, that concurrent callers of
 -- every preference RPC end on an open model, and the reviewed reversal in both
 -- directions — is proved by the populated lane in `scripts/e2e-local.mjs`
--- (`runClaude56CutoverLane`), which runs this same file on its populated
--- database after the raced apply. Nothing here may therefore assume an empty
--- table: every fixture below uses its own deterministic ids.
+-- (`runClaude56CutoverLane`) on its populated database after the raced apply;
+-- at that migration the suite describing the catalog is the frozen copy named
+-- above. Nothing here may therefore assume an empty table: every fixture below
+-- uses its own deterministic ids.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -129,57 +139,70 @@ SELECT plan(56);
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. The catalog the cutover left, exactly
 -- ════════════════════════════════════════════════════════════════════════════
+--
+-- As the Gemini cutover has since left it (suite 039): Gemini Helium and
+-- Gemini Hydrogen open at 10 and 20, the four Gemini Flash rows retired in
+-- place at 110 to 140. This cutover's own rows are exactly as it left them —
+-- the Claude 5.6 pair open at 50 and 60, the Claude 5.5 pair retired at 150 and
+-- 160 — and so is GPT-6.2 Sol at 70: the Gemini cutover touched none of the
+-- five.
 
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('google/gemini-3.5-flash', 'google', 'gemini-3.5-flash', 'Gemini 3.5 Flash',
-       true, true, 10, ARRAY['minimal','low','medium','high'], 'minimal', 'medium', true),
-      ('google/gemini-3.6-flash', 'google', 'gemini-3.6-flash', 'Gemini 3.6 Flash',
-       true, true, 20, ARRAY['minimal','low','medium','high'], 'minimal', 'medium', true),
-      ('google/gemini-3.7-flash', 'google', 'gemini-3.7-flash', 'Gemini 3.7 Flash',
-       true, true, 30, ARRAY['low','medium','high'], 'low', 'medium', true),
-      ('google/gemini-3.8-flash', 'google', 'gemini-3.8-flash', 'Gemini 3.8 Flash',
-       true, true, 40, ARRAY['low','medium','high'], 'low', 'medium', true),
+      ('google/gemini-helium', 'google', 'gemini-helium', 'Gemini Helium',
+       true, true, 10, ARRAY['minimal','low','medium','high','xhigh'], 'minimal', 'medium', true),
+      ('google/gemini-4-hydrogen', 'google', 'gemini-4-hydrogen', 'Gemini Hydrogen',
+       true, true, 20, ARRAY['low','medium','high','xhigh'], 'low', 'medium', true),
       ('anthropic/claude-sonnet-5-6', 'anthropic', 'claude-sonnet-5-6', 'Claude Sonnet 5.6',
        true, true, 50, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', true),
       ('anthropic/claude-opus-5-6', 'anthropic', 'claude-opus-5-6', 'Claude Opus 5.6',
        true, true, 60, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', true),
       ('openai/gpt-6.2-sol', 'openai', 'gpt-6.2-sol', 'GPT-6.2 Sol',
        true, true, 70, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', true),
+      ('google/gemini-3.5-flash', 'google', 'gemini-3.5-flash', 'Gemini 3.5 Flash',
+       false, false, 110, ARRAY['minimal','low','medium','high'], 'minimal', 'medium', false),
+      ('google/gemini-3.6-flash', 'google', 'gemini-3.6-flash', 'Gemini 3.6 Flash',
+       false, false, 120, ARRAY['minimal','low','medium','high'], 'minimal', 'medium', false),
+      ('google/gemini-3.7-flash', 'google', 'gemini-3.7-flash', 'Gemini 3.7 Flash',
+       false, false, 130, ARRAY['low','medium','high'], 'low', 'medium', false),
+      ('google/gemini-3.8-flash', 'google', 'gemini-3.8-flash', 'Gemini 3.8 Flash',
+       false, false, 140, ARRAY['low','medium','high'], 'low', 'medium', false),
       ('anthropic/claude-sonnet-5-5', 'anthropic', 'claude-sonnet-5-5', 'Claude Sonnet 5.5',
        false, false, 150, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false),
       ('anthropic/claude-opus-5-5', 'anthropic', 'claude-opus-5-5', 'Claude Opus 5.5',
        false, false, 160, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false))),
-  9, 'all nine rows are exactly as the cutover approved them, field by field');
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 9,
-  'and there is no tenth row');
+  11, 'all eleven rows are exactly as this cutover and the Gemini cutover approved them, field by field');
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 11,
+  'and there is no twelfth row');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
+  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol',
+        'google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
         'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'catalog order: four Gemini, Sonnet 5.6, Opus 5.6, GPT-6.2 Sol, then the two retired Claude 5.5 rows');
+  'catalog order: Gemini Helium, Gemini Hydrogen, Sonnet 5.6, Opus 5.6, GPT-6.2 Sol, then the four retired Gemini Flash rows and the two retired Claude 5.5 rows');
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10, 20, 30, 40, 50, 60, 70, 150, 160],
-  'positions are 10 through 70 for the live rows, 150 and 160 for the retired pair');
+  ARRAY[10, 20, 50, 60, 70, 110, 120, 130, 140, 150, 160],
+  'positions are 10, 20 and 50 through 70 for the live rows, 110 through 140 for the retired Flash rows, 150 and 160 for the retired Claude 5.5 pair');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
-  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
+  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'the models offered are exactly the seven, Claude 5.6 where Claude 5.5 was');
+  'the models offered are exactly the five, Claude 5.6 where Claude 5.5 was');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE reasoning_selectable),
-  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
+  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'manual reasoning is open on exactly the same seven');
+  'manual reasoning is open on exactly the same five');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE NOT enabled),
-  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'the only rows not enabled are the two retired Claude 5.5 rows, so nothing routes to them');
+  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
+  'the only rows not enabled are the four retired Gemini Flash rows and the two retired Claude 5.5 rows, so nothing routes to them');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog WHERE enabled AND NOT selectable),
   0, 'no row is staged: every enabled row is open to users');
