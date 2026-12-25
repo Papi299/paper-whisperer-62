@@ -40,8 +40,8 @@ import type { AiQuotaRefundClient } from "../../_shared/aiQuotaRefund.ts";
 // `incomplete_response` was, until GEMINI-MODEL-UPGRADE-001A, a failure kind
 // the Google adapter could not produce: only the Anthropic and OpenAI protocols
 // reported an unfinished generation. (Gemini Helium and Gemini Hydrogen now do,
-// through the real adapter — see "Gemini Helium and Gemini Hydrogen through the
-// real adapter" at the end of this suite.) To exercise this handler's
+// through the real adapter — see "Gemini Hydrogen through the real adapter" at
+// the end of this suite.) To exercise this handler's
 // classification of it without a catalog row for either — there is none — the
 // shared dispatch is wrapped: while `dispatchOverride.result` is null (every
 // test but one) the real `generateWithRegisteredAiProvider` answers, so the
@@ -3253,26 +3253,20 @@ describe("provider-usage telemetry — privacy and client boundary", () => {
   });
 });
 
-// ── GEMINI-MODEL-UPGRADE-001A: the real adapter, end to end ───────────────
+// ── GEMINI-MODEL-UPGRADE-001A, GEMINI-HYDROGEN-ONLY-001D: the real adapter, end to end ──
 
-describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
-  // The staged catalog rows, as the staging migration inserts them.
-  const HELIUM_ROW = {
-    id: "google/gemini-helium",
+describe("Gemini Hydrogen through the real adapter", () => {
+  // The staged catalog row, as the staging migration inserts it. GEMINI-HYDROGEN-ONLY-001D made
+  // Gemini Hydrogen the system default and abandoned Gemini Helium, so these run on Hydrogen.
+  const HYDROGEN_ROW = {
+    id: "google/gemini-4-hydrogen",
     provider: "google",
-    provider_model: "gemini-helium",
+    provider_model: "gemini-4-hydrogen",
     enabled: true,
     selectable: false,
-    reasoning_levels: ["minimal", "low", "medium", "high", "xhigh"],
-    auto_analyze_reasoning_level: "minimal",
-    auto_suggest_reasoning_level: "medium",
-  };
-  const HYDROGEN_ROW = {
-    ...HELIUM_ROW,
-    id: "google/gemini-4-hydrogen",
-    provider_model: "gemini-4-hydrogen",
     reasoning_levels: ["low", "medium", "high", "xhigh"],
     auto_analyze_reasoning_level: "low",
+    auto_suggest_reasoning_level: "medium",
   };
   const USAGE = { promptTokenCount: 4000, candidatesTokenCount: 300, thoughtsTokenCount: 700, totalTokenCount: 5000 };
   const THOUGHT = "SENTINEL-MODEL-THOUGHT";
@@ -3283,11 +3277,11 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-  it("sends the system default Gemini Helium its Automatic Suggest request and joins the answer parts", async () => {
+  it("sends the system default Gemini Hydrogen its Automatic `medium` Suggest request and joins the answer parts", async () => {
     const answer = JSON.stringify(EMPTY_SUGGESTIONS);
     const harness = makeHarness({
-      systemDefaultModel: "gemini-helium",
-      catalog: HELIUM_ROW,
+      systemDefaultModel: "gemini-4-hydrogen",
+      catalog: HYDROGEN_ROW,
       responses: [
         gemini4({
           content: {
@@ -3306,7 +3300,7 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
     expect(JSON.stringify(await response.json())).not.toContain(THOUGHT);
 
     expect(String(harness.fetchImpl.mock.calls[0][0])).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent",
     );
     const sent = JSON.parse(sentBody(harness));
     expect(sent.generationConfig).toEqual({
@@ -3318,16 +3312,18 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
     expect(quotaRpcs(harness)).toEqual(["consume_ai_quota"]);
     expect(harness.usage.inserts[0].row).toMatchObject({
       provider: "google",
-      provider_model: "gemini-helium",
+      provider_model: "gemini-4-hydrogen",
       model_selection_source: "system_default",
+      reasoning_source: "automatic",
       resolved_reasoning_level: "medium",
       provider_outcome: "completed",
+      provider_attempts: 1,
       operation_outcome: "succeeded",
       input_tokens: 4000,
       output_tokens: 1000,
       reasoning_output_tokens: 700,
       has_unmodeled_usage: false,
-      price_record_id: "google/gemini-helium@2026-12-24",
+      price_record_id: "google/gemini-4-hydrogen@2026-12-24",
     });
     const logged = [...harness.logs, ...harness.warns, ...harness.errors].join("\n");
     expect(logged).not.toContain(THOUGHT);
@@ -3335,8 +3331,8 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
 
   it("refunds a generation Google stopped at the ceiling, once, and never retries it", async () => {
     const harness = makeHarness({
-      systemDefaultModel: "gemini-helium",
-      catalog: HELIUM_ROW,
+      systemDefaultModel: "gemini-4-hydrogen",
+      catalog: HYDROGEN_ROW,
       responses: [gemini4({ content: { parts: [{ text: '{"existingProjects":[' }] }, finishReason: "MAX_TOKENS" })],
     });
     const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
@@ -3352,7 +3348,7 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
     );
     // Billed as usual: 4,000 x $1.50/M + 1,000 x $7.50/M.
     expect(harness.usage.inserts[0].row).toMatchObject({
-      provider_model: "gemini-helium",
+      provider_model: "gemini-4-hydrogen",
       provider_outcome: "incomplete_response",
       operation_outcome: "failed",
       output_tokens: 1000,
@@ -3363,8 +3359,8 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
 
   it("refunds a prompt Google blocked", async () => {
     const harness = makeHarness({
-      systemDefaultModel: "gemini-helium",
-      catalog: HELIUM_ROW,
+      systemDefaultModel: "gemini-4-hydrogen",
+      catalog: HYDROGEN_ROW,
       responses: [gemini4(null, { promptFeedback: { blockReason: "SAFETY" }, usageMetadata: { promptTokenCount: 4000, totalTokenCount: 4000 } })],
     });
     const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
@@ -3376,7 +3372,7 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
     // Google bills nothing for a blocked prompt: the count is kept, no amount.
     expect(harness.usage.inserts).toHaveLength(1);
     expect(harness.usage.inserts[0].row).toMatchObject({
-      provider_model: "gemini-helium",
+      provider_model: "gemini-4-hydrogen",
       provider_outcome: "incomplete_response",
       usage_status: "reported",
       input_tokens: 4000,
@@ -3401,5 +3397,68 @@ describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
     expect(sent.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "medium" });
     expect(sentBody(harness)).not.toContain('"minimal"');
     expect(harness.warns.join("\n")).toContain("manual_level_unsupported");
+  });
+
+  // GEMINI-HYDROGEN-ONLY-001D. The fallback itself: GEMINI_MODEL empty or only
+  // whitespace, resolved by the real `resolveSystemDefaultAiModel` that
+  // index.ts calls. The harness cannot pass an unset value, because it reads
+  // `undefined` as "use SYSTEM_DEFAULT_MODEL"; the registry suite covers unset.
+  // The fake catalog answers every lookup with the same row, so the test also
+  // pins the one catalog read this request makes to Hydrogen's provider and
+  // provider model.
+  it.each([
+    ["empty", ""],
+    ["whitespace only", "   "],
+  ])("falls back to Gemini Hydrogen at Automatic `medium` when GEMINI_MODEL is %s", async (_case, envValue) => {
+    const harness = makeHarness({
+      systemDefaultModel: envValue,
+      catalog: HYDROGEN_ROW,
+      responses: [gemini4({ content: { parts: [{ text: JSON.stringify(EMPTY_SUGGESTIONS) }] }, finishReason: "STOP" })],
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(200);
+    expect(harness.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(String(harness.fetchImpl.mock.calls[0][0])).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent",
+    );
+    const sent = JSON.parse(sentBody(harness));
+    expect(sent.generationConfig).toEqual({
+      responseMimeType: "application/json",
+      maxOutputTokens: 32768,
+      thinkingConfig: { thinkingLevel: "medium" },
+    });
+    expect(harness.queries.filter((q) => q.table === "ai_model_catalog").map((q) => q.filters)).toEqual([
+      [
+        ["provider", "google"],
+        ["provider_model", "gemini-4-hydrogen"],
+      ],
+    ]);
+    expect(harness.logs).toContain(
+      "suggest-organization model_routing source=system_default provider=google model=gemini-4-hydrogen",
+    );
+    expect(harness.logs).toContain(
+      "suggest-organization reasoning_policy operation=suggest source=automatic " +
+        "level=medium max_output_tokens=32768",
+    );
+    expect(harness.warns.join("\n")).not.toContain("reasoning_policy_fallback");
+    expect(harness.usage.inserts[0].row).toMatchObject({
+      provider: "google",
+      provider_model: "gemini-4-hydrogen",
+      model_selection_source: "system_default",
+      reasoning_source: "automatic",
+      resolved_reasoning_level: "medium",
+    });
+    expect(quotaRpcs(harness)).toEqual(["consume_ai_quota"]);
+  });
+
+  it("takes the system default from GEMINI_MODEL through the shared resolver, and names no Gemini model", () => {
+    const indexSource = readFileSync(fileURLToPath(new URL("../index.ts", import.meta.url)), "utf8");
+    expect(indexSource).toContain(
+      'getSystemDefaultModel: () => resolveSystemDefaultAiModel(Deno.env.get("GEMINI_MODEL")),',
+    );
+    expect(indexSource.match(/resolveSystemDefaultAiModel\(/g)?.length).toBe(1);
+    // Every Gemini model id is lower case and starts `gemini-`: the Gemini 4
+    // ids, each Flash id and `gemini-flash-latest`. Prose spells "Gemini".
+    expect(indexSource).not.toMatch(/gemini-/);
   });
 });

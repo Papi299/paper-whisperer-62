@@ -37,6 +37,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   resolveEffectiveAiModel,
+  type AiModelSelection,
   type AiModelSelectionClient,
 } from "../../_shared/aiModelSelection.ts";
 import {
@@ -159,15 +160,20 @@ function makeClient(scenario: Scenario, recorded: Recorded): AiModelSelectionCli
  * Since AI-MULTI-PROVIDER-001A the URL is the Google adapter's to build, so
  * this composition — resolver → registry → adapter → URL — is the real shipped
  * path rather than a re-implementation of it.
+ *
+ * `systemDefault` is the resolved fallback, as analyze-paper computes it from
+ * GEMINI_MODEL. A case about an unset GEMINI_MODEL passes
+ * `resolveSystemDefaultAiModel(undefined)` here.
  */
 async function routeToUrl(
   scenario: Scenario,
-): Promise<{ url: string; provider: string; recorded: Recorded }> {
+  systemDefault = resolveSystemDefaultAiModel(PRODUCTION_DEFAULT),
+): Promise<{ url: string; provider: string; recorded: Recorded; selection: AiModelSelection }> {
   const recorded: Recorded = { rpcCalls: [], tables: [] };
   const selection = await resolveEffectiveAiModel({
     client: makeClient(scenario, recorded),
     userId: USER_ID,
-    systemDefault: resolveSystemDefaultAiModel(PRODUCTION_DEFAULT),
+    systemDefault,
     label: "analyze-paper",
   });
   const adapter = getAiProviderAdapter(selection.provider);
@@ -180,7 +186,7 @@ async function routeToUrl(
     provider: "google",
     providerModel: selection.providerModel,
   });
-  return { url, provider: adapter.provider, recorded };
+  return { url, provider: adapter.provider, recorded, selection };
 }
 
 const urlFor = (model: string) =>
@@ -249,6 +255,36 @@ describe("analyze-paper routes to the right model", () => {
       catalogRow: { ...CATALOG["google/gemini-3.5-flash"], enabled: false },
     });
     expect(url).toBe(urlFor(PRODUCTION_DEFAULT));
+  });
+
+  // GEMINI-HYDROGEN-ONLY-001D. The cutover retires Gemini Helium in place, at
+  // 170 with `enabled = false`, and refuses to run while any preference names
+  // it. This is the resolver's answer if such a row is still found: the
+  // fallback, which with GEMINI_MODEL unset is Gemini Hydrogen.
+  it("sends a retired Gemini Helium preference to Gemini Hydrogen when GEMINI_MODEL is unset", async () => {
+    const { url, selection } = await routeToUrl(
+      {
+        entitled: true,
+        preferredModelId: "google/gemini-helium",
+        catalogRow: {
+          id: "google/gemini-helium",
+          provider: "google",
+          provider_model: "gemini-helium",
+          enabled: false,
+          selectable: false,
+        },
+      },
+      resolveSystemDefaultAiModel(undefined),
+    );
+    expect(selection).toEqual({
+      provider: "google",
+      providerModel: "gemini-4-hydrogen",
+      source: "system_default",
+      fallbackReason: "model_disabled",
+      reasoningPreference: null,
+    });
+    expect(url).toBe(urlFor("gemini-4-hydrogen"));
+    expect(url).not.toContain("helium");
   });
 
   it("keeps honouring a preference whose model is merely non-selectable", async () => {
@@ -416,6 +452,11 @@ describe("no model can enter from the request", () => {
     // a third, and a silent one.
     expect(SOURCE).not.toContain("gemini-3");
     expect(SOURCE).not.toContain("gemini-flash-latest");
+    // Nor either Gemini 4 model id. The Gemini Hydrogen fallback belongs to
+    // `_shared/geminiModel.ts`, and this file reaches it only through
+    // `resolveSystemDefaultAiModel`.
+    expect(SOURCE).not.toContain("gemini-4-hydrogen");
+    expect(SOURCE).not.toContain("gemini-helium");
     expect(SOURCE).not.toMatch(/models\/gemini/);
   });
 

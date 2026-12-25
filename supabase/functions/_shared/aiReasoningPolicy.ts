@@ -37,9 +37,10 @@
 //     gemini-3.7-flash   low        medium
 //     gemini-3.8-flash   low        medium
 //
-// GEMINI-MODEL-UPGRADE-001A stages their replacements with the same shape:
-// Gemini Helium (`gemini-helium`) at `minimal` / `medium`, and Gemini Hydrogen
-// (`gemini-4-hydrogen`), which rejects `minimal`, at `low` / `medium`.
+// GEMINI-HYDROGEN-ONLY-001D replaces them with one model of the same shape:
+// Gemini Hydrogen (`gemini-4-hydrogen`), which rejects `minimal`, at `low` /
+// `medium`. Gemini Helium (`gemini-helium`) is retired in place, at 170; its
+// row keeps `minimal` / `medium`.
 //
 // Those values are NOT written here. They are catalog rows, for the same reason
 // the model list is: a TypeScript copy would be a second authority that could
@@ -167,8 +168,9 @@ export const AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS = 8192;
  *     thinking level instead. PaperLume sets the level explicitly on every
  *     request, so that lever does the everyday bounding, and no ceiling here
  *     is below 32,768.
- *   * minimal, low and medium include every level Automatic uses (Helium
- *     Analyze `minimal`, Hydrogen Analyze `low`, both Suggest `medium`).
+ *   * minimal, low and medium include every level Automatic uses: Hydrogen
+ *     Analyze `low` and Suggest `medium`, and `minimal`, the Automatic Analyze
+ *     level of the Helium row, retired in place at 170.
  *     Google's long-decode guide says chat, Q&A, summarization, classification
  *     and extraction tasks "finish well under 32K tokens". Analyze is
  *     extraction and Suggest is classification. Production telemetry read on
@@ -196,8 +198,9 @@ export const AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS = 8192;
  * Google's migration notes ask for client timeouts of at least 20 minutes for
  * these models. PaperLume keeps its 90-second single-attempt transport (C46).
  * A request that thinks for longer ends as `provider_timeout` (refunded, never
- * retried), whatever its ceiling. The canary plan measures latency and output
- * at each level before either model is opened to users.
+ * retried), whatever its ceiling. Canaries measure latency and output before
+ * Gemini Hydrogen is opened to users. Gemini Helium is retired in place, at
+ * 170, without being opened.
  */
 export const AI_GEMINI_4_OUTPUT_CEILINGS: Readonly<
   Record<AiOperation, Readonly<Record<"minimal" | "low" | "medium" | "high" | "xhigh" | "provider_default", number>>>

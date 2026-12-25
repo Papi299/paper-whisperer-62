@@ -67,7 +67,9 @@
 // staged replacements for the four Gemini Flash models, read 2026-12-24. Every
 // Flash record stays exactly as it was, and the open ones stay open: they are
 // what the stored estimates used, and the Flash models stay routable until the
-// cutover retires them.
+// cutover retires them. GEMINI-HYDROGEN-ONLY-001D's cutover opens only Gemini
+// Hydrogen and retires Gemini Helium in place, at 170. The Helium record stays,
+// as every Flash record does.
 //
 // Pricing a model here does not make it reachable. These records exist so that
 // the FIRST paid request is measured rather than guessed at: a request whose
@@ -624,8 +626,10 @@ export const AI_LIST_PRICE_RECORDS: readonly AiListPriceRecord[] = Object.freeze
    * Gemini Helium — Google's pricing page, read 2026-12-24, and the model's own
    * page, which agrees: Standard tier, paid, input $1.50, output (including
    * thinking tokens) $7.50, context caching $0.075 (implicit caching only), all
-   * per MTok. One flat rate: no prompt-size tier and no dated change. Staged,
-   * so nothing routes to it yet.
+   * per MTok. One flat rate: no prompt-size tier and no dated change.
+   * GEMINI-HYDROGEN-ONLY-001D's cutover retires Gemini Helium in place, at
+   * 170, without opening it. The record stays, as every retired model's does:
+   * retiring a model does not edit its price history.
    *
    * The page was requested at `GOOGLE_PRICING_URL`, which now redirects to
    * Google AI Studio's copy of the same page. The record names the requested
