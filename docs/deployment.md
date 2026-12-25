@@ -3947,6 +3947,7 @@ supabase db push --linked --workdir <folder> --yes       # once; never retried a
 
 - **Never unset or empty `GEMINI_MODEL` before step 2.** The live v40, v25 and v12 fall back to `gemini-helium`, so every default request would go to the abandoned Helium.
 - **Never run step 6 before step 4 has passed.** The system default is the environment value, not a catalog row (C34). Retiring the Flash rows does not stop a Flash default, so the Flash models would keep serving every request that follows it. Since the staging is applied, any `supabase db push` applies the cutover.
+- **§2's mixed-PR order does not apply.** This pull request changes a migration and Edge Function code, and §2's Mixed PR row puts the migration first. The order above is its approved exception, as §18.4's was: the Edge deploy (step 2) and the default (step 4) go before the cutover (step 6). Run §6.1's push sequence only at step 6.
 - **C62 does not check operator writes.** An operator preference write during the cutover window could name a retired row, so none is made from step 6 until step 7's checks.
 - *History, for Hydrogen:* `001A`'s hazard of moving the default before the staging and the deploys no longer applies. Hydrogen's row has been staged, and the Gemini 4 protocol live, since 2026-12-25.
 
