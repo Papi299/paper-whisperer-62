@@ -118,7 +118,8 @@ async function readOwnPreference({ apiUrl, anonKey, email, password, userId }) {
  *
  * Deliberately does NOT create a `user_ai_preferences` row: "no preference"
  * is the state the spec starts from, and manufacturing one would erase the
- * distinction between "follows the default" and "explicitly chose 3.5".
+ * distinction between "follows the default" and "explicitly chose Gemini
+ * Hydrogen".
  *
  * @param {{ apiUrl: string, anonKey: string, serviceRoleKey: string, ownerSql: (sql: string) => Promise<string>, log?: (m: string) => void }} opts
  */

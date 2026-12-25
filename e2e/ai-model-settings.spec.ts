@@ -43,7 +43,6 @@ import { waitForDashboard } from "./helpers";
 const CLIENT_MODULE_PATH = "/src/integrations/supabase/client.ts";
 
 const DEFAULT_LABEL = "Paperlume default";
-const GEMINI_HELIUM_LABEL = "Gemini Helium";
 const GEMINI_HYDROGEN_LABEL = "Gemini Hydrogen";
 const CLAUDE_SONNET_56_LABEL = "Claude Sonnet 5.6";
 const CLAUDE_OPUS_56_LABEL = "Claude Opus 5.6";
@@ -59,9 +58,7 @@ const REASONING_RESET_TOAST =
  * spec's expectation, not something read back from the thing under test.
  */
 const EXPECTED_REASONING_OPTIONS: ReadonlyArray<readonly [string, readonly string[]]> = [
-  // GEMINI-MODEL-UPGRADE-001A: Gemini Helium lists Minimal through Extra High;
-  // Gemini Hydrogen has no Minimal. Neither lists Max, the paid rows' top level.
-  [GEMINI_HELIUM_LABEL, ["Minimal", "Low", "Medium", "High", "Extra High"]],
+  // Gemini Hydrogen has no Minimal and no Max, the paid rows' top level.
   [GEMINI_HYDROGEN_LABEL, ["Low", "Medium", "High", "Extra High"]],
   // All three paid rows converged on one five-level vocabulary at Phase D. The
   // retired rows' `Off` and `None` first entries went with them: Claude Sonnet
@@ -85,10 +82,11 @@ const PREFERENCE_RPCS = [
 
 /**
  * Exactly what the dropdown must contain after a full local migration replay:
- * the sentinel first, then the FIVE open catalog models in `sort_order`.
- * Gemini Helium and Gemini Hydrogen are staged by `20261224230609` and opened
- * at 10 and 20 by the cutover `20261224231518` (GEMINI-MODEL-UPGRADE-001A), in
- * the places Gemini 3.5 Flash and Gemini 3.6 Flash held.
+ * the sentinel first, then the FOUR open catalog models in `sort_order`.
+ * Gemini Hydrogen is staged by `20261224230609` (GEMINI-MODEL-UPGRADE-001A) and
+ * opened at 10, the place Gemini 3.5 Flash held, by the cutover
+ * `20261224231518` — the Hydrogen-only file GEMINI-HYDROGEN-ONLY-001D wrote in
+ * place of 001A's two-model cutover, under the same version.
  * GPT-6.2 Sol is staged by `20261216221906` and opened by `20261220215316`
  * (AI-MODEL-CATALOG-REFRESH-002A and 002D, C59's addendum). Claude Sonnet 5.6
  * and Claude Opus 5.6 are staged by `20261223191923` and opened at 50 and 60 by
@@ -115,12 +113,11 @@ const PREFERENCE_RPCS = [
  * Sonnet 5.5` and `Claude Opus 5.5` keep their rows, at 150 and 160, but
  * disabled and closed to choice, so they are still in the catalog this spec
  * reads and still absent from the menu. `20261224231518` retires the four
- * Gemini Flash rows the same way, at 110 to 140. A direct save of any of the
- * six is refused further down.
+ * Gemini Flash rows the same way, at 110 to 140, and Gemini Helium at 170. A
+ * direct save of any of the seven is refused further down.
  */
 const EXPECTED_OPTIONS = [
   DEFAULT_LABEL,
-  GEMINI_HELIUM_LABEL,
   GEMINI_HYDROGEN_LABEL,
   CLAUDE_SONNET_56_LABEL,
   CLAUDE_OPUS_56_LABEL,
@@ -473,7 +470,7 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     await expect(select).toHaveText(DEFAULT_LABEL);
 
     await select.click();
-    // The whole listbox, in order — not five independent presence checks. A
+    // The whole listbox, in order — not four independent presence checks. A
     // per-option assertion would still pass if the catalog had grown a model
     // nobody approved, or if the order the user reads had drifted.
     const listbox = page.getByRole("listbox");
@@ -502,18 +499,21 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     await signInAsEntitled(page);
     await openSettings(page);
 
-    // ── Save a model GEMINI-MODEL-UPGRADE-001A opened, end to end ───────────
-    // Each Gemini model is persisted through the real stack — the setter RPC,
-    // the FK to the migrated catalog row, and the reopened dialog — because that
-    // is the only place the migration, the RPC and the UI are exercised
-    // together. The paid models are covered by suite 012 and the focused unit
-    // tests rather than repeated here.
+    // ── Save the Gemini model the cutover opened, end to end ───────────────
+    // Gemini Hydrogen is persisted through the real stack — the setter RPC, the
+    // FK to the migrated catalog row, and the reopened dialog — because that is
+    // the only place the migration, the RPC and the UI are exercised together.
+    // One paid model is pinned after it; the others are covered by suite 012
+    // and the focused unit tests rather than repeated here.
     await chooseModel(page, GEMINI_HYDROGEN_LABEL);
     await expect(settingsDialog(page)).toBeVisible();
     await closeSettings(page);
-    await expect(
-      (await openSettings(page)).getByRole("combobox", { name: "AI model" }),
-    ).toHaveText(GEMINI_HYDROGEN_LABEL);
+    let dialog = await openSettings(page);
+    let select = dialog.getByRole("combobox", { name: "AI model" });
+    await expect(select).toHaveText(GEMINI_HYDROGEN_LABEL);
+    // An explicit Hydrogen pin is not the same thing as "no preference", even
+    // once Paperlume's own default is Gemini Hydrogen too.
+    await expect(select).not.toHaveText(DEFAULT_LABEL);
 
     // ── The EXACT Automatic policy, read from the live migrated catalog ─────
     // Gemini Hydrogen has no Minimal, so its Analyze level is Low. Nothing in
@@ -535,26 +535,25 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     // Choosing a model never chose a reasoning level: still Automatic, in the row.
     expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-4-hydrogen", level: null });
 
-    // ── Switch to an explicit Gemini Helium pin (distinct from the default) ─
-    await chooseModel(page, GEMINI_HELIUM_LABEL);
+    // ── Switch to an explicit Claude Sonnet 5.6 pin (distinct from the default) ─
+    await chooseModel(page, CLAUDE_SONNET_56_LABEL);
     // Saving must NOT close Settings.
     await expect(settingsDialog(page)).toBeVisible();
 
     await closeSettings(page);
-    let dialog = await openSettings(page);
-    const select = dialog.getByRole("combobox", { name: "AI model" });
-    await expect(select).toHaveText(GEMINI_HELIUM_LABEL);
-    // An explicit Helium pin is not the same thing as "no preference", even
-    // once Paperlume's own default is Gemini Helium too.
+    dialog = await openSettings(page);
+    select = dialog.getByRole("combobox", { name: "AI model" });
+    await expect(select).toHaveText(CLAUDE_SONNET_56_LABEL);
     await expect(select).not.toHaveText(DEFAULT_LABEL);
 
-    // Gemini Helium offers Minimal, and its Automatic Analyze level is it.
+    // Its Automatic policy is read from its own row, which states the same two
+    // levels as Hydrogen's: Low for Analyze, Medium for organization suggestions.
     reasoning = await reasoningControl(page);
     await expect(reasoning.description).toContainText(
-      "Analyze: Minimal · Organization suggestions: Medium",
+      "Analyze: Low · Organization suggestions: Medium",
     );
     await expect(reasoning.trigger).toBeEnabled();
-    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-helium", level: null });
+    expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-sonnet-5-6", level: null });
 
     // ── Reset to Paperlume default ─────────────────────────────────────────
     await chooseModel(page, DEFAULT_LABEL);
@@ -594,7 +593,7 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
       await expect(page.getByRole("listbox")).toHaveCount(0);
     }
 
-    // Walking all five models pinned each in turn and chose no level.
+    // Walking all four models pinned each in turn and chose no level.
     expect(await readSavedPreference(page)).toEqual({ model: "openai/gpt-6.2-sol", level: null });
 
     await chooseModel(page, DEFAULT_LABEL);
@@ -617,47 +616,34 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     await openSettings(page);
 
     // ── A manual level is saved for the pinned model, and survives a reopen ──
-    await chooseModel(page, GEMINI_HELIUM_LABEL);
-    await chooseReasoning(page, "Minimal");
+    // No open model lists Minimal since the Hydrogen-only cutover, so the first
+    // level saved is Low, which every open model lists.
+    await chooseModel(page, GEMINI_HYDROGEN_LABEL);
+    await chooseReasoning(page, "Low");
     const reasoning = await reasoningControl(page);
     await expect(reasoning.description).toContainText(
-      "Minimal applies to both Analyze and organization suggestions.",
+      "Low applies to both Analyze and organization suggestions.",
     );
     // …with this model's Automatic policy still in view.
     await expect(reasoning.description).toContainText(
-      "Automatic (Recommended) would use Analyze: Minimal · Organization suggestions: Medium.",
+      "Automatic (Recommended) would use Analyze: Low · Organization suggestions: Medium.",
     );
-    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-helium", level: "minimal" });
+    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-4-hydrogen", level: "low" });
 
     await closeSettings(page);
     await openSettings(page);
     await expect(
       settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
-    ).toHaveText("Minimal");
+    ).toHaveText("Low");
 
-    // ── An incompatible model switch resets it, and says so ────────────────
-    // Gemini Hydrogen has no Minimal. The server resets the level in the same
-    // transaction as the model change; the browser only reports it. This is
-    // also the end-to-end form of "Hydrogen is never sent Minimal": the saved
-    // row can no longer hold it.
-    await chooseModel(page, GEMINI_HYDROGEN_LABEL);
-    // `.first()` keeps this independent of how many copies of the text the
-    // toaster renders (the pre-UI-TOAST-LIFECYCLE Radix toaster rendered two).
-    await expect(page.getByText(REASONING_RESET_TOAST).first()).toBeVisible();
+    // ── A compatible model switch keeps the level ──────────────────────────
+    // Claude Sonnet 5.6 lists Low too, so the level crosses from Google to
+    // Anthropic with the model.
+    await chooseModel(page, CLAUDE_SONNET_56_LABEL);
     await expect(
       settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
-    ).toHaveText(AUTOMATIC_REASONING_LABEL);
-    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-4-hydrogen", level: null });
-
-    // ── A compatible one keeps the level ───────────────────────────────────
-    // Extra High is the level the Gemini 4 rows added, and both list it.
-    await chooseReasoning(page, "Extra High");
-    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-4-hydrogen", level: "xhigh" });
-    await chooseModel(page, GEMINI_HELIUM_LABEL);
-    await expect(
-      settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
-    ).toHaveText("Extra High");
-    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-helium", level: "xhigh" });
+    ).toHaveText("Low");
+    expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-sonnet-5-6", level: "low" });
 
     // ── Across families: a paid-only level does not survive a move to Gemini ─
     //
@@ -665,7 +651,6 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     // divergence at the two retired rows' first level. All three surviving paid
     // rows share one vocabulary, so the reset is now exercised where a real
     // divergence remains: `Max` is a paid level no Gemini model lists.
-    await chooseModel(page, CLAUDE_SONNET_56_LABEL);
     await chooseReasoning(page, "Max");
     expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-sonnet-5-6", level: "max" });
 
@@ -692,25 +677,37 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     );
     await expect(moved.description).not.toContainText("permanent");
 
-    // Gemini Helium lists the most levels of either Gemini row, and still not Max.
-    await chooseModel(page, GEMINI_HELIUM_LABEL);
+    // ── An incompatible model switch resets it, and says so ────────────────
+    // Gemini Hydrogen has no Max. The server resets the level in the same
+    // transaction as the model change; the browser only reports it. This is
+    // also the end-to-end form of "Hydrogen is never sent Max": the saved row
+    // can no longer hold it.
+    await chooseModel(page, GEMINI_HYDROGEN_LABEL);
+    // `.first()` keeps this independent of how many copies of the text the
+    // toaster renders (the pre-UI-TOAST-LIFECYCLE Radix toaster rendered two).
+    await expect(page.getByText(REASONING_RESET_TOAST).first()).toBeVisible();
     await expect(
       settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
     ).toHaveText(AUTOMATIC_REASONING_LABEL);
-    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-helium", level: null });
+    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-4-hydrogen", level: null });
 
-    // ── Across providers: a level BOTH list survives the move ──────────────
-    // Anthropic -> OpenAI, which is the strongest form of the keep case: the
-    // level crosses a provider boundary because both catalog rows list it.
-    await chooseModel(page, CLAUDE_OPUS_56_LABEL);
+    // ── Across providers: a level every open model lists survives each move ─
+    // Extra High is the highest level Gemini Hydrogen lists, and all three paid
+    // rows list it too, so it crosses each provider boundary with the model.
     await chooseReasoning(page, "Extra High");
+    expect(await readSavedPreference(page)).toEqual({ model: "google/gemini-4-hydrogen", level: "xhigh" });
+    await chooseModel(page, CLAUDE_OPUS_56_LABEL);
+    await expect(
+      settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
+    ).toHaveText("Extra High");
     expect(await readSavedPreference(page)).toEqual({ model: "anthropic/claude-opus-5-6", level: "xhigh" });
+    // Anthropic -> OpenAI: the keep case between the two paid providers.
     await chooseModel(page, GPT_62_SOL_LABEL);
     await expect(
       settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
     ).toHaveText("Extra High");
     expect(await readSavedPreference(page)).toEqual({ model: "openai/gpt-6.2-sol", level: "xhigh" });
-    // …and back across to Google, now that Gemini lists Extra High as well.
+    // …and back across to Google, and out again.
     await chooseModel(page, GEMINI_HYDROGEN_LABEL);
     await expect(
       settingsDialog(page).getByRole("combobox", { name: "Reasoning level" }),
@@ -745,15 +742,14 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     const reasoningWrites = uiWrites
       .filter((w) => /\/rpc\/(set|clear)_current_user_ai_reasoning$/.test(w.path))
       .map((w) => `${w.path.split("/").pop()} ${w.body ?? ""}`.trim());
-    // Exactly the four levels chosen, as canonical values, and one clear.
-    // `Minimal` on Gemini Helium, `Extra High` on Gemini Hydrogen, `Max` on
-    // Sonnet 5.6 and `Extra High` on Opus 5.6 — the wire values, not the labels.
-    // The Max write was `off` on Claude Sonnet 5 until Phase D retired that row
-    // and the value with it. The model switches that kept or reset a level wrote
-    // no level of their own: the server carried or cleared it.
+    // Exactly the three levels chosen, as canonical values, and one clear.
+    // `Low` on Gemini Hydrogen, `Max` on Sonnet 5.6 and `Extra High` on Gemini
+    // Hydrogen — the wire values, not the labels. The Max write was `off` on
+    // Claude Sonnet 5 until Phase D retired that row and the value with it. The
+    // model switches that kept or reset a level wrote no level of their own:
+    // the server carried or cleared it.
     expect(reasoningWrites).toEqual([
-      'set_current_user_ai_reasoning {"p_reasoning_level":"minimal"}',
-      'set_current_user_ai_reasoning {"p_reasoning_level":"xhigh"}',
+      'set_current_user_ai_reasoning {"p_reasoning_level":"low"}',
       'set_current_user_ai_reasoning {"p_reasoning_level":"max"}',
       'set_current_user_ai_reasoning {"p_reasoning_level":"xhigh"}',
       "clear_current_user_ai_reasoning {}",
@@ -774,6 +770,7 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
     ).toEqual({ errorCode: null, saved: false, reason: "reasoning_level_not_supported" });
     // The retired rows are still in the catalog, so the setter finds them — and
     // refuses them as disabled, before it would ask whether they are selectable.
+    // Gemini Helium, retired at 170 by the Hydrogen-only cutover, is one of them.
     for (const retired of [
       "google/gemini-3.5-flash",
       "google/gemini-3.6-flash",
@@ -781,6 +778,7 @@ test.describe("Settings → AI Model — entitled disposable account", () => {
       "google/gemini-3.8-flash",
       "anthropic/claude-sonnet-5-5",
       "anthropic/claude-opus-5-5",
+      "google/gemini-helium",
     ]) {
       expect(
         await callRpcDirectly(page, "set_current_user_ai_model", { p_model_id: retired }),
