@@ -30,7 +30,9 @@ import {
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const STAGING = "20261224230609_stage_gemini_helium_hydrogen_catalog_models.sql";
-const CUTOVER = "20261224231518_cutover_gemini_helium_hydrogen_catalog_models.sql";
+// GEMINI-HYDROGEN-ONLY-001D replaced 001A's two-model cutover with this file,
+// under the same version. The staging file above is unchanged.
+const CUTOVER = "20261224231518_cutover_gemini_hydrogen_only_catalog_models.sql";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 const temps = [];

@@ -6,15 +6,18 @@
 -- `authenticated`. The OPEN SET has since moved — 001A staged three rows
 -- closed, 001D's Phase-D cutover (20261001092335) retired two rows and opened
 -- the three replacements, and the later cutovers section 1 narrates swapped in
--- GPT-6.2 Sol, Claude 5.6, and Gemini Helium and Gemini Hydrogen — so what this
--- suite asserts is the CURRENT open set of five, with the grant and the client
--- path unchanged.
+-- GPT-6.2 Sol, Claude 5.6 and Gemini Hydrogen — so what this suite asserts is
+-- the CURRENT open set of four, with the grant and the client path unchanged.
 --
--- The latest, GEMINI-MODEL-UPGRADE-001A (staging 20261224230609, cutover
--- 20261224231518), opened Gemini Helium and Gemini Hydrogen and retired the
--- four Gemini Flash rows in place. So wherever this suite used a Flash row as a
--- live model it now uses one of those two, section 3 shows each retired row
--- refused at the pin, and suite 039 owns the cutover itself.
+-- The latest: GEMINI-MODEL-UPGRADE-001A staged Gemini Helium and Gemini
+-- Hydrogen (20261224230609), and GEMINI-HYDROGEN-ONLY-001D replaced 001A's
+-- two-model cutover, which never ran anywhere persistent, under the same
+-- version, 20261224231518. The cutover opens only Gemini Hydrogen, at 10, and
+-- retires the four Gemini Flash rows in place at 110-140 and Gemini Helium at
+-- 170. So wherever this suite used a Flash row as a live model it now uses
+-- Gemini Hydrogen, section 3 shows each retired row refused at the pin,
+-- section 5 shows on `max` the resets it used to show on `minimal`, and suite
+-- 039 owns the cutover itself.
 --
 -- ## Where the boundary is
 --
@@ -168,7 +171,7 @@ LANGUAGE sql IMMUTABLE AS $hlp$
   FROM unnest(p_levels) WITH ORDINALITY AS t(l, o);
 $hlp$;
 
-SELECT plan(86);
+SELECT plan(85);
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. The activated catalog — asserted before any fixture exists
@@ -187,31 +190,34 @@ SELECT plan(86);
 -- Claude 5.5 rows in place — kept, but closed — so the open set was seven rows
 -- once more and the 5.5 rows the only closed ones. GEMINI-MODEL-UPGRADE-001A
 -- then staged Gemini Helium and Gemini Hydrogen closed (20261224230609), and
--- its cutover (20261224231518) opened both and retired the four Gemini Flash
--- rows in place — kept, but closed — so the open set is five rows and the
--- closed set is the six retired rows. Both halves are asserted exactly rather
--- than weakened to a count.
+-- the cutover (20261224231518) opened Hydrogen alone and retired the four
+-- Gemini Flash rows and Helium in place — kept, but closed — so the open set is
+-- four rows and the closed set is the seven retired rows. Both halves are
+-- asserted exactly rather than weakened to a count.
 SELECT set_eq(
   $$SELECT id FROM public.ai_model_catalog WHERE reasoning_selectable$$,
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'exactly the five approved models offer manual reasoning');
--- Nothing but the six retired rows is closed: each retirement closed its rows,
--- and no live row has been closed again.
+  'exactly the four approved models offer manual reasoning');
+-- Nothing but the seven retired rows is closed: each retirement closed its rows
+-- (Gemini Helium was staged closed and stayed so), and no live row has been
+-- closed again.
 SELECT is((SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
             WHERE NOT reasoning_selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'the only rows closed to manual reasoning are the four retired Gemini Flash rows and the retired Claude Sonnet 5.5 and Claude Opus 5.5');
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+        'google/gemini-helium'],
+  'the only rows closed to manual reasoning are the four retired Gemini Flash rows, the retired Claude Sonnet 5.5 and Claude Opus 5.5, and the retired Gemini Helium');
 
 -- Whole-row identity: `reasoning_selectable` is the only field activation moved,
 -- and Phase D moved only it, `selectable` and `sort_order` on the three
 -- replacements; 002D moved the same three on GPT-6.2 Sol, to 70, the Claude
 -- 5.6 cutover on both 5.6 rows, to 50 and 60, and the Gemini cutover on Gemini
--- Helium and Gemini Hydrogen, to 10 and 20. Retiring the two 5.5 rows moved
--- those three and `enabled`, to 150 and 160, and retiring the four Gemini Flash
--- rows moved the same four, to 110, 120, 130 and 140. The vocabulary (order
+-- Hydrogen, to 10. Retiring the two 5.5 rows moved those three and `enabled`,
+-- to 150 and 160, and retiring the four Gemini Flash rows moved the same four,
+-- to 110, 120, 130 and 140. Retiring Gemini Helium, which was staged closed,
+-- moved only `enabled` and `sort_order`, to 170. The vocabulary (order
 -- included) and the Automatic matrix are exactly what 001C, 001A, 002A,
 -- ANTHROPIC-MODEL-UPGRADE-001B and GEMINI-MODEL-UPGRADE-001A staged.
 SELECT is(
@@ -219,9 +225,7 @@ SELECT is(
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('google/gemini-helium','google','gemini-helium','Gemini Helium',true,true,10,
-       ARRAY['minimal','low','medium','high','xhigh'],'minimal','medium',true),
-      ('google/gemini-4-hydrogen','google','gemini-4-hydrogen','Gemini Hydrogen',true,true,20,
+      ('google/gemini-4-hydrogen','google','gemini-4-hydrogen','Gemini Hydrogen',true,true,10,
        ARRAY['low','medium','high','xhigh'],'low','medium',true),
       ('anthropic/claude-sonnet-5-6','anthropic','claude-sonnet-5-6','Claude Sonnet 5.6',true,true,50,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true),
@@ -240,8 +244,10 @@ SELECT is(
       ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
-       ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
-  11, 'all eleven rows match their approved metadata as whole rows: five open to manual reasoning, the four retired Gemini Flash rows and the two retired Claude 5.5 rows closed');
+       ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
+      ('google/gemini-helium','google','gemini-helium','Gemini Helium',false,false,170,
+       ARRAY['minimal','low','medium','high','xhigh'],'minimal','medium',false))),
+  11, 'all eleven rows match their approved metadata as whole rows: four open to manual reasoning, the four retired Gemini Flash rows, the two retired Claude 5.5 rows and the retired Gemini Helium closed');
 
 -- A FUTURE row still starts closed: activation opened rows, not the column.
 SELECT col_default_is('public', 'ai_model_catalog', 'reasoning_selectable', 'false',
@@ -369,29 +375,19 @@ VALUES ('e9000000-0000-0000-0000-000000000007', 'google/gemini-4-hydrogen');
 -- For each open model: pin it, sweep EVERY level it supports (each must save
 -- and leave the model pinned), then sweep every canonical level it does NOT
 -- support (each must be refused and move nothing). Together the two sweeps
--- cover all eight canonical literals for all five open models: 40 setter calls
--- through the real client privilege context. Each of the six retired rows is
+-- cover all eight canonical literals for all four open models: 32 setter calls
+-- through the real client privilege context. Each of the seven retired rows is
 -- refused at the pin, through the same path, and moves nothing.
 
 -- The four Gemini Flash rows were swept here until the Gemini cutover
--- (20261224231518) retired them; Gemini Helium and Gemini Hydrogen, the two
--- open Google rows that replaced them, are swept in their place. Both list
--- `xhigh`, which no Flash row did; Hydrogen, like 3.7 and 3.8 Flash, does not
--- list `minimal`; neither lists `max`, `off` or `none`.
-
--- ── Gemini Helium: minimal | low | medium | high | xhigh ────────────────────
-SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'google/gemini-helium'),
-  'ok:false', 'the entitled caller pins Gemini Helium');
-SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['minimal','low','medium','high','xhigh']),
-  pg_temp.all_ok('google/gemini-helium', ARRAY['minimal','low','medium','high','xhigh']),
-  'Gemini Helium accepts minimal, low, medium, high and xhigh');
-SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['off','none','max']),
-  pg_temp.all_refused('google/gemini-helium', 'xhigh', ARRAY['off','none','max']),
-  'Gemini Helium refuses off, none and max, and keeps xhigh');
+-- (20261224231518) retired them; Gemini Hydrogen, the one open Google row, is
+-- swept in their place. It lists `xhigh`, which no Flash row did; like 3.7
+-- and 3.8 Flash, it does not list `minimal`; and it does not list `max`, `off`
+-- or `none`.
 
 -- ── Gemini Hydrogen: low | medium | high | xhigh — and NOT minimal ──────────
 SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000001', 'google/gemini-4-hydrogen'),
-  'ok:false', 'switching Helium -> Hydrogen keeps the shared level xhigh (no reset)');
+  'ok:false', 'the entitled caller pins Gemini Hydrogen');
 SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['low','medium','high','xhigh']),
   pg_temp.all_ok('google/gemini-4-hydrogen', ARRAY['low','medium','high','xhigh']),
   'Gemini Hydrogen accepts low, medium, high and xhigh');
@@ -399,13 +395,14 @@ SELECT is(pg_temp.sweep('e9000000-0000-0000-0000-000000000001', ARRAY['minimal',
   pg_temp.all_refused('google/gemini-4-hydrogen', 'xhigh', ARRAY['minimal','off','none','max']),
   'Gemini Hydrogen REFUSES minimal (and off, none, max), and keeps xhigh');
 
--- ── The six retired rows: refused at the pin ───────────────────────────────
+-- ── The seven retired rows: refused at the pin ─────────────────────────────
 -- The retired form of the four Flash sweeps, and of the two Claude 5.5 sweeps
--- this section ran until 20261224120807. Each row is kept, closed on all three
--- flags, and the model setter reads `enabled` before `selectable`, so each is
--- refused as `model_disabled` without resetting anything: the caller keeps
--- Gemini Hydrogen at xhigh, and the client path cannot pin a retired row to
--- choose a level for.
+-- this section ran until 20261224120807; Gemini Helium, retired in place at
+-- 170, is refused here too. Each row is kept, closed on all three flags, and
+-- the model setter reads `enabled` before `selectable`, so each is refused as
+-- `model_disabled` without resetting anything: the caller keeps Gemini
+-- Hydrogen at xhigh, and the client path cannot pin a retired row to choose a
+-- level for.
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000001', 'google/gemini-3.5-flash'),
   'model_disabled:false>google/gemini-4-hydrogen:xhigh',
   'the retired Gemini 3.5 Flash cannot be pinned, and the saved pair does not move');
@@ -424,6 +421,9 @@ SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000001', 'anthropic/
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000001', 'anthropic/claude-opus-5-5'),
   'model_disabled:false>google/gemini-4-hydrogen:xhigh',
   'the retired Claude Opus 5.5 cannot be pinned, and the saved pair does not move');
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000001', 'google/gemini-helium'),
+  'model_disabled:false>google/gemini-4-hydrogen:xhigh',
+  'the retired Gemini Helium cannot be pinned, and the saved pair does not move');
 
 -- The three paid rows this suite sweeps are the three live ones. Claude
 -- Sonnet 5 and GPT-5.6 Terra were swept here until 20261001092335 retired them;
@@ -523,31 +523,32 @@ SELECT is(pg_temp.pair('e9000000-0000-0000-0000-000000000003'), 'NO_ROW',
 
 -- A retired saved model. Test setup: the owner disables one row for the
 -- duration of one call, then restores it; the suite rolls back regardless.
--- The row is Gemini Helium, in place of Gemini 3.6 Flash: the Gemini cutover
+-- The row is Gemini Hydrogen, in place of Gemini 3.6 Flash: the Gemini cutover
 -- retired 3.6 Flash, so the setter refuses to pin it, and this setup needs a
--- model the caller can pin first. Helium lists every level 3.6 Flash did.
-SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000003', 'google/gemini-helium'),
-  'ok:false', 'the default-model caller now pins Gemini Helium');
-UPDATE public.ai_model_catalog SET enabled = false WHERE id = 'google/gemini-helium';
+-- model the caller can pin first. Hydrogen is the one open Google row, and it
+-- lists `low`, the level both refusals below ask for.
+SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000003', 'google/gemini-4-hydrogen'),
+  'ok:false', 'the default-model caller now pins Gemini Hydrogen');
+UPDATE public.ai_model_catalog SET enabled = false WHERE id = 'google/gemini-4-hydrogen';
 SELECT is(pg_temp.set_level('e9000000-0000-0000-0000-000000000003', 'low'),
   'model_disabled', 'a disabled saved model accepts no manual level');
-UPDATE public.ai_model_catalog SET enabled = true WHERE id = 'google/gemini-helium';
+UPDATE public.ai_model_catalog SET enabled = true WHERE id = 'google/gemini-4-hydrogen';
 
 -- A MISSING saved model is structurally impossible rather than merely refused:
 -- the preference row's foreign key forbids deleting a catalog row still in use,
 -- so the setter's `model_missing` branch is defence in depth.
 SELECT is(pg_temp.errcode_as('postgres', '',
-  $q$DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-helium'$q$),
+  $q$DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-4-hydrogen'$q$),
   '23503', 'a catalog row a preference names cannot be deleted out from under it');
 
 -- A model closed to NEW manual choices — the long-term meaning of the flag, and
 -- the state every future row starts in. Test setup again, restored at once.
-UPDATE public.ai_model_catalog SET reasoning_selectable = false WHERE id = 'google/gemini-helium';
+UPDATE public.ai_model_catalog SET reasoning_selectable = false WHERE id = 'google/gemini-4-hydrogen';
 SELECT is(pg_temp.set_level('e9000000-0000-0000-0000-000000000003', 'low'),
   'reasoning_not_selectable', 'a model closed to new reasoning choices refuses one');
-UPDATE public.ai_model_catalog SET reasoning_selectable = true WHERE id = 'google/gemini-helium';
+UPDATE public.ai_model_catalog SET reasoning_selectable = true WHERE id = 'google/gemini-4-hydrogen';
 SELECT is(pg_temp.pair('e9000000-0000-0000-0000-000000000003'),
-  'google/gemini-helium:AUTOMATIC', 'none of those refusals wrote a level');
+  'google/gemini-4-hydrogen:AUTOMATIC', 'none of those refusals wrote a level');
 
 -- A future, unreviewed model: inserted with the column default and pinned. It
 -- is enabled and selectable, and still refuses a manual level — activation
@@ -564,7 +565,7 @@ SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000003', 'google/suit
   'ok:false', 'the future model can be pinned (it is selectable)');
 SELECT is(pg_temp.set_level('e9000000-0000-0000-0000-000000000003', 'high'),
   'reasoning_not_selectable', 'but it refuses a manual level until a reviewed migration opens it');
-SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000003', 'google/gemini-helium'),
+SELECT is(pg_temp.set_model('e9000000-0000-0000-0000-000000000003', 'google/gemini-4-hydrogen'),
   'ok:false', 'the caller moves back off the fixture model');
 DELETE FROM public.ai_model_catalog WHERE id = 'google/suite-019-future';
 
@@ -578,41 +579,40 @@ DELETE FROM public.ai_model_catalog WHERE id = 'google/suite-019-future';
 -- reports it. Before activation it could only be exercised with owner-created
 -- levels; here every level is chosen through the real client path.
 --
--- The Google pair first. Gemini Helium and Gemini Hydrogen stand in for the
--- four Flash rows the Gemini cutover retired, which can no longer be pinned:
--- Helium, which lists `minimal`, for 3.5 and 3.6 Flash, and Hydrogen, which
--- does not, for 3.7 and 3.8 Flash. `minimal` still divides two Google rows, so
--- it is what resets here, as it did from 3.6 to 3.8 Flash. Helium is now the
--- only open row that lists `minimal`, so the kept half — 3.5 to 3.6 Flash kept
--- `minimal` — is shown with `high`, which both Gemini rows list.
+-- This section used to open with switches between open Google rows: `minimal`
+-- reset on a switch to a row that did not list it, and a level both rows
+-- listed was kept. Gemini Hydrogen is now the one open Google row, and no open
+-- row lists `minimal`, so neither can be set up through the client path. The
+-- reset is shown instead on `max`, which every paid row lists and Hydrogen
+-- does not — once from each paid row in this section — and the kept half on a
+-- switch from Hydrogen to a paid row.
 
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-helium'),
-  'ok:false>google/gemini-helium:AUTOMATIC', 'setup: pin Gemini Helium');
-SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'minimal'),
-  'ok>google/gemini-helium:minimal', 'setup: choose manual minimal on Gemini Helium');
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt-6.2-sol'),
+  'ok:false>openai/gpt-6.2-sol:AUTOMATIC', 'setup: pin GPT-6.2 Sol');
+SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'max'),
+  'ok>openai/gpt-6.2-sol:max', 'setup: choose manual max on Sol');
+-- In place of the `minimal` reset between two Google rows: Sol's `max` resets.
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-4-hydrogen'),
   'ok:true>google/gemini-4-hydrogen:AUTOMATIC',
-  'Helium minimal -> Hydrogen: reset to Automatic in the same statement, and reported, because Hydrogen does not list minimal');
+  'Sol max -> Gemini Hydrogen: reset to Automatic in the same statement, and reported, because Hydrogen does not list max');
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'high'),
   'ok>google/gemini-4-hydrogen:high', 'setup: choose manual high on Gemini Hydrogen');
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-helium'),
-  'ok:false>google/gemini-helium:high',
-  'Hydrogen high -> Helium: high is kept, because Helium lists it too');
 
 -- The paid rows used to disagree at their FIRST level — Claude spelled it `off`,
 -- Terra `none` — and this block exercised a reset in both directions across
 -- that divergence. Phase D retired both rows, and the three replacements, like
 -- every paid row opened since, share one five-level vocabulary, so a
 -- paid-to-paid switch now always KEEPS the level. The reset property itself is
--- unchanged and is exercised across the boundaries where a real divergence
--- still exists: `minimal` between the two Gemini rows (above), Google's
--- `minimal`, which no paid row lists, and `max`, which no Gemini row lists.
--- `xhigh` used to be a paid level Gemini did not list, too; since the Gemini
--- cutover both Gemini rows list it, so a switch now keeps it.
+-- unchanged and is exercised across the one boundary where a real divergence
+-- between open rows still exists: `max`, which no Gemini row lists. `xhigh`
+-- used to be a paid level Gemini did not list, too, and `minimal` a Google
+-- level no paid row lists; Gemini Hydrogen lists `xhigh`, and no open row lists
+-- `minimal`, so neither divides two open rows any more.
 
+-- In place of a level kept between two Google rows: kept on a paid row.
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-sonnet-5-6'),
   'ok:false>anthropic/claude-sonnet-5-6:high',
-  'setup: pin Claude Sonnet 5.6 — Helium high is kept, because both list high');
+  'Gemini Hydrogen high -> Sonnet 5.6: high is kept, because both list high');
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'max'),
   'ok>anthropic/claude-sonnet-5-6:max', 'setup: choose manual max on Sonnet 5.6');
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-opus-5-6'),
@@ -622,14 +622,13 @@ SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt
   'ok:false>openai/gpt-6.2-sol:max',
   'Opus 5.6 max -> Sol: kept across providers, because all three live paid rows list max');
 
--- This switch used to RESET `xhigh` (Gemini 3.7 Flash did not list it). Both
--- open Gemini rows list it, so it is now kept; the paid-only reset moved to
--- `max`, at the end of this section.
+-- This switch used to RESET `xhigh` (Gemini 3.7 Flash did not list it). Gemini
+-- Hydrogen lists it, so it is now kept; the paid-only reset moved to `max`.
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'xhigh'),
   'ok>openai/gpt-6.2-sol:xhigh', 'setup: choose manual xhigh on Sol');
 SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-4-hydrogen'),
   'ok:false>google/gemini-4-hydrogen:xhigh',
-  'Sol xhigh -> Gemini Hydrogen: kept, because both Gemini rows now list xhigh');
+  'Sol xhigh -> Gemini Hydrogen: kept, because Hydrogen lists xhigh');
 
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'low'),
   'ok>google/gemini-4-hydrogen:low', 'setup: choose manual low on Gemini Hydrogen');
@@ -637,24 +636,34 @@ SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'openai/gpt
   'ok:false>openai/gpt-6.2-sol:low',
   'Gemini Hydrogen low -> Sol: kept across providers, because both list low');
 
--- The surviving cross-family divergence, in the other direction: Google's
--- `minimal` is listed by no paid row at all.
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-helium'),
-  'ok:false>google/gemini-helium:low',
-  'Sol low -> Gemini Helium: kept, because Helium lists low too');
-SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'minimal'),
-  'ok>google/gemini-helium:minimal', 'setup: choose manual minimal on Gemini Helium');
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-sonnet-5-6'),
-  'ok:true>anthropic/claude-sonnet-5-6:AUTOMATIC',
-  'Gemini Helium minimal -> Sonnet 5.6: reset, because no paid row lists minimal');
+-- The cross-family divergence in the other direction — Google's `minimal`,
+-- which no paid row lists — has no open row left: Hydrogen does not list
+-- `minimal`, and every level Hydrogen lists, every paid row lists too. So a
+-- switch from Hydrogen to a paid row now always keeps the level, and the reset
+-- this block showed is shown on Opus 5.6's `max` instead.
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-4-hydrogen'),
+  'ok:false>google/gemini-4-hydrogen:low',
+  'Sol low -> Gemini Hydrogen: kept, because Hydrogen lists low too');
+-- In place of choosing `minimal` on a Google row: no open row lists it.
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-opus-5-6'),
+  'ok:false>anthropic/claude-opus-5-6:low',
+  'Gemini Hydrogen low -> Opus 5.6: kept, because every paid row lists every level Hydrogen lists');
+SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'max'),
+  'ok>anthropic/claude-opus-5-6:max', 'setup: choose manual max on Opus 5.6');
+-- In place of a Google `minimal` reset on a paid row: Opus 5.6's `max` resets.
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-4-hydrogen'),
+  'ok:true>google/gemini-4-hydrogen:AUTOMATIC',
+  'Opus 5.6 max -> Gemini Hydrogen: reset to Automatic, and reported, because Hydrogen does not list max');
 
--- And the paid-only level: `max` is listed by no Gemini row — not even Helium,
--- which lists five levels — so a paid-to-Google switch still resets it.
+-- And the paid-only level from the third paid row: `max` is listed by no
+-- Gemini row, so a paid-to-Google switch still resets it.
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'anthropic/claude-sonnet-5-6'),
+  'ok:false>anthropic/claude-sonnet-5-6:AUTOMATIC', 'setup: pin Claude Sonnet 5.6 again');
 SELECT is(pg_temp.step_level('e9000000-0000-0000-0000-000000000006', 'max'),
   'ok>anthropic/claude-sonnet-5-6:max', 'setup: choose manual max on Sonnet 5.6 again');
-SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-helium'),
-  'ok:true>google/gemini-helium:AUTOMATIC',
-  'Sonnet 5.6 max -> Gemini Helium: reset to Automatic, and reported, because no Gemini row lists max');
+SELECT is(pg_temp.step_model('e9000000-0000-0000-0000-000000000006', 'google/gemini-4-hydrogen'),
+  'ok:true>google/gemini-4-hydrogen:AUTOMATIC',
+  'Sonnet 5.6 max -> Gemini Hydrogen: reset to Automatic, and reported, because no Gemini row lists max');
 
 -- Returning to PaperLume default drops the model AND the level together.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e9000000-0000-0000-0000-000000000006'),
@@ -671,12 +680,12 @@ SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e9000000-0000-0000
   $q$UPDATE public.user_ai_preferences SET preferred_reasoning_level = 'max'
       WHERE user_id = 'e9000000-0000-0000-0000-000000000001'$q$),
   '42501', 'an entitled client still cannot write its reasoning level directly');
--- Aimed at Gemini Helium, an open row, rather than at Gemini 3.5 Flash: the
+-- Aimed at Gemini Hydrogen, an open row, rather than at Gemini 3.5 Flash: the
 -- Gemini cutover retired 3.5 Flash, whose control is already closed, so a
 -- refused attempt to close it would prove less.
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e9000000-0000-0000-0000-000000000001'),
   $q$UPDATE public.ai_model_catalog SET reasoning_selectable = false
-      WHERE id = 'google/gemini-helium'$q$),
+      WHERE id = 'google/gemini-4-hydrogen'$q$),
   '42501', 'a client cannot open or close a model''s reasoning control itself');
 SELECT is(pg_temp.pair('e9000000-0000-0000-0000-000000000007'),
   'google/gemini-4-hydrogen:AUTOMATIC',

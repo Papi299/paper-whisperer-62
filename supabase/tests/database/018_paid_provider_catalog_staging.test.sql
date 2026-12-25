@@ -29,10 +29,13 @@
 -- own mechanics, including the preference mapping, are owned by 029 and by
 -- `runCatalogCutoverLane` in `scripts/e2e-local.mjs`.
 --
--- GEMINI-MODEL-UPGRADE-001A (staging 20261224230609, cutover 20261224231518)
--- has since retired the four Gemini Flash rows in place behind Gemini Helium
--- and Gemini Hydrogen (suite 039). It wrote no paid row. Section 3 asserts the
--- Flash rows as that cutover left them, and section 5's control saves Gemini
+-- GEMINI-MODEL-UPGRADE-001A staged Gemini Helium and Gemini Hydrogen
+-- (20261224230609); GEMINI-HYDROGEN-ONLY-001D replaced its two-model cutover,
+-- which never ran anywhere persistent, under the same version
+-- (20261224231518). The cutover opens only Gemini Hydrogen, at 10, and retires
+-- the four Gemini Flash rows in place at 110 to 140 and Gemini Helium at 170
+-- (suite 039). Neither migration wrote a paid row. Section 3 asserts the Google
+-- rows as that cutover leaves them, and section 5's control saves Gemini
 -- Hydrogen, an open Google row, instead of a retired one.
 --
 -- ## Why a separate suite, and where the boundary is
@@ -325,20 +328,22 @@ SELECT is(
 
 -- Phase D renumbered the paid rows to 50 / 60 / 70, closing the gap the two
 -- deletions left — and it still did not renumber a Google row. The Gemini
--- cutover did: it moved the four Flash rows, in their old relative order, to
--- 110 to 140, and opened Gemini Helium and Gemini Hydrogen at the 10 and 20
--- that Gemini 3.5 and 3.6 Flash had held. Pinned with each row's id, so a swap
--- between two Google rows fails here too.
+-- cutover does: it opens Gemini Hydrogen at the 10 that Gemini 3.5 Flash had
+-- held, moves the four Flash rows, in their old relative order, to 110 to 140,
+-- and retires Gemini Helium in place at 170, after every other row. Pinned
+-- with each row's id, so a swap between two Google rows fails here too.
 SELECT is((SELECT array_agg(sort_order || ':' || id ORDER BY sort_order, id)
              FROM public.ai_model_catalog WHERE provider = 'google'),
-  ARRAY['10:google/gemini-helium','20:google/gemini-4-hydrogen',
+  ARRAY['10:google/gemini-4-hydrogen',
         '110:google/gemini-3.5-flash','120:google/gemini-3.6-flash',
-        '130:google/gemini-3.7-flash','140:google/gemini-3.8-flash'],
-  'the Google rows sit where the Gemini cutover put them: Helium at 10, Hydrogen at 20, the retired Flash rows at 110 to 140 in their old order');
--- The live Google rows still come first. The comparison takes only those: the
--- four retired Flash rows now sort after every live paid row and before the
--- two retired Claude 5.5 rows — positions the assertion above and section 2's
--- whole rows pin exactly.
+        '130:google/gemini-3.7-flash','140:google/gemini-3.8-flash',
+        '170:google/gemini-helium'],
+  'the Google rows sit where the Gemini cutover put them: Hydrogen at 10, the retired Flash rows at 110 to 140 in their old order, the retired Helium at 170');
+-- The live Google rows — Gemini Hydrogen alone — still come first. The
+-- comparison takes only those: the four retired Flash rows now sort after
+-- every live paid row and before the two retired Claude 5.5 rows, and the
+-- retired Gemini Helium after every other row — positions the assertion above
+-- and section 2's whole rows pin exactly.
 SELECT ok((SELECT min(sort_order) FROM public.ai_model_catalog WHERE provider <> 'google')
           > (SELECT max(sort_order) FROM public.ai_model_catalog
               WHERE provider = 'google' AND enabled AND selectable),

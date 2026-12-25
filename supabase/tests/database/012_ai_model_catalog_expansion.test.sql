@@ -12,7 +12,8 @@
 --   * 011 owns the 001A foundation — the entitlement gate, the RLS/grant
 --     posture, the setter's authorization matrix, cross-user isolation, and the
 --     fact that ITS two rows are still present with the ids, provider models
---     and labels it approved (retired in place since GEMINI-MODEL-UPGRADE-001A).
+--     and labels it approved (retired in place by the Gemini cutover,
+--     20261224231518).
 --     None of those claims was weakened; the exhaustive catalog-contents
 --     assertions simply moved here rather than being softened there.
 --   * 012 owns the catalog as a LIST: exactly four rows when 001D shipped and
@@ -77,7 +78,7 @@ CREATE FUNCTION pg_temp.claims(p_uid text) RETURNS text LANGUAGE sql IMMUTABLE A
   SELECT '{"sub":"' || p_uid || '","role":"authenticated"}';
 $hlp$;
 
-SELECT plan(55);
+SELECT plan(56);
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. The catalog is exactly the eleven rows
@@ -122,46 +123,52 @@ SELECT plan(55);
 --
 -- GEMINI-MODEL-UPGRADE-001A (20261224230609) then appended TWO staged rows,
 -- Gemini Helium at 80 and Gemini Hydrogen at 90, so the list was ELEVEN rows
--- long while seven were offered. Its cutover (20261224231518) opened both at 10
--- and 20 and retired all four Gemini Flash rows IN PLACE at 110, 120, 130 and
--- 140: kept, but neither enabled nor selectable. It moved no saved preference.
--- The list is therefore still ELEVEN rows long, and five are offered. What the
--- two new rows are, and what the setters do with them and with the retired
--- Flash rows, is owned by suite 039.
+-- long while seven were offered. GEMINI-HYDROGEN-ONLY-001D replaced its
+-- two-model cutover, which never ran anywhere persistent, under the same
+-- version (20261224231518). That cutover opens only Gemini Hydrogen, at 10, and
+-- retires all four Gemini Flash rows IN PLACE at 110, 120, 130 and 140, and
+-- Gemini Helium at 170: kept, but neither enabled nor selectable. It moves no
+-- saved preference. The list is therefore still ELEVEN rows long, and four are
+-- offered. What the two new rows are, and what the setters do with them and
+-- with the retired rows, is owned by suite 039.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 11,
-  'the catalog holds exactly the five live models, the four retired Gemini Flash rows and the two retired Claude 5.5 rows');
+  'the catalog holds exactly the four live models, the four retired Gemini Flash rows, the two retired Claude 5.5 rows and the retired Gemini Helium');
 
 -- Ordered by the two keys the Settings control itself orders by (`sort_order`
 -- then `id`), so this is the order a user actually sees in the dropdown.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol',
         'google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'catalog ids are provider-qualified and ordered Helium, Hydrogen, Sonnet 5.6, Opus 5.6, 6.2 Sol, 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5');
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+        'google/gemini-helium'],
+  'catalog ids are provider-qualified and ordered Hydrogen, Sonnet 5.6, Opus 5.6, 6.2 Sol, 3.5, 3.6, 3.7, 3.8, Sonnet 5.5, Opus 5.5, Helium');
 
 SELECT is(
   (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY['gemini-helium','gemini-4-hydrogen',
+  ARRAY['gemini-4-hydrogen',
         'claude-sonnet-5-6','claude-opus-5-6','gpt-6.2-sol',
         'gemini-3.5-flash','gemini-3.6-flash','gemini-3.7-flash','gemini-3.8-flash',
-        'claude-sonnet-5-5','claude-opus-5-5'],
-  'provider model strings are exactly the five live and six retired models');
+        'claude-sonnet-5-5','claude-opus-5-5',
+        'gemini-helium'],
+  'provider model strings are exactly the four live and seven retired models');
 
 SELECT is(
   (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY['Gemini Helium','Gemini Hydrogen',
+  ARRAY['Gemini Hydrogen',
         'Claude Sonnet 5.6','Claude Opus 5.6','GPT-6.2 Sol',
         'Gemini 3.5 Flash','Gemini 3.6 Flash','Gemini 3.7 Flash','Gemini 3.8 Flash',
-        'Claude Sonnet 5.5','Claude Opus 5.5'],
-  'display names are exactly the five live and six retired labels');
+        'Claude Sonnet 5.5','Claude Opus 5.5',
+        'Gemini Helium'],
+  'display names are exactly the four live and seven retired labels');
 
 SELECT is(
   (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY['google','google','anthropic','anthropic','openai',
-        'google','google','google','google','anthropic','anthropic'],
+  ARRAY['google','anthropic','anthropic','openai',
+        'google','google','google','google','anthropic','anthropic',
+        'google'],
   'each model names one of the three registered provider adapters');
 
 -- Sparse: 001D appended 30 and 40 rather than renumbering 3.5 or 3.6, and the
@@ -178,60 +185,66 @@ SELECT is(
 -- ANTHROPIC-MODEL-UPGRADE-001D moved those two rows to 50 and 60 — the
 -- positions the Claude 5.5 rows held — and the retired 5.5 rows to 150 and
 -- 160, after every live row, so the seven live rows had no gap.
--- GEMINI-MODEL-UPGRADE-001A's staging appended 80 and 90 the same way, and
--- its cutover moved those two rows to 10 and 20 — the positions Gemini 3.5 and
--- 3.6 Flash held — and the four retired Flash rows to 110, 120, 130 and 140,
--- after every live row and before the retired Claude 5.5 rows. It touches none
--- of the other five rows, so the three live paid rows keep 50, 60 and 70: 30
--- and 40 are left empty, and the five live rows sit at 10, 20, 50, 60 and 70.
+-- GEMINI-MODEL-UPGRADE-001A's staging appended 80 and 90 the same way. The
+-- cutover (20261224231518, as GEMINI-HYDROGEN-ONLY-001D replaced it) moves
+-- Gemini Hydrogen to 10 — the position Gemini 3.5 Flash held — the four
+-- retired Flash rows to 110, 120, 130 and 140, after every live row and before
+-- the retired Claude 5.5 rows, and the retired Gemini Helium to 170, after
+-- every other row. It touches none of the other five rows, so the three live
+-- paid rows keep 50, 60 and 70: 20, 30 and 40 are left empty, and the four
+-- live rows sit at 10, 50, 60 and 70.
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10,20,50,60,70,110,120,130,140,150,160],
-  'sort order is exactly 10 / 20 / 50 / 60 / 70 / 110 / 120 / 130 / 140 / 150 / 160');
+  ARRAY[10,50,60,70,110,120,130,140,150,160,170],
+  'sort order is exactly 10 / 50 / 60 / 70 / 110 / 120 / 130 / 140 / 150 / 160 / 170');
 
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE NOT enabled),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'every model is enabled except the four retired Gemini Flash rows and the retired Claude Sonnet 5.5 and Claude Opus 5.5');
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+        'google/gemini-helium'],
+  'every model is enabled except the four retired Gemini Flash rows, the retired Claude Sonnet 5.5 and Claude Opus 5.5, and the retired Gemini Helium');
 -- `enabled` and `selectable` part company whenever a model is staged — the 001E
 -- paid rows, then the 001A replacements, then GPT-6.2 Sol until 002D opened it,
 -- then the two Claude 5.6 rows until ANTHROPIC-MODEL-UPGRADE-001D opened them,
--- then Gemini Helium and Gemini Hydrogen until GEMINI-MODEL-UPGRADE-001A's
--- cutover opened them — and each time the claim here is split into its two
--- exact halves rather than weakened. Nothing is staged now, but both halves are
--- still exact lists: the non-selectable half is the six rows retired in place —
--- the four Gemini Flash rows GEMINI-MODEL-UPGRADE-001A retired and the two
+-- then Gemini Helium and Gemini Hydrogen from their staging (20261224230609)
+-- until the Gemini cutover opened Hydrogen and retired Helium — and each time
+-- the claim here is split into its two exact halves rather than weakened.
+-- Nothing is staged now, but both halves are still exact lists: the
+-- non-selectable half is the seven rows retired in place — the four Gemini
+-- Flash rows and Gemini Helium, which the Gemini cutover retired, and the two
 -- Claude 5.5 rows ANTHROPIC-MODEL-UPGRADE-001D retired — so a live row that
 -- silently lost selectability, or a retired row that regained it, fails both.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'exactly the five live models are selectable');
+  'exactly the four live models are selectable');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE NOT selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash',
         'google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'the only non-selectable rows are the four retired Gemini Flash rows and the retired Claude Sonnet 5.5 and Claude Opus 5.5');
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+        'google/gemini-helium'],
+  'the only non-selectable rows are the four retired Gemini Flash rows, the retired Claude Sonnet 5.5 and Claude Opus 5.5, and the retired Gemini Helium');
 -- This said all four Google models were selectable while the four Flash rows
--- were the only Google rows. Since GEMINI-MODEL-UPGRADE-001A there are six, and
--- exactly the two its cutover opened are selectable; an exact list, so a Flash
--- row that regained selectability fails it.
+-- were the only Google rows. Since GEMINI-MODEL-UPGRADE-001A's staging there
+-- are six, and exactly one is selectable: Gemini Hydrogen, the one the Gemini
+-- cutover opens. An exact list, so a Flash row or Gemini Helium that became
+-- selectable fails it.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE provider = 'google' AND selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen'],
-  'exactly two Google models are selectable: Gemini Helium and Gemini Hydrogen');
+  ARRAY['google/gemini-4-hydrogen'],
+  'exactly one Google model is selectable: Gemini Hydrogen');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google' AND selectable),
   3, 'exactly three paid models are selectable after the Phase-D, 002D and Claude 5.6 cutovers');
 
 -- Whole-row identity, so a column cannot drift onto the wrong model while every
--- individual array above still lines up. The four rows are asserted as
--- GEMINI-MODEL-UPGRADE-001A's cutover left them: retired in place, the three
+-- individual array above still lines up. The four rows are asserted as the
+-- Gemini cutover (20261224231518) leaves them: retired in place, the three
 -- flags false and the position moved, every other field asserted here
 -- unchanged, reasoning metadata included.
 SELECT is(
@@ -250,17 +263,18 @@ SELECT is(
   4, 'each of the four Gemini Flash rows matches its approved metadata as a whole row, retired in place');
 
 -- The 001A pair specifically: 001D is additive, so neither pre-existing row may
--- have been rewritten on the way past. GEMINI-MODEL-UPGRADE-001A's cutover
--- since retired both in place: still present, but closed on all three flags.
+-- have been rewritten on the way past. The Gemini cutover (20261224231518)
+-- has since retired both in place: still present, but closed on all three
+-- flags.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE id IN ('google/gemini-3.5-flash','google/gemini-3.6-flash')
       AND NOT enabled AND NOT selectable AND NOT reasoning_selectable),
   2, 'the two 001A models are still present, retired in place: neither enabled, selectable nor open to manual reasoning');
 
--- Nothing was migrated ONTO a new model, and GEMINI-MODEL-UPGRADE-001A's
--- cutover moves no preference either. A preference can only come from a user
--- choosing a model, which is what section 3 then exercises.
+-- Nothing was migrated ONTO a new model, and the Gemini cutover
+-- (20261224231518) moves no preference either. A preference can only come
+-- from a user choosing a model, which is what section 3 then exercises.
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences), 0,
   'migration replay created no user preference row');
 
@@ -284,8 +298,8 @@ SELECT is(
   0, 'no credential-bearing column was introduced');
 
 -- All four were served by the same existing GEMINI_API_KEY, and the two Gemini
--- rows that replaced them came with no credential change either
--- (20261224230609), so no row may name a secret in any of its text columns.
+-- rows 20261224230609 added came with no credential change either, so no row
+-- may name a secret in any of its text columns.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id || provider || provider_model || display_name) ~* '(api[_-]?key|secret|token|credential|password)'),
@@ -354,7 +368,7 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000001'),
   $q$SELECT string_agg(id, ',' ORDER BY sort_order, id) FROM public.ai_model_catalog$q$),
-  'google/gemini-helium,google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol,google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5',
+  'google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol,google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5,google/gemini-helium',
   'an entitled user reads the whole catalog in catalog order');
 
 SELECT is(pg_temp.errcode_as('anon','',
@@ -388,20 +402,21 @@ SELECT ok(NOT has_table_privilege('authenticated','public.ai_model_catalog','INS
 --
 -- The setter requires `enabled AND selectable` (011 covers both refusals), so
 -- these cases prove the new rows really are offerable — not merely present.
--- GEMINI-MODEL-UPGRADE-001A's cutover (20261224231518) retired all four Flash
--- rows in place, so the cases that need an offerable Google model now use the
--- two it opened, Gemini Helium and Gemini Hydrogen, in catalog order where
--- these used 3.7 and then 3.8 Flash, and every Flash row is asserted refused.
+-- The Gemini cutover (20261224231518) retired all four Flash rows in place and
+-- opened only one Google model, Gemini Hydrogen. So where these cases saved
+-- 3.7 and then switched to 3.8 Flash, they save Claude Sonnet 5.6 and then
+-- switch to Gemini Hydrogen, two models a caller can choose; every Flash row
+-- and the retired Gemini Helium are asserted refused.
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
-  'ok', 'an entitled caller can save Gemini Helium');
+  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-6')$q$),
+  'ok', 'an entitled caller can save Claude Sonnet 5.6');
 SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
             WHERE user_id = 'd2000000-0000-0000-0000-000000000001'),
-  'google/gemini-helium', 'the stored row holds the Helium catalog id, not the provider model string');
+  'anthropic/claude-sonnet-5-6', 'the stored row holds the Sonnet 5.6 catalog id, not the provider model string');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000001'),
-  $q$SELECT display_name FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
-  'Gemini Helium', 'the setter confirms the Helium display name');
+  $q$SELECT display_name FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-6')$q$),
+  'Claude Sonnet 5.6', 'the setter confirms the Sonnet 5.6 display name');
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000001'),
   $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
@@ -421,10 +436,11 @@ SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
             WHERE user_id = 'd2000000-0000-0000-0000-000000000001'),
   1, 'switching between models still upserts a single row');
 
--- The 001A models kept behaving as they did until GEMINI-MODEL-UPGRADE-001A
--- retired them; since then the setter refuses them as disabled, and the 3.7/3.8
--- pair AI-MODEL-SELECTION-001D added too. The first two cases asserted 3.5 and
--- 3.6 Flash still selectable.
+-- The 001A models kept behaving as they did until the Gemini cutover
+-- (20261224231518) retired them; since then the setter refuses them as
+-- disabled, the 3.7/3.8 pair AI-MODEL-SELECTION-001D added too, and Gemini
+-- Helium, which that cutover retired in place at 170. The first two cases
+-- asserted 3.5 and 3.6 Flash still selectable.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000001'),
     'SELECT reason FROM public.set_current_user_ai_model(' || quote_literal(model) || ')'),
     'model_disabled', descr)
@@ -432,7 +448,8 @@ FROM (VALUES
   ('google/gemini-3.5-flash', 'Gemini 3.5 Flash, retired in place, is refused as disabled'),
   ('google/gemini-3.6-flash', 'Gemini 3.6 Flash, retired in place, is refused as disabled'),
   ('google/gemini-3.7-flash', 'Gemini 3.7 Flash, retired in place, is refused as disabled'),
-  ('google/gemini-3.8-flash', 'Gemini 3.8 Flash, retired in place, is refused as disabled')
+  ('google/gemini-3.8-flash', 'Gemini 3.8 Flash, retired in place, is refused as disabled'),
+  ('google/gemini-helium',    'Gemini Helium, retired in place, is refused as disabled')
 ) v(model, descr);
 
 -- 001D's invariant: an explicitly saved choice — a saved 3.6, the state
@@ -457,8 +474,8 @@ FROM (VALUES
 
 -- ── The gate is still the entitlement, not the catalog ─────────────────────
 -- Gemini Hydrogen, newly added by GEMINI-MODEL-UPGRADE-001A, where this named
--- Gemini 3.8 Flash until that cutover retired it: an open model, so the
--- entitlement is the only thing refused.
+-- Gemini 3.8 Flash until the Gemini cutover (20261224231518) retired it: an
+-- open model, so the entitlement is the only thing refused.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d2000000-0000-0000-0000-000000000002'),
   $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'not_entitled', 'a Free user cannot select a newly added model either');

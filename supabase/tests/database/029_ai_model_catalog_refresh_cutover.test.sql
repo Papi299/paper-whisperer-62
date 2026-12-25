@@ -39,14 +39,16 @@
 -- exactly that migration.
 --
 -- GEMINI-MODEL-UPGRADE-001A then staged `google/gemini-helium` and
--- `google/gemini-4-hydrogen` (20261224230609) and cut over to them
--- (20261224231518): it opened Gemini Helium at 10 and Gemini Hydrogen at 20,
--- where Gemini 3.5 and 3.6 Flash stood, and retired all four Flash rows IN
--- PLACE — kept, closed on all three flags, at 110, 120, 130 and 140 — moving no
--- saved preference (suite 039). So the final list is five open rows; the four
--- Flash rows are set aside by their exact ids beside the two Claude 5.5 rows
--- and asserted, retired, in §2 and §4; and the setter (§9) now refuses each
--- Flash row as `model_disabled` and accepts Helium and Hydrogen.
+-- `google/gemini-4-hydrogen` (20261224230609). GEMINI-HYDROGEN-ONLY-001D
+-- replaced 001A's two-model cutover, which never ran anywhere persistent, under
+-- the same version, 20261224231518: the cutover opens only Gemini Hydrogen, at
+-- 10, where Gemini 3.5 Flash stood, and retires the four Flash rows IN PLACE at
+-- 110, 120, 130 and 140 and Gemini Helium at 170 — each kept, closed on all
+-- three flags — moving no saved preference (suite 039). So the final list is
+-- four open rows; the four Flash rows and Helium are set aside by their exact
+-- ids beside the two Claude 5.5 rows and asserted, retired, in §2 and §4; and
+-- the setter (§9) accepts Hydrogen and refuses each Flash row and Helium as
+-- `model_disabled`.
 --
 -- ## Where the boundary with the older suites is
 --
@@ -54,30 +56,30 @@
 -- suites were rescoped rather than softened when the ninth row became the
 -- seventh:
 --
---   * 012 still owns the catalog as a LIST — now eleven rows: the five open
---     ones in final order, then the four retired Gemini Flash rows and the
---     two retired Claude 5.5 rows;
+--   * 012 still owns the catalog as a LIST — now eleven rows: the four open
+--     ones in final order, then the four retired Gemini Flash rows, the two
+--     retired Claude 5.5 rows and the retired Gemini Helium;
 --   * 016 still owns the reasoning VOCABULARY constraints and the Automatic
 --     matrix;
 --   * 018's two subjects were RETIRED by this cutover, so it now owns their
 --     ABSENCE and the paid-provider family structure that replaced them;
---   * 019 still owns manual-reasoning activation — now on the five open rows;
+--   * 019 still owns manual-reasoning activation — now on the four open rows;
 --   * 028 still owns what the three replacement rows ARE, and what the Phase-A
 --     staging of them proved; their FLAGS moved here, because opening them is
 --     this migration's act;
 --   * 029 owns the cutover itself: the exact final list, the two retirements,
---     and what the setters and the resolver do once only the final five are
+--     and what the setters and the resolver do once only the final four are
 --     open;
 --   * 034 owns what GPT-6.2 Sol IS, and 035 the 002D cutover that put it where
 --     GPT-6.1 Sol stood;
 --   * 036 owns what Claude Sonnet 5.6 and Opus 5.6 ARE, and 037 the Claude 5.6
 --     cutover that put them where the two 5.5 rows stood and retired those;
---   * 039 owns the Gemini cutover that put Gemini Helium and Gemini Hydrogen
---     where Gemini 3.5 and 3.6 Flash stood and retired all four Flash rows.
+--   * 039 owns the Gemini cutover that put Gemini Hydrogen where Gemini 3.5
+--     Flash stood and retired all four Flash rows and Gemini Helium.
 --
 -- ## The property this suite exists to defend
 --
--- After Phase D a user's reachable set was exactly seven models (five since the
+-- After Phase D a user's reachable set was exactly seven models (four since the
 -- Gemini cutover), the two ids it retired behave as models that never existed,
 -- and nothing about the Gemini rows, the entitlement gate or the client grant
 -- posture moved on the way. The Gemini rows moved later, at their own cutover;
@@ -206,89 +208,98 @@ SELECT plan(75);
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- "Final" is what this cutover, the 002D cutover, the Claude 5.6 cutover and
--- the Gemini cutover left between them: five open rows. Gemini Helium and
--- Gemini Hydrogen are at 10 and 20, where Gemini 3.5 and 3.6 Flash stood;
--- Claude Sonnet 5.6 and Opus 5.6 at 50 and 60, where Phase D opened Claude
--- Sonnet 5.5 and Opus 5.5; GPT-6.2 Sol at 70, where it opened GPT-6.1 Sol. The
--- six rows retired in place rather than deleted, the four Gemini Flash rows and
--- the two Claude 5.5 rows, are set aside by their exact ids and nothing looser
--- — §2, §3 and §4 assert them, retired — so any other extra row, or a change to
--- one of the five, still fails here.
+-- the Gemini cutover left between them: four open rows. Gemini Hydrogen is at
+-- 10, where Gemini 3.5 Flash stood; Claude Sonnet 5.6 and Opus 5.6 at 50 and
+-- 60, where Phase D opened Claude Sonnet 5.5 and Opus 5.5; GPT-6.2 Sol at 70,
+-- where it opened GPT-6.1 Sol. The seven rows retired in place rather than
+-- deleted, the four Gemini Flash rows, the two Claude 5.5 rows and Gemini
+-- Helium, are set aside by their exact ids and nothing looser — §2, §3 and §4
+-- assert them, retired — so any other extra row, or a change to one of the
+-- four, still fails here.
 
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')), 5,
-  'the catalog holds exactly five rows besides the four Gemini Flash and two Claude 5.5 rows retired in place');
+                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                             'google/gemini-helium')), 4,
+  'the catalog holds exactly four rows besides the four Gemini Flash rows, the two Claude 5.5 rows and Gemini Helium, retired in place');
 
 -- Ordered by the two keys the Settings control itself orders by, so this is the
 -- order a user actually sees.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                     'google/gemini-helium')),
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'besides the six retired rows, catalog ids are exactly the approved five, ordered Helium, Hydrogen, Sonnet 5.6, Opus 5.6, Sol');
+  'besides the seven retired rows, catalog ids are exactly the approved four, ordered Hydrogen, Sonnet 5.6, Opus 5.6, Sol');
 SELECT is(
   (SELECT array_agg(provider_model ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  ARRAY['gemini-helium','gemini-4-hydrogen',
+                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                     'google/gemini-helium')),
+  ARRAY['gemini-4-hydrogen',
         'claude-sonnet-5-6','claude-opus-5-6','gpt-6.2-sol'],
-  'besides the six retired rows, provider model strings are exactly the five approved wire models');
+  'besides the seven retired rows, provider model strings are exactly the four approved wire models');
 SELECT is(
   (SELECT array_agg(display_name ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  ARRAY['Gemini Helium','Gemini Hydrogen',
+                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                     'google/gemini-helium')),
+  ARRAY['Gemini Hydrogen',
         'Claude Sonnet 5.6','Claude Opus 5.6','GPT-6.2 Sol'],
-  'besides the six retired rows, display names are exactly the five approved labels');
+  'besides the seven retired rows, display names are exactly the four approved labels');
 SELECT is(
   (SELECT array_agg(provider ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  ARRAY['google','google','anthropic','anthropic','openai'],
+                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                     'google/gemini-helium')),
+  ARRAY['google','anthropic','anthropic','openai'],
   'each final model names one of the three registered provider adapters');
 -- Renumbered, deliberately: Phase D normalizes the paid rows to 50/60/70 now
 -- that the two rows that held 50 and 60 are gone. 002D moved GPT-6.2 Sol from
 -- its staged 80 to the 70 that GPT-6.1 Sol vacated, and the Claude 5.6 cutover
 -- moved Claude Sonnet 5.6 and Opus 5.6 from their staged 80 and 90 to 50 and
 -- 60, and the retired 5.5 rows to 150 and 160. The Gemini cutover then moved
--- Gemini Helium and Hydrogen from their staged 80 and 90 to the 10 and 20 that
--- Gemini 3.5 and 3.6 Flash held, and the four retired Flash rows to 110
--- through 140, so no row holds 30 or 40 any more.
+-- Gemini Hydrogen from its staged 90 to the 10 that Gemini 3.5 Flash held, the
+-- four retired Flash rows to 110 through 140 and the retired Gemini Helium
+-- from its staged 80 to 170, so no row holds 20, 30 or 40 any more.
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  ARRAY[10,20,50,60,70],
-  'besides the six retired rows, sort positions are exactly 10 / 20 / 50 / 60 / 70');
+                     'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                     'google/gemini-helium')),
+  ARRAY[10,50,60,70],
+  'besides the seven retired rows, sort positions are exactly 10 / 50 / 60 / 70');
 
 -- The three flags, each stated on its own so a failure names the property.
 SELECT ok((SELECT bool_and(enabled) FROM public.ai_model_catalog
             WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  'all five final models are enabled');
+                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                             'google/gemini-helium')),
+  'all four final models are enabled');
 SELECT ok((SELECT bool_and(selectable) FROM public.ai_model_catalog
             WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  'all five final models are selectable — the staged/current split is closed');
+                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                             'google/gemini-helium')),
+  'all four final models are selectable — the staged/current split is closed');
 SELECT ok((SELECT bool_and(reasoning_selectable) FROM public.ai_model_catalog
             WHERE id NOT IN ('google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5')),
-  'all five final models are open to manual reasoning');
+                             'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+                             'google/gemini-helium')),
+  'all four final models are open to manual reasoning');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE enabled AND selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'the offered list is exactly the five final models, in final order');
+  'the offered list is exactly the four final models, in final order');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE reasoning_selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'manual reasoning is open on exactly the five final models');
+  'manual reasoning is open on exactly the four final models');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. The two retired rows are GONE — by id and by wire model
@@ -308,14 +319,15 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- an extra row, which §1 already forbids — stated separately because "hidden"
 -- is the specific outcome this cutover rejected. The Claude 5.6 and Gemini
 -- cutovers chose the other way for their own retirements: the two Claude 5.5
--- rows (§3) and the four Gemini Flash rows (§4) stay, retired in place, and are
--- the ONLY rows in any hidden state.
+-- rows (§3), and the four Gemini Flash rows and Gemini Helium (§4), stay,
+-- retired in place, and are the ONLY rows in any hidden state.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE NOT enabled OR NOT selectable OR NOT reasoning_selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash',
-        'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'the only rows in a hidden, disabled or closed state are the four Gemini Flash rows and the two Claude 5.5 rows retired in place');
+        'google/gemini-3.8-flash','anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
+        'google/gemini-helium'],
+  'the only rows in a hidden, disabled or closed state are the four Gemini Flash rows, the two Claude 5.5 rows and Gemini Helium, retired in place');
 
 -- `off` and `none` left the product with the rows that offered them. Both are
 -- still canonical VOCABULARY — 016 owns that — but no row may offer either,
@@ -324,14 +336,14 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE reasoning_levels && ARRAY['off','none']),
   0, 'no final row offers off or none');
 -- `minimal` is a Google word and survives on exactly the rows that have it:
--- Gemini Helium, open, and Gemini 3.5 and 3.6 Flash, whose reasoning metadata
+-- Gemini 3.5 and 3.6 Flash and Gemini Helium, whose reasoning metadata
 -- retirement kept. Gemini Hydrogen does not list it: the provider rejects
--- `minimal` for that model.
+-- `minimal` for that model. So no open row offers `minimal`.
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog
     WHERE 'minimal' = ANY (reasoning_levels)),
-  ARRAY['google/gemini-helium','google/gemini-3.5-flash','google/gemini-3.6-flash'],
-  'minimal survives on exactly Gemini Helium and the retired Gemini 3.5 and 3.6 Flash rows');
+  ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-helium'],
+  'minimal survives on exactly the retired Gemini 3.5 Flash, Gemini 3.6 Flash and Gemini Helium rows');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 3. The three activated rows, and the two retired in place, as whole rows
@@ -408,15 +420,17 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
   3, 'Automatic Suggest is still medium on every open paid row');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 4. The four Gemini Flash rows, retired in place, and their replacements
+-- 4. The Gemini rows: Hydrogen open, the four Flash rows and Helium retired
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- Phase D left the four Gemini Flash rows untouched. The Gemini cutover then
 -- retired them in place — the same identity and reasoning metadata, closed on
 -- all three flags, at 110 to 140, after every open row and before the two
--- retired Claude 5.5 rows — and opened Gemini Helium and Gemini Hydrogen at 10
--- and 20, where Gemini 3.5 and 3.6 Flash stood, with the reasoning metadata
--- 20261224230609 staged. One assertion per new row, as in §3.
+-- retired Claude 5.5 rows — and opened Gemini Hydrogen at 10, where Gemini 3.5
+-- Flash stood, with the reasoning metadata 20261224230609 staged. It also
+-- retired Gemini Helium in place: the identity and reasoning metadata
+-- 20261224230609 staged, closed on all three flags, at 170, after every other
+-- row. One assertion per row 20261224230609 staged, as in §3.
 
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
@@ -437,17 +451,17 @@ SELECT is(
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
-        = ('google/gemini-helium','google','gemini-helium','Gemini Helium',
-           true,true,10,ARRAY['minimal','low','medium','high','xhigh'],'minimal','medium',true)),
-  1, 'Gemini Helium holds 10, where Gemini 3.5 Flash stood, exactly as approved');
+        = ('google/gemini-4-hydrogen','google','gemini-4-hydrogen','Gemini Hydrogen',
+           true,true,10,ARRAY['low','medium','high','xhigh'],'low','medium',true)),
+  1, 'Gemini Hydrogen holds 10, where Gemini 3.5 Flash stood, exactly as approved');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable)
-        = ('google/gemini-4-hydrogen','google','gemini-4-hydrogen','Gemini Hydrogen',
-           true,true,20,ARRAY['low','medium','high','xhigh'],'low','medium',true)),
-  1, 'Gemini Hydrogen holds 20, where Gemini 3.6 Flash stood, exactly as approved');
+        = ('google/gemini-helium','google','gemini-helium','Gemini Helium',
+           false,false,170,ARRAY['minimal','low','medium','high','xhigh'],'minimal','medium',false)),
+  1, 'Gemini Helium is retired in place exactly as approved, at 170');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 5. The catalog's integrity constraints still bite
@@ -518,10 +532,10 @@ UPDATE public.user_entitlements
 -- A preference naming a model the catalog does not hold is refused by the FK,
 -- not stored and then ignored. Uses an id Phase D retired by deleting its row,
 -- so this is simultaneously the proof that such a model can no longer be
--- referenced at all. (The two Claude 5.5 rows and the four Gemini Flash rows
--- were retired in place, so the FK still admits them; what refuses a signed-in
--- user's save of one is the setter — §9 shows it for the Flash rows — and the
--- preference guard, suites 037 and 039.)
+-- referenced at all. (The two Claude 5.5 rows, the four Gemini Flash rows and
+-- Gemini Helium were retired in place, so the FK still admits them; what
+-- refuses a signed-in user's save of one is the setter — §9 shows it for the
+-- Flash rows and Helium — and the preference guard, suites 037 and 039.)
 SELECT throws_ok(
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
      VALUES ('e2900000-0000-0000-0000-000000000002','anthropic/claude-sonnet-5')$q$,
@@ -529,17 +543,15 @@ SELECT throws_ok(
   'a preference naming the retired Claude Sonnet 5 is refused by the FK');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 9. The model setter accepts exactly the final five
+-- 9. The model setter accepts exactly the final four
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- No setter body changed in Phase D. The setter reads the catalog, so the
 -- catalog change IS the behaviour change — these assertions are what proves
 -- that claim rather than asserting it.
 
-SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemini-helium'),
-  'ok', 'the setter accepts Gemini Helium — closed during staging, open now');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemini-4-hydrogen'),
-  'ok', 'the setter accepts Gemini Hydrogen');
+  'ok', 'the setter accepts Gemini Hydrogen — closed during staging, open now');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-6'),
   'ok', 'the setter accepts Claude Sonnet 5.6 — closed during staging, open now');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-opus-5-6'),
@@ -547,10 +559,11 @@ SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/cl
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-6.2-sol'),
   'ok', 'the setter accepts GPT-6.2 Sol, in GPT-6.1 Sol''s place');
 
--- ── And refuses the four Gemini Flash rows, retired in place ───────────────
--- All four were open after Phase D; the Gemini cutover retired them in place.
--- The rows are still there, closed on all three flags, and the setter reads
--- `enabled` before `selectable`, so it refuses each as `model_disabled`.
+-- ── And refuses the four Flash rows and Helium, retired in place ───────────
+-- All four Flash rows were open after Phase D; the Gemini cutover retired them
+-- in place, and Gemini Helium with them, at 170. The rows are still there,
+-- closed on all three flags, and the setter reads `enabled` before
+-- `selectable`, so it refuses each as `model_disabled`.
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemini-3.5-flash'),
   'model_disabled', 'the setter refuses Gemini 3.5 Flash, retired in place, as disabled');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemini-3.6-flash'),
@@ -559,20 +572,22 @@ SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemin
   'model_disabled', 'the setter refuses Gemini 3.7 Flash, retired in place, as disabled');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemini-3.8-flash'),
   'model_disabled', 'the setter refuses Gemini 3.8 Flash, retired in place, as disabled');
+SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','google/gemini-helium'),
+  'model_disabled', 'the setter refuses Gemini Helium, retired in place, as disabled');
 
 -- ── And refuses both retired ids, as models that do not exist ──────────────
 -- `unknown_model`, not `model_disabled` or `model_not_selectable`: the rows are
 -- gone, so the catalog lookup finds nothing. That is the difference between
 -- deleting a row and hiding one, visible at the setter. The four Gemini Flash
--- rows above, and the two Claude 5.5 rows (suite 037), are the hidden case:
--- retired in place, `model_disabled`.
+-- rows and Gemini Helium above, and the two Claude 5.5 rows (suite 037), are
+-- the hidden case: retired in place, `model_disabled`.
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5'),
   'unknown_model', 'the setter refuses the retired Claude Sonnet 5 as unknown');
 SELECT is(pg_temp.set_model('e2900000-0000-0000-0000-000000000001','openai/gpt-5.6-terra'),
   'unknown_model', 'the setter refuses the retired GPT-5.6 Terra as unknown');
 SELECT is(pg_temp.pair('e2900000-0000-0000-0000-000000000001'::uuid),
   'openai/gpt-6.2-sol:AUTOMATIC',
-  'the six refusals left the caller''s saved pair exactly where the last accepted call put it');
+  'the seven refusals left the caller''s saved pair exactly where the last accepted call put it');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 10. The reasoning setter, on the final paid rows
@@ -706,8 +721,8 @@ SELECT is(
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-helium,google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
-  'a signed-in user is offered exactly the five final models, in final order');
+  '{google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
+  'a signed-in user is offered exactly the four final models, in final order');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e2900000-0000-0000-0000-000000000002'),
   $q$SELECT count(*)::text FROM public.ai_model_catalog
       WHERE id IN ('anthropic/claude-sonnet-5','openai/gpt-5.6-terra')$q$),

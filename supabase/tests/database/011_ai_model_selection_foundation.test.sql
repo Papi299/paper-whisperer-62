@@ -8,8 +8,8 @@
 --   * the catalog is an allowlist — the two rows 001A approved are present with
 --     the exact provider-qualified internal ids and provider model strings,
 --     3.5 ordered before 3.6, readable by a signed-in caller and mutable by
---     none. Both were enabled and selectable until GEMINI-MODEL-UPGRADE-001A
---     retired them in place (see the last scope note);
+--     none. Both were enabled and selectable until the Gemini cutover
+--     (20261224231518) retired them in place (see the last scope note);
 --   * the capability is the explicit `ai_model_selection_enabled` flag combined
 --     with an active/trialing status — NOT the plan name. A row whose plan text
 --     says 'pro' but whose flag is false is denied, in the access projection and
@@ -40,16 +40,20 @@
 -- accommodate that: the authorization claims (who may read, who may not write,
 -- what the setter accepts and refuses) are unchanged and still exact.
 --
--- Scope note (GEMINI-MODEL-UPGRADE-001A). Its staging (20261224230609) added
--- Gemini Helium and Gemini Hydrogen closed to users, and its cutover
--- (20261224231518) opened both at 10 and 20 and retired all four Flash rows IN
--- PLACE, the 001A pair at 110 and 120: each row keeps its id, provider model,
--- label and reasoning metadata, with enabled, selectable and
--- reasoning_selectable all false.
--- Section 1 therefore asserts the pair as that cutover left it. The setter and
--- table cases that named 3.5 or 3.6 Flash as a model a caller may choose now
--- name Helium or Hydrogen, the two models that replace them; what each case
--- claims is unchanged.
+-- Scope note (GEMINI-MODEL-UPGRADE-001A, GEMINI-HYDROGEN-ONLY-001D). The
+-- Gemini staging (20261224230609) added Gemini Helium and Gemini Hydrogen
+-- closed to users. GEMINI-HYDROGEN-ONLY-001D replaced the two-model cutover
+-- GEMINI-MODEL-UPGRADE-001A shipped, which never ran anywhere persistent,
+-- under the same version (20261224231518): the cutover opens only Gemini
+-- Hydrogen, at 10, and retires all four Flash rows IN PLACE at 110 to 140 —
+-- the 001A pair at 110 and 120 — and Gemini Helium at 170. Each retired row
+-- keeps its id, provider model, label and reasoning metadata, with enabled,
+-- selectable and reasoning_selectable all false.
+-- Section 1 therefore asserts the pair as that cutover leaves it. The setter
+-- and table cases that named 3.5 or 3.6 Flash as a model a caller may choose
+-- now name Gemini Hydrogen, or Claude Sonnet 5.6 where a case needs a second
+-- such model; what each case claims is unchanged. The setter refuses Gemini
+-- Helium as model_disabled, like every retired row.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials. pgTAP is created inside the transaction
@@ -147,7 +151,7 @@ UPDATE public.user_entitlements
    SET plan = 'pro', plan_status = 'active', ai_model_selection_enabled = true
  WHERE user_id = 'd1000000-0000-0000-0000-000000000008';
 
-SELECT plan(96);
+SELECT plan(97);
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. Catalog: the two models 001A approved, before any fixture row is added
@@ -156,9 +160,9 @@ SELECT plan(96);
 -- The 001A pair, asserted as a whole row each: ids, provider model strings,
 -- labels, flags and sort positions together. The ids, provider model strings
 -- and labels are the durable part of this migration's claim, and nothing since
--- has disturbed them. GEMINI-MODEL-UPGRADE-001A's cutover (20261224231518)
--- retired both rows IN PLACE — kept, reasoning metadata included, with all
--- three flags false, at 110 and 120 — so that is the whole row asserted now.
+-- has disturbed them. The Gemini cutover (20261224231518) retires both rows IN
+-- PLACE — kept, reasoning metadata included, with all three flags false, at
+-- 110 and 120 — so that is the whole row asserted now.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -224,10 +228,11 @@ SELECT ok(
 -- 028 asserts the two Claude rows exhaustively; 034 and 035 the GPT-6.2 Sol row.
 -- ANTHROPIC-MODEL-UPGRADE-001B (20261223191923) added claude-sonnet-5-6 and
 -- claude-opus-5-6 under the same review, staged; suite 036 asserts both.
--- GEMINI-MODEL-UPGRADE-001A (staging 20261224230609, cutover 20261224231518)
--- added gemini-helium and gemini-4-hydrogen under the same review and retired
--- the four Flash rows in place. Neither new provider model matches the pattern,
--- so the exception list does not change; suite 039 asserts both rows.
+-- GEMINI-MODEL-UPGRADE-001A's staging (20261224230609) added gemini-helium and
+-- gemini-4-hydrogen under the same review; the cutover (20261224231518, as
+-- GEMINI-HYDROGEN-ONLY-001D replaced it) opens Hydrogen and retires Helium and
+-- the four Flash rows in place. Neither new provider model matches the
+-- pattern, so the exception list does not change; suite 039 asserts both rows.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE provider_model ~* '(claude|gpt|o[0-9]|preview|latest)'
@@ -416,13 +421,13 @@ VALUES
   ('google/aims-unselectable','google','aims-unselectable-model','AIMS Unselectable', true, false, 901);
 
 -- ── Caller identity ─────────────────────────────────────────────────────────
--- Gemini Helium, not the retired Gemini 3.5 Flash: an id the setter would
--- accept, so the caller is the only thing these two cases can refuse.
+-- Gemini Hydrogen, not a retired row: an id the setter would accept, so the
+-- caller is the only thing these two cases can refuse.
 SELECT is(pg_temp.errcode_as('authenticated','',
-  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
+  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'P0001', 'setter rejects an unauthenticated (null auth.uid) caller');
 SELECT is(pg_temp.errcode_as('anon','',
-  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
+  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   '42501', 'anon cannot execute the setter');
 SELECT is(pg_temp.errcode_as('anon','',
   $q$SELECT * FROM public.clear_current_user_ai_model()$q$),
@@ -443,32 +448,37 @@ SELECT is(
 
 -- ── Rejection matrix (nothing is written on any of these) ───────────────────
 -- Each refused row has exactly one cause, so wherever a row needs a model the
--- setter would otherwise accept, it names Gemini Helium. It named Gemini 3.5
--- Flash until GEMINI-MODEL-UPGRADE-001A retired that row in place; the bare
--- provider model string moved with it.
+-- setter would otherwise accept, it names Gemini Hydrogen. It named Gemini 3.5
+-- Flash until the Gemini cutover (20261224231518) retired that row in place;
+-- the bare provider model string moved with it.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims(uid),
     'SELECT reason FROM public.set_current_user_ai_model(' || quote_literal(model) || ')'),
     expected, descr)
 FROM (VALUES
   ('d1000000-0000-0000-0000-000000000001','google/gemini-3.9-flash','unknown_model',
      'an id absent from the catalog is refused'),
-  ('d1000000-0000-0000-0000-000000000001','gemini-helium','unknown_model',
+  ('d1000000-0000-0000-0000-000000000001','gemini-4-hydrogen','unknown_model',
      'the bare provider model string is not an accepted id'),
   ('d1000000-0000-0000-0000-000000000001','google/aims-disabled','model_disabled',
      'a disabled catalog model is refused'),
+  -- Gemini Helium's one cause is that it is retired in place at 170: neither
+  -- enabled nor selectable, it is refused as model_disabled because the setter
+  -- checks enabled first.
+  ('d1000000-0000-0000-0000-000000000001','google/gemini-helium','model_disabled',
+     'Gemini Helium, retired in place at 170, is refused as disabled'),
   ('d1000000-0000-0000-0000-000000000001','google/aims-unselectable','model_not_selectable',
      'an enabled but unselectable model is refused'),
   ('d1000000-0000-0000-0000-000000000001','','invalid_model_id',
      'an empty model id is refused'),
-  ('d1000000-0000-0000-0000-000000000003','google/gemini-helium','not_entitled',
+  ('d1000000-0000-0000-0000-000000000003','google/gemini-4-hydrogen','not_entitled',
      'a Free user is refused'),
-  ('d1000000-0000-0000-0000-000000000007','google/gemini-helium','not_entitled',
+  ('d1000000-0000-0000-0000-000000000007','google/gemini-4-hydrogen','not_entitled',
      'plan text ''pro'' with the flag false is refused — not a plan-name check'),
-  ('d1000000-0000-0000-0000-000000000005','google/gemini-helium','inactive_entitlement',
+  ('d1000000-0000-0000-0000-000000000005','google/gemini-4-hydrogen','inactive_entitlement',
      'a canceled entitlement is refused even with the flag set'),
-  ('d1000000-0000-0000-0000-000000000006','google/gemini-helium','missing_entitlement',
+  ('d1000000-0000-0000-0000-000000000006','google/gemini-4-hydrogen','missing_entitlement',
      'a caller with no entitlement row is refused'),
-  ('d1000000-0000-0000-0000-000000000004','google/gemini-helium','ok',
+  ('d1000000-0000-0000-0000-000000000004','google/gemini-4-hydrogen','ok',
      'a trialing entitled caller may save')
 ) v(uid, model, expected, descr);
 
@@ -477,15 +487,16 @@ SELECT is((SELECT count(*)::int FROM public.user_ai_preferences), 1,
   'every rejected attempt wrote nothing');
 SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
             WHERE user_id = 'd1000000-0000-0000-0000-000000000004'),
-  'google/gemini-helium', 'the trialing caller''s saved model is the one requested');
+  'google/gemini-4-hydrogen', 'the trialing caller''s saved model is the one requested');
 
 -- ── Happy path, and upsert stays one row per user ───────────────────────────
--- Gemini Helium, then Gemini Hydrogen: the two Google models
--- GEMINI-MODEL-UPGRADE-001A opened. This path used 3.5 and 3.6 Flash, which
--- that cutover retired in place, so the setter now refuses both.
+-- Claude Sonnet 5.6, then Gemini Hydrogen: two models the setter accepts, the
+-- second the only Google model a caller can choose. This path used 3.5 and
+-- 3.6 Flash, which the Gemini cutover retired in place, so the setter now
+-- refuses both.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
-  'ok', 'an entitled caller can save Gemini Helium');
+  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-6')$q$),
+  'ok', 'an entitled caller can save Claude Sonnet 5.6');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000001'),
   $q$SELECT preferred_model_id FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'google/gemini-4-hydrogen', 'the same caller can change to Gemini Hydrogen');
@@ -519,18 +530,18 @@ SELECT hasnt_column('public','user_ai_preferences','provider_model',
 
 -- ── Direct table mutation is not the authorization path ─────────────────────
 -- Each write names a model the setter would accept — Gemini Hydrogen and
--- Helium, where these named 3.6 and 3.5 Flash before GEMINI-MODEL-UPGRADE-001A
--- retired them — so what is refused is the path, not the content.
+-- Claude Sonnet 5.6, where these named 3.6 and 3.5 Flash before the Gemini
+-- cutover retired them — so what is refused is the path, not the content.
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000003'),
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
      VALUES ('d1000000-0000-0000-0000-000000000003','google/gemini-4-hydrogen')$q$),
   '42501', 'a Free user cannot INSERT a preference row directly, bypassing the entitlement check');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000001'),
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
-     VALUES ('d1000000-0000-0000-0000-000000000001','google/gemini-helium')$q$),
+     VALUES ('d1000000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-6')$q$),
   '42501', 'even an entitled user cannot INSERT a preference row directly');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000001'),
-  $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-helium'$q$),
+  $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'anthropic/claude-sonnet-5-6'$q$),
   '42501', 'a user cannot UPDATE a preference row directly');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000001'),
   $q$DELETE FROM public.user_ai_preferences$q$),
@@ -540,10 +551,11 @@ SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('d1000000-0000-0000
 -- 5. Cross-user isolation — read and write
 -- ════════════════════════════════════════════════════════════════════════════
 
--- B (also entitled) saves its own choice: Gemini Helium, where this named the
--- retired Gemini 3.5 Flash, so A's Hydrogen and B's Helium stay distinguishable.
+-- B (also entitled) saves its own choice: Claude Sonnet 5.6, where this named
+-- the retired Gemini 3.5 Flash, so A's Hydrogen and B's Sonnet 5.6 stay
+-- distinguishable.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000002'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
+  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-6')$q$),
   'ok', 'the second entitled user can save their own preference');
 
 -- Each sees exactly one row: their own.
@@ -567,7 +579,7 @@ SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
   'google/gemini-4-hydrogen', 'user A''s saved model is unaffected by user B''s calls');
 SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
             WHERE user_id = 'd1000000-0000-0000-0000-000000000002'),
-  'google/gemini-helium', 'user B''s saved model is its own');
+  'anthropic/claude-sonnet-5-6', 'user B''s saved model is its own');
 SELECT is((SELECT count(*)::int FROM public.user_ai_preferences), 3,
   'exactly three preference rows exist (A, B and the trialing user) — no row was created for anyone else');
 
@@ -595,8 +607,8 @@ SELECT is((SELECT plan || '/' || plan_status || '/' || ai_model_selection_enable
   'pro/active/true', 'clearing a preference changes no entitlement state');
 
 -- ── Downgrade: the saved preference goes dormant, it is not destroyed ────────
--- Gemini Hydrogen, then Gemini Helium as the refused change, where these named
--- 3.6 and 3.5 Flash before GEMINI-MODEL-UPGRADE-001A retired both: the change
+-- Gemini Hydrogen, then Claude Sonnet 5.6 as the refused change, where these
+-- named 3.6 and 3.5 Flash before the Gemini cutover retired both: the change
 -- must be one an entitled caller could make, so only the downgrade refuses it.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000008'),
   $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
@@ -614,7 +626,7 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d1000000-0000-0000-
   $q$SELECT can_select_ai_model::text FROM public.get_current_user_access()$q$),
   'false', 'the dormant preference does not keep the capability alive');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('d1000000-0000-0000-0000-000000000008'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
+  $q$SELECT reason FROM public.set_current_user_ai_model('anthropic/claude-sonnet-5-6')$q$),
   'inactive_entitlement', 'the downgraded user can no longer CHANGE the dormant preference');
 SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
             WHERE user_id = 'd1000000-0000-0000-0000-000000000008'),
@@ -633,10 +645,10 @@ SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
 -- ── Catalog retirement preserves history ────────────────────────────────────
 -- A model a user has chosen cannot be deleted out from under them; retiring it
 -- is `enabled = false`, which the setter already refuses to select — the way
--- GEMINI-MODEL-UPGRADE-001A retired the four Flash rows, in place. Until that
--- cutover this case named Gemini 3.6 Flash, user A's choice; no signed-in user
--- can choose a retired Flash model now, so it names Gemini Hydrogen, user A's
--- choice here.
+-- the Gemini cutover (20261224231518) retires the four Flash rows and Gemini
+-- Helium, in place. Until that cutover this case named Gemini 3.6 Flash, user
+-- A's choice; no signed-in user can choose a retired Flash model now, so it
+-- names Gemini Hydrogen, user A's choice here.
 SELECT is(pg_temp.errcode_as('postgres','',
   $q$DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-4-hydrogen'$q$),
   '23503', 'a catalog row a user has selected cannot be deleted (FK preserves history)');
