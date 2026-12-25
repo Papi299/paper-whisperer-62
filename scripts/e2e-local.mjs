@@ -301,7 +301,7 @@ const DEFAULT_SPECS = [
   // `e2e/study-records-rebase.spec.ts` — are deliberately NOT in this set
   // (CI-E2E-EVIDENCE-LANE-001). The `e2e-evidence` job in
   // .github/workflows/e2e-local.yml runs them on their own runner and stack, so
-  // the Evidence Records suite can grow without spending this lane's 30-minute
+  // the Evidence Records suite can grow without spending this lane's 45-minute
   // cap. Each mutates only the disposable accounts of its own fixture, which
   // `cmdRun` provisions when Playwright will run that exact file
   // (scripts/e2e-local-spec-selection.mjs); the seed is never touched.
