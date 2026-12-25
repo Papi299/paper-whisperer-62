@@ -56,10 +56,10 @@ For local dev, the same two values go in a local `.env.local` (or the existing `
 | Variable | Used by | Notes |
 |---|---|---|
 | `GEMINI_API_KEY` | `analyze-paper`, `suggest-paper-organization` | Required. **One key serves both**, for their Gemini `generateContent` calls — `suggest-paper-organization` reuses the existing secret and introduced no new one, so rotating this value rotates it for both. Without it, each fails safely with a generic 500 **before** any provider call, naming the secret only in its Edge log — `analyze-paper` via its clear in-source throw (preserved by PR #139), which surfaces in the log rather than the response. `analyze-paper` refunds the unit it already consumed; `suggest-paper-organization` checks the key first and consumes nothing. **It was the only AI provider credential installed until 2026-09-18, when the two paid-provider keys were added (rows below).** Repository `main` — and, since the 2026-09-17 Phase 6 deploy, the live generation runtime — registers `google`, `anthropic` and `openai` (C41), and `AI-MULTI-PROVIDER-001C` binds each to its own credential name through the one reviewed mapping in `_shared/aiProviderCredentials.ts` — `google` → this key, `anthropic` → `ANTHROPIC_API_KEY`, `openai` → `OPENAI_API_KEY`. Both of the other two are installed since 2026-09-18 (rows below), so a request that resolves to a paid catalog row now reaches that provider with that provider's own key. Each operation reads **only the selected provider's** variable; for a request that resolves to a Google row that is this key, presented as `x-goog-api-key`. Since Phase 8 on 2026-09-19 both paid rows are `selectable = true`, so an entitled user who explicitly selects a Claude or GPT model is served through that provider's own credential instead (§6.6a, §14; the live paid models are listed in §16). This key serves every request that resolves to a **Google** row: no entitlement, no saved preference, a saved Google preference, or a preference that cannot be safely resolved and falls back to the system default (C34). A missing selected-provider credential never falls back to another provider's key. There is no generic `AI_API_KEY` and no `AI_PROVIDER`. Installation of the paid-provider secrets was a separately authorized Phase-5 step (§6.6a) and completed on 2026-09-18. *Historical checkpoints:* at `AI-MULTI-PROVIDER-001A` (C39) completion the seam registered only the Google adapter, and `AI-MULTI-PROVIDER-001B` (C40) added the Anthropic/OpenAI adapters unregistered and no secret. Operator detail: §10.3. |
-| `ANTHROPIC_API_KEY` | `analyze-paper`, `suggest-paper-organization` — only for a request routed to an `anthropic` catalog row | **Installed in Production on 2026-09-18** (§6.6a phase 5, §14.1). Named by `AI-MULTI-PROVIDER-001C` (C41) as the credential for the registered Anthropic adapter, and read only when a request resolves to an `anthropic` catalog row; a missing value never falls back to `GEMINI_API_KEY` or `OPENAI_API_KEY`. Today it serves two catalog models, `anthropic/claude-sonnet-5-5` and `anthropic/claude-opus-5-5`, both selectable by any entitled user since the C59 cutover (§16); the original `anthropic/claude-sonnet-5` row was deleted then. Two more rows, `anthropic/claude-sonnet-5-6` and `anthropic/claude-opus-5-6`, have been staged in Production since 2026-12-23: enabled, but neither selectable nor reasoning-selectable (§6.24). Only an operator-written preference can route a request to them, and the only such calls on record are the 11 canary calls of 2026-12-24 on the acceptance account (§18.2). PR 2 (`ANTHROPIC-MODEL-UPGRADE-001D`) prepares the cutover that would open them and retire the two 5.5 rows; it is not applied (§18.4). **Rotated on 2026-12-16** (`ANTHROPIC-CREDENTIAL-ROTATION-001`): the owner saved the new value in the Supabase Dashboard at 21:51 UTC. The key must be scoped to **one Anthropic workspace** — the adapter sends no `anthropic-workspace-id` header, so an organization-scoped key is refused with HTTP 400. The save raised every function's version by one with identical bundle hashes (`analyze-paper` v36, `suggest-paper-organization` v21, and so on); no function was redeployed. Analyze and Suggest then passed on Claude Opus 5.5 at manual `medium`. Claude Sonnet 5.5 has not been called with the new key, so its access is inferred from the shared credential and adapter, not tested. **Still pending, owner only:** disable the old key in Claude Console, verify one more Claude call, then delete the old key. Never store it under a generic name. |
+| `ANTHROPIC_API_KEY` | `analyze-paper`, `suggest-paper-organization` — only for a request routed to an `anthropic` catalog row | **Installed in Production on 2026-09-18** (§6.6a phase 5, §14.1). Named by `AI-MULTI-PROVIDER-001C` (C41) as the credential for the registered Anthropic adapter, and read only when a request resolves to an `anthropic` catalog row; a missing value never falls back to `GEMINI_API_KEY` or `OPENAI_API_KEY`. Today it serves two catalog models, `anthropic/claude-sonnet-5-6` and `anthropic/claude-opus-5-6`, both selectable by any entitled user since the Claude 5.6 cutover of 2026-12-24 (§6.25, §18.4). That cutover retired `anthropic/claude-sonnet-5-5` and `anthropic/claude-opus-5-5` in place: their rows stay, closed, and no request can reach them through a saved preference. Those two had been selectable since the C59 cutover (§16), when the original `anthropic/claude-sonnet-5` row was deleted. **Rotated on 2026-12-16** (`ANTHROPIC-CREDENTIAL-ROTATION-001`): the owner saved the new value in the Supabase Dashboard at 21:51 UTC. The key must be scoped to **one Anthropic workspace** — the adapter sends no `anthropic-workspace-id` header, so an organization-scoped key is refused with HTTP 400. The save raised every function's version by one with identical bundle hashes (`analyze-paper` v36, `suggest-paper-organization` v21, and so on); no function was redeployed. Analyze and Suggest then passed on Claude Opus 5.5 at manual `medium`. Claude Sonnet 5.5 has not been called with the new key, so its access is inferred from the shared credential and adapter, not tested. **Still pending, owner only:** disable the old key in Claude Console, verify one more Claude call, then delete the old key. Never store it under a generic name. |
 | `OPENAI_API_KEY` | `analyze-paper`, `suggest-paper-organization` — only for a request routed to an `openai` catalog row | **Installed in Production on 2026-09-18.** The same terms as `ANTHROPIC_API_KEY`, for the registered OpenAI adapter. Today it serves `openai/gpt-6.2-sol`, selectable since the 2026-12-21 cutover (§17.3). The `openai/gpt-5.6-terra` row it was installed for was deleted by the C59 cutover (§16), and its successor `openai/gpt-6.1-sol` by the 2026-12-21 one. Neither cutover needed a new credential: GPT-6.2 Sol uses this key, as its 2026-12-20 canary did. |
 | `CONSENSUS_API_KEY` | `search-consensus` only | **Installed in Production on 2026-10-03** (§7e). Rotating, replacing or removing it is a separate, explicitly owner-authorized operation, and like any secret change it advances every function's version counter by one. The owner's own Consensus API key. The owner confirmed the **Free** plan on 2026-10-02; per Consensus's own plan table read on 2026-10-03, that plan allows 30 calls a month shared with the owner's Consensus MCP usage, 20 papers per request and 1 request/second. Read server-side by `search-consensus` **only after** the caller has been authenticated and authorized as the owner, and sent to Consensus only in the `x-api-key` header — never in a URL, never logged, never returned, never a `VITE_` variable, never stored in a profile column. Absent → the function answers `503 not_configured` before any Consensus request. Verify it **by name only**: `supabase secrets list` shows an unsalted SHA-256 digest of every value, which must not be printed or recorded for this key. |
-| `GEMINI_MODEL` | `analyze-paper`, `get-gemini-provider-quota`, `suggest-paper-organization` | **Optional. This is the SYSTEM DEFAULT model**, not necessarily the model every request uses. All three resolve it through the shared `_shared/geminiModel.ts` with the exact behavioral fallback `gemini-flash-latest`, so they can never disagree about the *default*. Since `AI-MODEL-SELECTION-001B` the two generation functions may route an individual request to an entitled user's saved preference instead (`_shared/aiModelSelection.ts`), while `get-gemini-provider-quota` deliberately keeps reporting this configured default — it is system-wide observational monitoring, not a per-user routing report, so the three may legitimately name different models for the same request. This value remains the fallback for every caller who is not entitled, has no preference, or whose preference cannot be safely resolved. Unset = fallback. **Production currently sets `gemini-3.5-flash`** — the system default under decision **C34**. Changing the default is an environment change here and nothing else: it is not a frontend deploy, not a migration and not a catalog edit, because the Settings control represents "follow the default" as a *sentinel meaning no saved preference* rather than embedding a model string in the browser. `gemini-3.6-flash`, `gemini-3.7-flash` and `gemini-3.8-flash` are all `enabled` and `selectable` in the catalog as explicit choices for entitled users (3.7 and 3.8 added by migration `20260903120000`, C35, **applied to Production on 2026-09-03**). Adding a catalog model never changes this value: the catalog decides what is *selectable*, this variable decides what is *default*. |
+| `GEMINI_MODEL` | `analyze-paper`, `get-gemini-provider-quota`, `suggest-paper-organization` | **Optional. This is the SYSTEM DEFAULT model**, not necessarily the model every request uses. All three resolve it through the shared `_shared/geminiModel.ts` with the exact behavioral fallback `gemini-helium`, so they can never disagree about the *default*. Until `GEMINI-MODEL-UPGRADE-001A` (C63) the fallback was the floating alias `gemini-flash-latest`, whose target Google does not document; the deployed functions keep that fallback until the §19.4 step 5 deploy. Since `AI-MODEL-SELECTION-001B` the two generation functions may route an individual request to an entitled user's saved preference instead (`_shared/aiModelSelection.ts`), while `get-gemini-provider-quota` deliberately keeps reporting this configured default — it is system-wide observational monitoring, not a per-user routing report, so the three may legitimately name different models for the same request. This value remains the fallback for every caller who is not entitled, has no preference, or whose preference cannot be safely resolved. Unset = fallback. **Production currently sets `gemini-3.5-flash`** — the system default under decision **C34** (digest re-checked read-only on 2026-12-24, last updated 2026-09-02). Changing the default between models the deployed code already speaks to is an environment change here and nothing else: it is not a frontend deploy, not a migration and not a catalog edit, because the Settings control represents "follow the default" as a *sentinel meaning no saved preference* rather than embedding a model string in the browser. **Moving it to `gemini-helium` is the exception (C63):** set it only at §19.4 step 7, after the staging migration (step 4) and the three function deploys (step 5). Earlier, the deployed code would send Gemini Helium the Flash request shape, and without the staged row the reasoning policy finds no metadata and leaves the level to Google, whose default is `high`. `gemini-3.6-flash`, `gemini-3.7-flash` and `gemini-3.8-flash` are all `enabled` and `selectable` in the catalog as explicit choices for entitled users (3.7 and 3.8 added by migration `20260903120000`, C35, **applied to Production on 2026-09-03**), until the §19 cutover retires all four Flash rows in place. Adding a catalog model never changes this value: the catalog decides what is *selectable*, this variable decides what is *default*. |
 | `GOOGLE_CLOUD_PROJECT_ID` | `get-gemini-provider-quota` | **Optional / feature-gated, and currently inert.** Google Cloud project that owns the Gemini API usage. Under C29 **no frontend surface calls this function**, so these three secrets affect nothing today; absent, the function's own response is a bounded "not configured" and ordinary analysis is unaffected. |
 | `GOOGLE_MONITORING_CLIENT_EMAIL` | `get-gemini-provider-quota` | Service-account email for the Monitoring reader (below). |
 | `GOOGLE_MONITORING_PRIVATE_KEY` | `get-gemini-provider-quota` | Service-account private key (PEM). Escaped `\n` newlines are normalized in-code. **Never** exposed to the browser, logged, or committed. |
@@ -1745,11 +1745,11 @@ So the modes to block on the preference table are ROW SHARE (the two setters' `F
 
 ### 6.24 `20261223191923` (stage Claude Sonnet 5.6 and Claude Opus 5.6, `ANTHROPIC-MODEL-UPGRADE-001B`) — APPLIED 2026-12-23
 
-**Status: APPLIED.** Prepared by `ANTHROPIC-MODEL-UPGRADE-001B` as PR 1 of §18, and applied to Production on 2026-12-23 by `-001C` with one `supabase db push` (ledger **105 → 106**; merge `60eeb63c`; executed record in §18.1). It inserted `anthropic/claude-sonnet-5-6` (sort 80) and `anthropic/claude-opus-5-6` (sort 90) as `enabled = true`, `selectable = false`, `reasoning_selectable = false`, and wrote nothing else. It refuses to run unless the catalog is exactly the seven rows of §17.3, no 5.6 row exists under any id or wire model, and `reasoning_selectable` still defaults to `false`. Both rows are still staged; §6.25 is the cutover that would open them, prepared and not applied.
+**Status: APPLIED.** Prepared by `ANTHROPIC-MODEL-UPGRADE-001B` as PR 1 of §18, and applied to Production on 2026-12-23 by `-001C` with one `supabase db push` (ledger **105 → 106**; merge `60eeb63c`; executed record in §18.1). It inserted `anthropic/claude-sonnet-5-6` (sort 80) and `anthropic/claude-opus-5-6` (sort 90) as `enabled = true`, `selectable = false`, `reasoning_selectable = false`, and wrote nothing else. It refuses to run unless the catalog is exactly the seven rows of §17.3, no 5.6 row exists under any id or wire model, and `reasoning_selectable` still defaults to `false`. The cutover in §6.25 opened both rows on 2026-12-24.
 
-### 6.25 `20261224120807` (the Claude 5.6 cutover, `ANTHROPIC-MODEL-UPGRADE-001D`) — PREPARED, NOT APPLIED; deploy both generation functions first
+### 6.25 `20261224120807` (the Claude 5.6 cutover, `ANTHROPIC-MODEL-UPGRADE-001D`) — APPLIED 2026-12-24
 
-**Status: PREPARED, NOT APPLIED.** Prepared by `ANTHROPIC-MODEL-UPGRADE-001D` as PR 2 of §18, a draft pull request that is not merged. It is applied only at §18.4 step 7, after both generation functions have been deployed from the merge (step 4), under the separate authorization of `ANTHROPIC-MODEL-UPGRADE-001E`. In Production both 5.6 rows are staged, both 5.5 rows are open, and the preference guard below does not exist (read-only, 2026-12-24).
+**Status: APPLIED.** Prepared by `ANTHROPIC-MODEL-UPGRADE-001D` as PR 2 of §18 (PR #410), and applied to Production once, on 2026-12-24, by `-001E` at §18.4 step 7: one `supabase db push --linked --yes` from 20:19:23Z to 20:19:32Z, exit 0 (ledger **106 → 107**; merge `67c43e14`; executed record in §18.4). Both generation functions had been deployed from the merge first (`analyze-paper` v39, `suggest-paper-organization` v24). The post-cutover read found the nine rows below, the guard exactly as reviewed, and the one saved preference, the internal owner's, moved from Claude Opus 5.5 to Claude Opus 5.6 at `high`. The rest of this subsection is the reviewed design, kept as written before the apply.
 
 **What it does.** Everything is one `DO` block, so it is one transaction. The file sets `lock_timeout = 5s` and `statement_timeout = 15s`, the block refuses to run without them, and the file resets them at the end. It locks `public.user_ai_preferences`, then `public.ai_model_catalog`, both `IN EXCLUSIVE MODE`, for the reasons in §6.21: EXCLUSIVE conflicts with the setters' ROW SHARE and ROW EXCLUSIVE but not with plain reads, and every preference RPC takes its conflicting locks in the same order, so the two sides cannot deadlock. After its checks (below) it runs five steps, in this order:
 
@@ -1814,7 +1814,89 @@ All four Claude rows list `low, medium, high, xhigh, max`, with Automatic Analyz
 - After 11 reverse controls, the reverse artifact runs the way an operator runs it, raced by 5 callers, and `supabase/tests/rollback_checks/20261224120807_claude_5_6_cutover_reversed.test.sql` (plan 25) runs on the reversed state.
 - The lane ends with a GUARD-OFF / GUARD-ON demonstration on a fixture row. Without the guard, a setter that validated the row before a retire-in-place commit saves the retired row. With the guard, the same write fails with `check_violation` and nothing is saved.
 
-pgTAP suite `037_claude_5_6_catalog_cutover.test.sql` (plan 56) pins the final nine rows and their order, Automatic and every level for both families, the unrelated rows, the guard's shape and ACL, and untouched history and pricing. Suite `015`'s ACL matrix lists the guard as owner-only. Suites `012`, `015`, `018`, `019`, `028`, `029`, `034`, `035` and `036` now expect the post-cutover head, and so does the earlier `runCatalogCutoverLane`. Frozen copies of `029`, `034`, `035` and `036` as they stood at `60eeb63c` are under `supabase/tests/catalog_checkpoints/20261223191923/`, pinned by SHA-256. The `001B` staging lane runs them at that checkpoint, and no earlier checkpoint copy changed.
+pgTAP suite `037_claude_5_6_catalog_cutover.test.sql` (plan 56) pins the final nine rows and their order, Automatic and every level for both families, the unrelated rows, the guard's shape and ACL, and untouched history and pricing. Suite `015`'s ACL matrix lists the guard as owner-only. Suites `012`, `015`, `018`, `019`, `028`, `029`, `034`, `035` and `036` now expect the post-cutover head, and so does the earlier `runCatalogCutoverLane`. Frozen copies of `029`, `034`, `035` and `036` as they stood at `60eeb63c` are under `supabase/tests/catalog_checkpoints/20261223191923/`, pinned by SHA-256. The `001B` staging lane runs them at that checkpoint, and no earlier checkpoint copy changed. *(Since `GEMINI-MODEL-UPGRADE-001A` the live suites that pin the catalog, `011`, `012`, `016`, `018`, `019`, `028`, `029`, `034`, `035`, `036` and `037` itself, expect the Gemini cutover's eleven-row head instead; §6.27.)*
+
+### 6.26 `20261224230609` (stage Gemini Helium and Gemini Hydrogen, `GEMINI-MODEL-UPGRADE-001A`) — PREPARED, NOT APPLIED; push it alone (§19.3)
+
+**Status: PREPARED, NOT APPLIED.** It ships in the `GEMINI-MODEL-UPGRADE-001A` pull request, a draft that is not merged, together with the cutover in §6.27. It is applied only at §19.4 step 4, through the push tree of §19.3, so that the cutover is not applied with it. In Production the catalog is the nine rows of §6.25 and no Gemini Helium or Gemini Hydrogen row exists (read-only, 2026-12-24).
+
+**What it does.** Two `DO` blocks. The first holds the preconditions, the insert and the "nothing else moved" digests in one statement, so they are atomic under both `db push` and `db reset`. The second is the fail-closed self-check, which shares the file's transaction under `db push`. It inserts two rows and writes nothing else:
+
+| sort | `id` | `provider_model` | `display_name` | `enabled` / `selectable` / `reasoning_selectable` | `reasoning_levels` | Automatic Analyze / Suggest |
+|---|---|---|---|---|---|---|
+| 80 | `google/gemini-helium` | `gemini-helium` | Gemini Helium | true / false / false | `minimal, low, medium, high, xhigh` | `minimal` / `medium` |
+| 90 | `google/gemini-4-hydrogen` | `gemini-4-hydrogen` | Gemini Hydrogen | true / false / false | `low, medium, high, xhigh` | `low` / `medium` |
+
+The rows sit after the seven live rows and before the two retired Claude 5.5 rows at 150 and 160, and nothing is renumbered. Neither lists `max`, `off` or `none`, so no path can send one; Hydrogen does not list `minimal`, which Google rejects for it. Like every staged row (C43), both are reachable only through an operator-written preference: the setters refuse them (`model_not_selectable`, `reasoning_not_selectable`), Settings does not list them, and the C62 guard refuses a signed-in user's write that names them.
+
+**It refuses, before writing anything:** a row for either model under any id or wire model, `gemini-4-helium` included, an id Google does not publish ("refusing to overwrite an unreviewed row"); a catalog that is not exactly the nine rows `20261224120807` left, field by field, flags and reasoning metadata included; and `reasoning_selectable` no longer defaulting to `false`.
+
+**What the checks prove,** after the insert; under `db push` a failed check rolls everything back: exactly two rows inserted and no existing row written; `user_ai_preferences`, `user_entitlements`, `usage_counters`, `usage_credits`, `internal_user_access` and `ai_provider_usage_events` unchanged, by digest; the catalog ordered as the seven live rows, the two staged ones, then the two retired ones; the staged rows exactly as specified; the selectable models and the models open to manual reasoning exactly the seven live ones; no preference on a staged row; `anon` without any catalog privilege, `authenticated` able to read the catalog but not write it, and no client role able to write saved preferences directly.
+
+**Locks.** It takes none. A user request that commits to one of the six digested tables between the two digests aborts the migration: nothing is applied, and the push can be repeated.
+
+**What it preserves.** It changes no runtime source, no system default (C34), no preference, price record or usage event, and no table definition, constraint, trigger, function, grant or policy. The Gemini 4 request protocol, the output ceilings and the price records are Edge code in the same pull request (§19.1), deployed at §19.4 step 5.
+
+**Local evidence.** `runGeminiStagingLane` in `scripts/e2e-local.mjs`, part of `npm run test:db:local` (the DB Tests workflow):
+
+- It resets once to `20261224120807`, Production's ledger head, and shows that a plain `supabase db push --dry-run` lists **both** new files. That is the reason for the push tree.
+- It seeds a populated state, Flash preferences at Automatic and at manual levels included, and runs 12 refusal controls.
+- It builds the push tree through `20261224230609` (§19.3), checks that the tree holds exactly the expected files and that its dry run lists the staging alone, and pushes it with the real CLI onto the populated database. The ledger gains one row, the two staged rows are exact, and nothing else is written. A control tree through `20261224231518` dry-runs the cutover.
+- pgTAP suite `038_gemini_helium_hydrogen_catalog_staging.test.sql` (plan 66) runs against the staged state. It exists only as a checkpoint copy, under `supabase/tests/catalog_checkpoints/20261224230609/`, because a replay of `supabase/migrations/` ends cut over.
+- Last, a plain `supabase db push` from that state is refused by the cutover itself, because eight Flash preferences are saved; the ledger and the catalog stay as they were.
+
+### 6.27 `20261224231518` (the Gemini cutover, `GEMINI-MODEL-UPGRADE-001A`) — PREPARED, NOT APPLIED; only after the default has moved (§19.4 step 8)
+
+**Status: PREPARED, NOT APPLIED.** It ships in the same pull request. It is applied only at §19.4 step 8: after the staging (step 4), the three deploys (step 5), the preference canary (step 6), and `GEMINI_MODEL=gemini-helium` with its system-default canary (step 7). The system default is the environment value, not a catalog row (C34), so a cutover applied earlier would retire the Flash rows while a Flash model kept serving every request that follows the default.
+
+**What it does.** One `DO` block under `lock_timeout = 5s` and `statement_timeout = 15s`, which the block requires and the file resets. It takes the two locks of `20261224120807` in its order, `user_ai_preferences` and then `ai_model_catalog`, both `IN EXCLUSIVE MODE` (§6.25). Then, in one transaction, it:
+
+1. refuses to run while any saved preference names a Flash model, and reports the count by model and level (§19.5);
+2. opens both Gemini 4 rows at 10 and 20, `selectable` and `reasoning_selectable`;
+3. retires the four Flash rows in place at 110, 120, 130 and 140, with all three flags false.
+
+It moves no preference and deletes no row. The result is eleven rows, five of them open:
+
+| sort | `id` | `display_name` | `enabled` / `selectable` / `reasoning_selectable` |
+|---|---|---|---|
+| 10 | `google/gemini-helium` | Gemini Helium | true / true / true |
+| 20 | `google/gemini-4-hydrogen` | Gemini Hydrogen | true / true / true |
+| 50 | `anthropic/claude-sonnet-5-6` | Claude Sonnet 5.6 | true / true / true |
+| 60 | `anthropic/claude-opus-5-6` | Claude Opus 5.6 | true / true / true |
+| 70 | `openai/gpt-6.2-sol` | GPT-6.2 Sol | true / true / true |
+| 110 | `google/gemini-3.5-flash` | Gemini 3.5 Flash | false / false / false |
+| 120 | `google/gemini-3.6-flash` | Gemini 3.6 Flash | false / false / false |
+| 130 | `google/gemini-3.7-flash` | Gemini 3.7 Flash | false / false / false |
+| 140 | `google/gemini-3.8-flash` | Gemini 3.8 Flash | false / false / false |
+| 150 | `anthropic/claude-sonnet-5-5` | Claude Sonnet 5.5 | false / false / false |
+| 160 | `anthropic/claude-opus-5-5` | Claude Opus 5.5 | false / false / false |
+
+**It refuses, before writing anything,** each case with its own message:
+
+- §6.25's session conditions: other timeouts, an isolation level other than READ COMMITTED, a `session_replication_role` other than `origin`, or `track_counts` off;
+- a catalog that is already cut over, and a ledger that already records `20261224231518`: after a reversal, cutting over again needs a new reviewed migration;
+- any of the six Gemini rows missing, duplicated, or not exactly as staged (Helium, Hydrogen) or open (Flash); any of the five other rows not exactly as reviewed; a catalog that is not the eleven reviewed rows, or whose offered models are not the seven live ones;
+- unexpected columns on either table; a preference foreign key other than the reviewed one; a trigger set other than the two `updated_at` triggers and the guard; a guard function whose body is not the one `20261224120807` created (its md5 is pinned) or a guard trigger other than the reviewed one; RLS, policies or table privileges other than the reviewed posture;
+- any saved Flash preference ("this cutover moves no preference — a mapping needs a manager decision"), and any preference whose level its model does not list.
+
+**What the checks prove.** Exactly two rows opened and four retired; the eleven rows in the approved order, with exactly the final five offered; every preference on an open model, at a level that model lists; the guard unchanged; none of the five other rows written; the six Gemini rows' `created_at` kept; no preference written; and, from this transaction's own write counters, exactly the cutover's writes and nothing else.
+
+**Concurrent callers** see what §6.25 describes, with the guard (C62) in the same role. A model setter that validated a Flash model before the commit, and is waiting, fails with `check_violation` after it. After the commit a Flash model is refused as `model_disabled` and Helium or Hydrogen is accepted; before the commit either is refused as `model_not_selectable`, without waiting. A request generating at the instant of the commit is served by what it read.
+
+**Failure.** A failed check, a lock timeout or a statement timeout rolls back everything, and `supabase db push` leaves the migration unrecorded. **A failure is not retried automatically.**
+
+**Why no preference moves.** On 2026-12-24 Production held one saved preference, Claude Opus 5.6 at `high`, and none on a Google model. A Flash preference has no replacement that is right without a decision, because Hydrogen has no `minimal`. So the file refuses, and a mapping is a manager decision (§19.5). It never maps, resets, downgrades or drops a saved choice.
+
+**Reversal.** The reviewed way back is `supabase/rollbacks/20261224231518_reverse_gemini_helium_hydrogen_catalog_cutover.sql`. It is not a migration, and it runs only on a separate decision (§19.6).
+
+**Local evidence.** `runGeminiCutoverLane` resets once to `20261224230609`, where a plain `supabase db push --dry-run` lists the cutover alone, and seeds a populated state: no Flash preference, four operator-written canary preferences on the staged rows, preferences on the other models, entitlements, counters, a credit, internal access, a paper with a Project and a Tag, and five telemetry events. Then:
+
+- the reverse artifact on that staged state, refused because the ledger does not record the cutover: its catalog has the reversed shape, so the artifact checks the ledger first;
+- 32 forward refusal and rollback controls, most inside a psql transaction that never commits;
+- the real file applied by `supabase db push` while 8 concurrent callers race it, and suite `039_gemini_helium_hydrogen_catalog_cutover.test.sql` (plan 58) against the populated result;
+- 17 more reversal controls, 18 in all, then the reverse artifact run the way an operator runs it, raced by 6 callers. It moved all 15 Helium and Hydrogen preferences (the canaries', those saved after the cutover and the racers') to 3.6 and 3.8 Flash with their levels, and `supabase/tests/rollback_checks/20261224231518_gemini_cutover_reversed.test.sql` (plan 30) passes on the reversed state.
+
+The eleven live suites that pin the catalog (`011`, `012`, `016`, `018`, `019`, `028`, `029`, `034`, `035`, `036` and `037`) now expect the eleven-row head, and so does `runCatalogCutoverLane`. Suite `037` as it stood at `67c43e14` is frozen under `supabase/tests/catalog_checkpoints/20261224120807/`, pinned by SHA-256, and `runClaude56CutoverLane` runs that copy. No earlier checkpoint copy changed.
 
 ## 7. Edge Function deployment
 
@@ -2865,7 +2947,8 @@ Set on the linked project (names only shown by `secrets list`; values never disp
 supabase secrets set GOOGLE_CLOUD_PROJECT_ID=<project-id> --project-ref <project-ref>
 supabase secrets set GOOGLE_MONITORING_CLIENT_EMAIL=<sa-email> --project-ref <project-ref>
 supabase secrets set GOOGLE_MONITORING_PRIVATE_KEY="<pem-with-\n-newlines>" --project-ref <project-ref>
-# Optional, only to override the model alias (defaults to gemini-flash-latest):
+# Optional, only to override the system-default model (the code's fallback was the
+# alias gemini-flash-latest; it is gemini-helium once GEMINI-MODEL-UPGRADE-001A is deployed, §3):
 # supabase secrets set GEMINI_MODEL=<model> --project-ref <project-ref>
 ```
 
@@ -3412,16 +3495,18 @@ Suite `035` checks the cut-over catalog, the setters, the grants and telemetry a
 
 **Cause.** Suite `025`'s own lock order. Its GRANT rewrites the `pg_class` rows of twelve tables without locking them. Since PostgreSQL 17.1, a VACUUM or ANALYZE of such a table ends with an in-place update of that row, which waits for the suite's transaction while the VACUUM or ANALYZE holds SHARE UPDATE EXCLUSIVE on the table. Section 3's `DISABLE TRIGGER` then needs SHARE ROW EXCLUSIVE on the same table, and each waits for the other. `DB-TEST-DEADLOCK-RELIABILITY-001A` reproduced this locally with the CI failure's signature. Which session held the conflicting lock in CI (its process 467) is not known, because the job keeps no database server log. The fix (the suite takes its locks first), its guard assertion and its regression probe are decision C61 in [decisions-and-triggers.md](decisions-and-triggers.md).
 
-## 18. Claude Sonnet 5.6 and Claude Opus 5.6 replace the 5.5 rows (`ANTHROPIC-MODEL-UPGRADE-001`) — PR 1 MERGED; Phase B APPLIED 2026-12-23; Phase C PASSED 2026-12-24 (11 / 11); PR 2 PREPARED (`001D`), Phase D NOT APPLIED
+## 18. Claude Sonnet 5.6 and Claude Opus 5.6 replace the 5.5 rows (`ANTHROPIC-MODEL-UPGRADE-001`) — COMPLETE: Phase B APPLIED 2026-12-23; Phase C PASSED 2026-12-24 (11 / 11); PR 2 MERGED and Phase D APPLIED 2026-12-24 (`001E`)
 
-> **Status: Phases B and C are a record; PR 2 and Phase D are a plan.** `001A` assessed the upgrade read-only, and `001B` prepared PR 1: compatibility, staging and the Privacy Policy amendment. **Done (`001C`):** PR #409 merged as `60eeb63c` on 2026-12-23 and published the owner-approved amendment, effective December 24, 2026 (§18.3). The same day the staging migration `20261223191923` was applied (ledger 105 → 106) and `analyze-paper` v38 and `suggest-paper-organization` v23 were deployed from the merge (§18.1). On 2026-12-24 the 11-call canary passed on the acceptance account, which was then restored (§18.2). Both 5.6 rows are staged, enabled but neither selectable nor reasoning-selectable; both 5.5 rows are still fully open; and **no preference has moved**. **Prepared (`001D`):** PR 2 (`ANTHROPIC-MODEL-UPGRADE-001D`), a draft pull request that is not merged, applied or deployed (§6.25, §18.4, §18.5). **Proposed (`001E`):** Phase D, the rollout of PR 2 (§18.4). Every phase needs its own authorization.
+> **Status (updated by `GEMINI-MODEL-UPGRADE-001A`): every phase is a record.** `ANTHROPIC-MODEL-UPGRADE-001E` executed Phase D on 2026-12-24 (§18.4, "Executed record"). PR #410 (PR 2) merged as `67c43e14`; `analyze-paper` v39 and `suggest-paper-organization` v24 were deployed from the merge; canaries A and B passed; and one `supabase db push` applied the cutover `20261224120807` (ledger 106 → 107). Claude Sonnet 5.6 and Claude Opus 5.6 are selectable at 50 and 60, and Claude Sonnet 5.5 and Claude Opus 5.5 are retired in place at 150 and 160. The internal owner's preference, the only one saved, moved to Claude Opus 5.6 at `high`, and the preference guard (C62) exists as reviewed. The rollback was verified ready, 7 of 7, and not run (§18.5). By `001E`'s decision 10 there was no third pull request; these records were reconciled in the Gemini upgrade's pull request instead (§19). The paragraph below is the status as `001D` left it.
+>
+> **Status at `001D`: Phases B and C are a record; PR 2 and Phase D are a plan.** `001A` assessed the upgrade read-only, and `001B` prepared PR 1: compatibility, staging and the Privacy Policy amendment. **Done (`001C`):** PR #409 merged as `60eeb63c` on 2026-12-23 and published the owner-approved amendment, effective December 24, 2026 (§18.3). The same day the staging migration `20261223191923` was applied (ledger 105 → 106) and `analyze-paper` v38 and `suggest-paper-organization` v23 were deployed from the merge (§18.1). On 2026-12-24 the 11-call canary passed on the acceptance account, which was then restored (§18.2). Both 5.6 rows are staged, enabled but neither selectable nor reasoning-selectable; both 5.5 rows are still fully open; and **no preference has moved**. **Prepared (`001D`):** PR 2 (`ANTHROPIC-MODEL-UPGRADE-001D`), a draft pull request that is not merged, applied or deployed (§6.25, §18.4, §18.5). **Proposed (`001E`):** Phase D, the rollout of PR 2 (§18.4). Every phase needs its own authorization.
 
 **Two pull requests, no third** without a concrete blocker and explicit manager approval.
 
 | PR | Contents | What its merge changes in Production |
 |---|---|---|
 | **PR 1** (`001B`; PR #409, merged 2026-12-23) | The adapter changes below, two price records, staging migration `20261223191923` (§6.24), the Privacy amendment ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §38), tests and docs | Merged as `60eeb63c` at 2026-12-23T22:00:21Z. Vercel published the owner-approved amendment (§18.3). Phase B, separately authorized, applied the migration and deployed both functions the same day (§18.1) |
-| **PR 2** (`001D`; a draft, not merged) | Cutover migration `20261224120807` with the preference guard (§6.25); the targeted Analyze ceiling, 8,192 only for Claude Sonnet 5.6 and Claude Opus 5.6 at `max` (D6); the Settings re-read fix in `src/hooks/useAiModelSettings.ts`; the reverse-cutover SQL **outside `supabase/migrations/`**, at `supabase/rollbacks/20261224120807_reverse_claude_5_6_catalog_cutover.sql` (§18.5); tests and docs | Vercel deploys the frontend, with the Settings fix, at the merge. The Edge deploys and the migration are Phase D (§18.4), executed by `001E` and separately authorized |
+| **PR 2** (`001D`; PR #410, merged 2026-12-24) | Cutover migration `20261224120807` with the preference guard (§6.25); the targeted Analyze ceiling, 8,192 only for Claude Sonnet 5.6 and Claude Opus 5.6 at `max` (D6); the Settings re-read fix in `src/hooks/useAiModelSettings.ts`; the reverse-cutover SQL **outside `supabase/migrations/`**, at `supabase/rollbacks/20261224120807_reverse_claude_5_6_catalog_cutover.sql` (§18.5); tests and docs | Merged as `67c43e14` at 2026-12-24T19:20:43Z; Vercel deployed the frontend, with the Settings fix, as `dpl_GDo1KZKomuhQGaakyUQczkwP3c16`. Phase D (§18.4) followed the same evening: the two Edge deploys, then the migration |
 
 **The rows as PR 1 stages them.** Their metadata is the 5.5 rows'.
 
@@ -3441,7 +3526,7 @@ Suite `035` checks the cut-over catalog, the setters, the grants and telemetry a
 
 Anthropic suggests retrying `schema_enforcement_failed` a limited number of times. PaperLume keeps one attempt, so the user retries and the refund covers the failed call.
 
-**What PR 2 changes at runtime** (PR 2, `ANTHROPIC-MODEL-UPGRADE-001D`; not deployed). None of this is in Production. Each part reaches Production only at the §18.4 step named.
+**What PR 2 changes at runtime** (PR 2, `ANTHROPIC-MODEL-UPGRADE-001D`; **deployed 2026-12-24**, `analyze-paper` v39 and `suggest-paper-organization` v24). All of it reached Production at the §18.4 step named; `001E`'s canary logs show v39 sending `max_output_tokens=8192` at Analyze `max`. The text below is as `001D` wrote it.
 
 - **The Analyze ceiling at `max` (decision D6; [decisions-and-triggers.md](decisions-and-triggers.md)).** `supabase/functions/_shared/aiReasoningPolicy.ts` adds `resolveAiOutputCeiling(operation, model, reasoning)`. It returns the operation's default (`AI_OPERATION_MAX_OUTPUT_TOKENS`: Analyze 4,096, Suggest 8,192) unless the exact provider, the exact wire model and the **resolved** level match an entry of `AI_OUTPUT_CEILING_EXCEPTIONS`. There are exactly two, both for Analyze: (`anthropic`, `claude-sonnet-5-6`, `max`) and (`anthropic`, `claude-opus-5-6`, `max`), each `AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS = 8192`. Suggest has none. The source (manual or Automatic) is not an input; the `provider_default` path never matches, because it states no level; and a look-alike (another provider with the same model name, a dated snapshot, a case variant) keeps the default. Every return site of `resolveAiReasoningPolicy` uses it, so the number comes from the validated effective model, the operation and the resolved level. The adapter, `anthropicAiProvider.ts`, only sends it as `max_tokens`, and the `reasoning_policy` log line prints it as `max_output_tokens=…`.
   - **Effect.** Claude Sonnet 5.6 and Claude Opus 5.6 Analyze at `max` get 8,192. At `low`, `medium`, `high` and `xhigh` they keep 4,096, and so does their Automatic Analyze, which is `low`. Every other Analyze model is unchanged: 4,096 for Anthropic and OpenAI. Suggest is unchanged at 8,192 for Anthropic and OpenAI. Gemini still sends no ceiling field for either operation. So no Anthropic or OpenAI request asks for more than 8,192.
@@ -3577,9 +3662,26 @@ These figures were recomputed on 2026-12-23 from PR 1's own price records, and t
 3. ~~PR 1's merge publishes it. It must be live before Phase D, and so before any real user's request reaches Opus 5.6 or any preference moves to it.~~ **DONE** — Vercel published it with `dpl_Anfdr4eXXV8huESHQ4N4ey1BTETJ`. A signed-out check of `https://app.paperlume.app` at 22:03:26Z passed 21 of 21, and P1 reads "Effective date: December 24, 2026". The check did not cover the extension §4 disclosure.
 4. ~~The owner decides whether users with a saved Claude Opus 5.5 preference are notified before the cutover moves them.~~ **DECIDED** by the manager in `001D`: no separate notification for a change that affects only the owner. `001C`'s read-only aggregate at 23:09:26Z on 2026-12-23 found one saved preference across all users, the internal owner's Claude Opus 5.5 at `high`, and `001D` re-read the same at 11:29:14Z on 2026-12-24. It is re-verified at §18.4 steps 3 and 7. If another user would be affected, stop, report it and get a manager decision. Send no notification, and build none.
 
-### 18.4 Phase D — the cutover (PR 2) — PREPARED (`001D`), NOT EXECUTED
+### 18.4 Phase D — the cutover (PR 2) — EXECUTED 2026-12-24 (`001E`)
 
-> **Status: a plan, not a record.** PR 2 (`ANTHROPIC-MODEL-UPGRADE-001D`) is a draft pull request: not merged, not applied, not deployed. The runbook below is for `ANTHROPIC-MODEL-UPGRADE-001E`, and each step needs its own authorization. In Production both 5.6 rows are staged, both 5.5 rows are fully open, and the preference guard does not exist (read-only, 2026-12-24).
+> **Status: executed.** `ANTHROPIC-MODEL-UPGRADE-001E` ran the runbook below on 2026-12-24, each step under the manager's authorization. The plan is kept as `001D` wrote it; the executed record follows it here.
+
+**Executed record (`001E`, 2026-12-24, all times UTC).**
+
+- **Before the merge.** The authorized targeted re-run of the cancelled General E2E job passed on attempt 2 (job 159644549955: 305 passed, 19.5 min). It was the only re-run.
+- **Step 1, the guarded merge.** The guard passed 16 of 16. PR #410 merged once at 19:20:43Z as `67c43e14`, a merge commit with parents `60eeb63c` (`main`) and `af427b5e` (the approved head), whose tree `f90140f9` is the approved head's.
+- **Step 2.** Merged-`main` CI (Validate, DB Tests, Extension and the three CodeQL analyses) succeeded on attempt 1. Vercel deployed `dpl_GDo1KZKomuhQGaakyUQczkwP3c16` from the merge, and the signed-out smoke passed 21 of 21.
+- **Step 3.** The read-only re-check passed. A re-read of seven of Anthropic's first-party pages and of the merge's `Privacy.tsx` passed 17 of 17: Opus 5.6 is a Covered Model, Sonnet 5.6 is not, and all four Claude 5.5 and 5.6 models are Active.
+- **Step 4.** `analyze-paper` v38 → **v39** (19:41:05Z) and `suggest-paper-organization` v23 → **v24** (19:43:42Z), deployed from the merge. The deployed source, downloaded back, is byte-identical to the merge's.
+- **Step 5, canaries A and B** on the acceptance account, one Analyze call each at manual `max`, synthetic input only. A, Claude Sonnet 5.6: HTTP 200 in 35.2 s, 6,111 output tokens, est. $0.064868. B, Claude Opus 5.6: HTTP 200 in 30.2 s, 3,511 output tokens, est. $0.077736. Both passed 27 of 27 checks, and the live log line read `max_output_tokens=8192`. Spend: est. $0.142604 at list price ($0.1568644 at the US-only bound), under the $0.29 ceiling. Canary A's 6,111 output tokens exceed the old 4,096 Analyze ceiling, so D6 was needed for that answer.
+- **Step 6.** The acceptance account was restored, 13 of 13. Its usage counter keeps the two canary units (34 → 36).
+- **Step 7, the cutover.** The holder aggregate, re-run just before the apply, found one preference, the internal owner's Claude Opus 5.5 at `high`, so the change affected only the owner and no notification was built or sent. The dry run proposed exactly `20261224120807`. One `supabase db push --linked --yes` ran from 20:19:23Z to 20:19:32Z, exit 0, with no refusal, timeout or retry. Ledger **106 → 107**.
+- **Step 8.** The post-cutover read passed 22 of 22: the nine rows of §6.25, the guard as reviewed, and the owner's preference on Claude Opus 5.6 at `high`. Signed-in checks through the acceptance account's own session passed 6 of 6.
+- **Step 9.** Rollback readiness passed 7 of 7 (§18.5). The rollback was recorded and not run.
+
+**Open after `001E`.** No organic Claude 5.6 operation had been observed by the end of the task, so the §18.5 triggers could not be evaluated yet. The canaries covered Analyze at `max` only. `001E` recommended read-only monitoring about 24 and 72 hours after the apply (about 2026-12-25T20:20Z and 2026-12-27T20:20Z), then weekly until 50 Claude 5.6 operations exist. `@supabase/supabase-js` stays floating and the stale OpenAI provider comment stays, both deferred by `001E`'s decision 11.
+
+> **Status at `001D`: a plan, not a record.** PR 2 (`ANTHROPIC-MODEL-UPGRADE-001D`) is a draft pull request: not merged, not applied, not deployed. The runbook below is for `ANTHROPIC-MODEL-UPGRADE-001E`, and each step needs its own authorization. In Production both 5.6 rows are staged, both 5.5 rows are fully open, and the preference guard does not exist (read-only, 2026-12-24).
 
 The planned shape is `001A`'s, as the manager's decisions adjusted it. PR 2 implements it as migration `20261224120807` (§6.25):
 
@@ -3692,9 +3794,11 @@ Every 100 input tokens over 2,500 add $0.0002 for A and $0.0004 for B at list pr
 
 **A timeout caution.** By the fit in "What PR 2 changes at runtime" (§18), a full 8,192 Opus 5.6 tokens take ≈ 59.9 s of provider time, and ≈ 65.7 s at C7's own rate, so a B that writes near the ceiling can reach the 60 s provider timeout first. A timeout returns no usage, because the adapter stopped waiting while the provider may still have been generating, and it ends as `provider_unavailable` (`provider_timeout`), refunded. Its cost is bounded by the table above but not measured. It is a stop, and B's measured latency is the evidence any change to the timeout would need.
 
-### 18.5 Rollback and the reverse cutover — PREPARED (`001D`), EXECUTED ONLY ON A DECISION
+### 18.5 Rollback and the reverse cutover — PREPARED (`001D`); READINESS VERIFIED 7 / 7 on 2026-12-24 (`001E`); NOT RUN
 
-**Status: prepared, never run in Production.** This section authorizes nothing: a rollback needs its own decision and authorization.
+**Status: prepared, never run in Production.** This section authorizes nothing: a rollback needs its own decision and authorization. **Readiness was verified by `001E` on 2026-12-24, 7 of 7:** (1) the artifact's SHA-256 at the merge is `52f69bde83bfc7053d74773aeb57b1d42c774fc90a3981cb8f6d290113aad07f`; (2) it sits outside `supabase/migrations/` and `supabase/tests/database/`; (3) `supabase db push --linked --dry-run` found nothing pending; (4) the live catalog, the ledger row, the guard (body md5 `b3fc850b…`) and its trigger are the cut-over state the artifact asserts; (5) the v38 and v23 downloaded before the Phase D deploys equal the `60eeb63c` closures; (6) Anthropic's deprecations page, re-fetched at 20:23:38Z, lists `claude-opus-5-5` as Active with retirement not sooner than September 22, 2027, `claude-sonnet-5-5` not sooner than September 28, 2027, and both 5.6 models not sooner than December 21, 2027; (7) that page is byte-identical to the fetch made at step 3.
+
+**The Gemini upgrade ends this path as prepared (§19.6).** The artifact refuses any catalog other than the exact nine rows the cutover left ("expected exactly the 9 reviewed rows"). The Gemini staging, §19.4 step 4, adds two rows, so from then on the artifact refuses before writing anything, and the Gemini cutover also changes the four Flash rows it pins. A Claude 5.6 rollback after that step needs a new reviewed reverse artifact written for the state of that day. The Edge rollback below would also remove the Gemini 4 request protocol once §19.4 step 5 has deployed it. §19.4 step 4 therefore waits for the manager to accept this.
 
 **Triggers,** proposed by `001A` for the manager to confirm: any 5.6 HTTP 400 that the request causes; an `incomplete_response` share above 5% of the first 50 5.6 operations; `bio` refusals on routine content that users report; a latency regression that causes timeouts. A trigger starts a decision. It does not roll anything back by itself, and a 5.6 row is never disabled as a quick fix (§18.4).
 
@@ -3726,4 +3830,200 @@ Every 100 input tokens over 2,500 add $0.0002 for A and $0.0004 for B at list pr
 **After the cutover.**
 
 - **The watch.** `001A` planned a 72-hour telemetry watch of 5.6 outcomes. With an owner-only population the "first 50 operations" trigger may take long to reach, so report the counts. Watch `analyze-paper`'s logs for `provider_incomplete_response stop_reason=max_tokens` and `provider_timeout`, and allow for gateway rows that arrive more than 14 minutes late.
-- **The closeout.** The docs that ship with PR 2 describe the cutover as prepared, so they fall behind Production once `001E` applies it. A docs closeout would be a third pull request, which needs explicit manager approval ("Two pull requests, no third", §18).
+- **The closeout.** The docs that ship with PR 2 describe the cutover as prepared, so they fall behind Production once `001E` applies it. A docs closeout would be a third pull request, which needs explicit manager approval ("Two pull requests, no third", §18). **Done without a third pull request:** by `001E`'s decision 10 these records were reconciled in the Gemini upgrade's pull request (`GEMINI-MODEL-UPGRADE-001A`, §19).
+- **The triggers,** as `001E`'s decision 12 confirmed them, start an investigation and roll nothing back by themselves: provider HTTP 400s caused by the new request format; `incomplete_response` on more than 5% of the first 50 Claude 5.6 operations; confirmed inappropriate `bio` refusals on routine academic material; material timeout or latency regressions.
+
+## 19. Gemini Helium and Gemini Hydrogen replace the four Gemini Flash rows (`GEMINI-MODEL-UPGRADE-001`) — PREPARED (`001A`, one draft pull request); nothing merged, applied or deployed
+
+> **Status: a plan, not a record.** `GEMINI-MODEL-UPGRADE-001A` prepared one draft pull request. It holds the Gemini 4 request protocol and two price records (§19.1), the staging migration `20261224230609` (§6.26), the cutover migration `20261224231518` (§6.27), the reverse artifact outside `supabase/migrations/` (§19.6), the push-tree tool (§19.3), tests and these docs. `001A` made no generation call and changed nothing in Production. Production on 2026-12-24 (read-only, 22:10Z): ledger 107, latest `20261224120807`; the nine catalog rows of §6.25, with the four Flash rows open; one saved preference, Claude Opus 5.6 at `high`, and none on a Google model; `GEMINI_MODEL` = `gemini-3.5-flash`; `analyze-paper` v39, `suggest-paper-organization` v24, `get-gemini-provider-quota` v11. A read-only Google API probe at 23:00Z found billing not enabled on the project (C29). Every step below needs its own authorization.
+
+**One pull request, two migrations, applied days apart.** The staging goes in at step 4 and the cutover at step 8 (§19.4). `supabase db push` applies every pending file and has no flag to stop at a version, so step 4 pushes from a folder that holds no migration after the staging (§19.3). After the cutover the catalog is the eleven rows of §6.27: Gemini Helium (10), Gemini Hydrogen (20), Claude Sonnet 5.6 (50), Claude Opus 5.6 (60) and GPT-6.2 Sol (70) open; Gemini 3.5, 3.6, 3.7 and 3.8 Flash retired in place at 110–140; Claude Sonnet 5.5 and Claude Opus 5.5 retired at 150 and 160, as now.
+
+**Provider facts, from Google's first-party documentation read on 2026-12-24.**
+
+- **Model codes.** `gemini-helium`, released December 18, 2026, and `gemini-4-hydrogen`, released November 12, 2026. Both are stable, and Google has announced no shutdown date for either. There is no `gemini-4-helium`.
+- **Thinking levels.** Gemini Helium accepts `minimal`, `low`, `medium`, `high` and `xhigh`. Gemini Hydrogen accepts the same less `minimal`, which it rejects with an error. Neither has `max`. Without a level, both think at `high`.
+- **Output.** At most 65,536 output tokens per request, thinking included, within a 1,048,576-token context window.
+- **Price**, the same for both, Paid Tier, Standard, per million tokens: input $1.50, output (thinking included) $7.50, cached input $0.075 (implicit caching only). There is no prompt-size tier and no dated change. Cache writes are billed at 1.25× from 2027-01-12; PaperLume sends `cacheControl` `OFF`. On the Free Tier both are free of charge.
+- **Data use.** Both models are on the free tier. "Used to improve our products" is Yes on the Free Tier and No on the Paid Tier ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §39).
+- **Limits.** No requests-per-minute, tokens-per-minute or requests-per-day figure is published for either model; Google shows a project's limits in Google AI Studio. A free-tier project may need verification, and an unverified one is refused with `403 FREE_TIER_VERIFICATION_REQUIRED`.
+- **Timeouts.** Google's Gemini 4 migration guides ask clients to allow at least 20 minutes per call. PaperLume keeps its 90-second single attempt (C46, C63).
+- **API.** `generateContent` stays fully supported; Google calls it legacy and recommends its Interactions API for new development. PaperLume keeps `generateContent`.
+- **The Flash rows.** Gemini 3.5 Flash and Gemini 3.7 Flash are no longer served under their own names: Google routes their requests to 3.6 Flash and 3.8 Flash. Neither 3.6 nor 3.8 Flash has a shutdown date. Their introductory Paid Tier price, $0.75 input and $3.75 output, ends on December 31, 2026; from January 1, 2027 it is $1.50 and $7.50, the Gemini 4 price.
+
+### 19.1 What the pull request changes at runtime
+
+All of it is Edge code, live only after §19.4 step 5 deploys it. The frontend has no runtime change: the merge's Vercel deployment ships tests and docs only.
+
+- **The Gemini 4 request protocol, for exactly two wire models,** `gemini-helium` and `gemini-4-hydrogen` (`GEMINI_4_PROTOCOL_MODELS` in `_shared/geminiModel.ts`). Their requests carry `generationConfig.maxOutputTokens`, set to the ceiling below, and a top-level `cacheControl: {mode: "OFF"}`. Every other Gemini model, the four Flash rows included, keeps its historical request bytes and response reading.
+- **The answer.** For the two models the answer is the joined text of the first candidate's non-thought parts, read only when `finishReason` is `STOP`. Any other finish reason, a missing one, or a blocked prompt is an `incomplete_response`: the operation fails, its quota unit is refunded, nothing is retried, and one bounded line is logged, `provider_incomplete_response finish_reason=<allow-listed>` or `block_reason=<allow-listed>`, then `attempt=1 retry=0`. A block reason wins over any candidate that came with it. Thought parts are never read, logged or stored. A `STOP` with no candidate or no answer text is `empty`, refunded the same way. The answer's shape is then the operation's to check, as it was for the Flash models: Suggest's parser validates the whole answer and refunds one it cannot accept, while Analyze's requires only one parseable JSON object and passes its three fields through, so the canary checks the Analyze shape (§19.7).
+- **Output ceilings** (`AI_GEMINI_4_OUTPUT_CEILINGS` in `_shared/aiReasoningPolicy.ts`), the same for Analyze and Suggest: 32,768 tokens at `minimal`, `low` and `medium`, and 65,536 at `high`, `xhigh` and the provider default. The Flash rows still send no ceiling, so their only bound is the model's own output limit (65,536 tokens on Google's 3.7 and 3.8 Flash pages, read 2026-09-03). Anthropic and OpenAI keep theirs: 4,096 for Analyze, 8,192 for Suggest, and 8,192 for the two Claude 5.6 models at Analyze `max`.
+- **Levels.** `xhigh` joins the Google vocabulary. A per-model check in `_shared/aiProviderRegistry.ts` narrows a level the model does not accept to the provider default and logs `reasoning_level_rejected_by_model`, so Hydrogen is never sent `minimal` and a Flash model is never sent `xhigh`. The reasoning policy applies the same rule to a Google catalog row, so the `reasoning_policy` log line and the telemetry name the level actually sent. No catalog row lists such a level (§6.26), so this is a backstop.
+- **The fallback default.** `DEFAULT_GEMINI_MODEL` is `gemini-helium` instead of the floating alias `gemini-flash-latest`. It applies only while `GEMINI_MODEL` is unset, and Production sets it (§3).
+- **Price records** `google/gemini-helium@2026-12-24` and `google/gemini-4-hydrogen@2026-12-24`: $1.50 input, $0.075 cached input and $7.50 output per million tokens, with no cache-write rate. Every Flash record stays unchanged. Google bills nothing for a blocked prompt or for a stop other than `STOP`, `MAX_TOKENS`, `CONTINUATION` or `SAFETY`, and only the input for `SAFETY`. On the two models such an outcome is stored with its reported tokens and an **unpriced** estimate, never the amount the tokens would have cost. A usage count the adapter does not model makes the estimate a lower bound (C42).
+- **The quota monitor.** `get-gemini-provider-quota` resolves the default through the same module, so its only change is the fallback. Its tests pin that it reports the new model names under Google's own label and never invents a zero for a model that has no series. It stays inert while its feature gate is off (C29, §13).
+- **Unchanged:** `generateContent`; JSON mode (`responseMimeType: application/json`) with no response schema on the wire, because Google's pages show three spellings of the schema field and a wrong one would fail every request; no sampling parameters; the 90-second single attempt (`GEMINI_PROVIDER_TIMEOUT_MS`, C46) and the refund path; the telemetry schema, still version 1; the Anthropic and OpenAI requests and timeouts; the Suggest business limits.
+
+### 19.2 Deploy inventory
+
+Each function's import closure at the pull request's head, compared with `67c43e14`, the source of `analyze-paper` v39 and `suggest-paper-organization` v24:
+
+| Function | Closure files | Files that differ from `67c43e14` | Deploy |
+|---|---|---|---|
+| `analyze-paper` | 22 | 9: `_shared/aiCostEstimate.ts`, `_shared/aiPriceBook.ts`, `_shared/aiProvider.ts`, `_shared/aiProviderRegistry.ts`, `_shared/aiReasoningPolicy.ts`, `_shared/aiUsage.ts`, `_shared/geminiModel.ts`, `_shared/googleAiProvider.ts`, `analyze-paper/index.ts` | **yes** |
+| `suggest-paper-organization` | 24 | 9: the same eight shared files and `suggest-paper-organization/handler.ts` | **yes** |
+| `get-gemini-provider-quota` | 6 | 1: `_shared/geminiModel.ts` | **yes** |
+| `delete-account`, `fetch-paper-metadata`, `search-consensus`, `search-pubmed` | 5, 16, 5, 4 | none | no |
+
+### 19.3 The push tree — the staging without the cutover
+
+**Why.** `supabase db push` applies every file in `supabase/migrations/` that the ledger does not record. Supabase CLI 2.111.0 has no flag to stop at a version. So a plain push after the merge would apply **both** new files, and the cutover's own refusal would not stop it, because Production holds no Flash preference to refuse on. The local staging lane shows exactly this: a plain dry run lists both files (§6.26).
+
+**How.** `scripts/build-migration-push-tree.mjs` writes a new folder that holds `supabase/config.toml` and every migration up to and including the version named, and nothing after it. It also writes `PUSH-TREE.sha256` beside `supabase/`, then reads every file back. With `--ref` the files are the blobs committed at that ref, never the working tree. It refuses a version that names no file, a non-migration file in `supabase/migrations/`, a repeated version, a ref that does not resolve to one commit, and an output folder that exists and is not empty.
+
+```bash
+node scripts/build-migration-push-tree.mjs --through 20261224230609 --out <new empty folder> --ref <merge commit>
+supabase link --project-ref lioxtgiputfniqbktcsz --workdir <folder>
+supabase db push --linked --workdir <folder> --dry-run   # must list exactly 20261224230609_stage_gemini_helium_hydrogen_catalog_models.sql
+supabase db push --linked --workdir <folder> --yes       # once; never retried automatically
+```
+
+`db push` runs each file and its ledger insert in one transaction, so a failed staging leaves no ledger row. The tool is tested by `scripts/lib/__tests__/migration-push-tree.test.mjs`, and the local staging lane runs it against the real CLI (§6.26).
+
+### 19.4 The rollout, in order
+
+**Before step 4, the manager decides two things.**
+
+- **The Claude 5.6 rollback path.** The Gemini staging ends the prepared Claude 5.6 data rollback: its reverse artifact refuses an eleven-row catalog (§18.5). Either wait until `001E`'s 72-hour read, due about 2026-12-27T20:20Z, has found no trigger, or accept that a later Claude 5.6 rollback needs a new reviewed artifact.
+- **The system default.** Gemini Helium is recommended (C63): it accepts every level a Flash row lists, Google recommends it as the upgrade from 3.6 Flash, 3.8 Flash and Hydrogen, and it is the only Gemini 4 model with `minimal`. Gemini Hydrogen is the evaluated alternative: the same price, `low` as its lowest Analyze level, and Google points its users to Helium. Neither is substituted for the other without a decision.
+
+**The steps.** Each needs its own authorization. A failed step stops the rollout for a manager decision.
+
+1. **Guarded merge.** Take the pull request out of draft, then run the merge guard as in §18.4 step 1: approved base and head, checks green, auto-merge off, one `gh pr merge --merge --match-head-commit <approved head>`, no retry.
+2. **Merged-`main` CI and Vercel.** Every push workflow passes on the merge commit at attempt 1. Vercel deploys the merge, which has no runtime frontend change; the signed-out smoke is the check.
+3. **Re-verify, read-only.** Any difference stops the rollout.
+   - Ledger 107, latest `20261224120807`.
+   - The nine catalog rows of §6.25, field by field, and the guard with body md5 `b3fc850b…`.
+   - Saved preferences by model and level, as an aggregate. No Google preference is expected. A Flash preference is reported, and step 8 then needs §19.5's decision.
+   - The `GEMINI_MODEL` digest equal to that of `gemini-3.5-flash`.
+   - `analyze-paper` v39, `suggest-paper-organization` v24 and `get-gemini-provider-quota` v11, downloaded and compared with their `67c43e14` closures. That fixes the Edge rollback source (§19.6).
+   - A first-party re-read of Google's model, thinking, pricing and deprecations pages and of the Gemini API Additional Terms.
+4. **Push the staging alone** (§19.3), from a tree built from the merge commit. The dry run must list exactly `20261224230609`. Expect ledger 108; eleven rows, with Gemini Helium and Gemini Hydrogen staged at 80 and 90; nothing else written.
+5. **Deploy the three functions,** each from a git archive of the merge checked against the merge's tree, one at a time: `supabase functions deploy <function> --project-ref lioxtgiputfniqbktcsz --no-verify-jwt --workdir <archive folder>`, for `analyze-paper`, `suggest-paper-organization` and `get-gemini-provider-quota`. Download each back and compare it with the merge's closure (§19.2). After this step a Flash request is byte-identical to before, and only an operator-written preference can reach Helium or Hydrogen.
+6. **The preference canary,** block A of §19.7: four calls on the dedicated acceptance account.
+7. **Move the system default.** Under the owner's authorization, since this is a Production secret change: `supabase secrets set GEMINI_MODEL=gemini-helium --project-ref lioxtgiputfniqbktcsz`, or `gemini-4-hydrogen` if the manager chose it. Record the new digest. Then run block B of §19.7, the system-default canary: two calls.
+8. **The cutover.** Re-run the preference aggregate immediately before; a Flash preference means stop (§19.5). From here until step 9's checks, no operator writes a preference: C62 checks only writes made for a signed-in user, so an operator's write could still name a retired Flash row. Build a tree through `20261224231518` from the merge commit; its dry run must list exactly `20261224231518_cutover_gemini_helium_hydrogen_catalog_models.sql`. Then run one `supabase db push --linked --workdir <folder> --yes`. Expect ledger 109 and the eleven rows of §6.27, five of them open.
+9. **Verify, restore and get ready to roll back.**
+   - Read-only post-cutover checks: the eleven rows and their order, the guard unchanged, no preference on a row that is not `enabled`, and preferences and history otherwise untouched. A preference on a retired row stops the rollout for a manager decision.
+   - Through an entitled account's own session, Settings lists the five open models, and the four Flash ids are refused as `model_disabled`.
+   - Restore the acceptance account on every exit path, as §18.2 describes.
+   - The read-only rollback-readiness checks of §19.6, recorded and not run.
+
+**Two orderings are unsafe.**
+
+- **Never set `GEMINI_MODEL=gemini-helium` before steps 4 and 5.** The deployed code would send Gemini Helium the Flash request: no output ceiling, cache writes on, and no finish-reason check. Without the staged row the reasoning policy finds no metadata and leaves the level to Google, whose default is `high`.
+- **Never run step 8 before step 7.** The system default is the environment value, not a catalog row (C34). Retiring the Flash rows does not stop a Flash default, so the Flash models would keep serving every request that follows it.
+
+### 19.5 Saved Flash preferences — the mapping is a manager decision
+
+On 2026-12-24 no saved preference named a Google model. If one exists at step 8, the cutover refuses and reports the count by model and level. It never maps, resets, downgrades or drops a saved choice. Proposed for the manager:
+
+- **Proposed: every Flash preference to Gemini Helium, keeping its level.** Helium lists every level any Flash row lists (`minimal`, `low`, `medium` and `high`), so no level changes. Google's upgrade table also points 3.6 Flash and 3.8 Flash at Helium.
+- **Alternative: 3.5 and 3.6 Flash to Helium, 3.7 and 3.8 Flash to Hydrogen.** Hydrogen lists every level 3.7 and 3.8 Flash list (`low`, `medium` and `high`), so no level changes either. It departs from Google's upgrade table.
+- **Not proposed:** resetting a preference to Automatic, or sending a `minimal` preference to Hydrogen.
+
+Either mapping needs a new reviewed migration, applied before the cutover under its own authorization; this pull request contains none. If anyone other than the internal owner holds a Flash preference, whether to notify them is part of the same decision.
+
+### 19.6 Rollback, stage by stage
+
+Nothing here authorizes a rollback; each needs its own decision.
+
+| Stage | How to roll it back | Conditions |
+|---|---|---|
+| Merge (steps 1–2) | Nothing in Production depends on the merge alone. Undoing it in the repository is a revert pull request | — |
+| Staging (step 4) | Leave the two staged rows: only an operator-written preference can reach them. Removing them needs a new reviewed forward migration, and none is prepared | The Claude 5.6 reverse artifact no longer matches the catalog (§18.5) |
+| Edge (step 5) | Redeploy the three functions from a git archive of `67c43e14`, the source of v39 and v24 and, if step 3 confirms it, of v11 | Do it only while no request can reach Helium or Hydrogen: the old code would send them the Flash request. So move the default back first, and after the cutover reverse the catalog first |
+| Default (step 7) | `supabase secrets set GEMINI_MODEL=gemini-3.5-flash`, the value set on 2026-09-02 | Works before and after the cutover, because the default is not checked against the catalog. Re-read Google's deprecations page first: Google serves 3.5 Flash requests on 3.6 Flash |
+| Cutover (step 8) | The reverse artifact, below | First move the default to a model that answers, and confirm on Google's deprecations page that 3.6 Flash and 3.8 Flash still answer |
+
+**The reverse artifact.** `supabase/rollbacks/20261224231518_reverse_gemini_helium_hydrogen_catalog_cutover.sql` is **not a migration**. It sits outside `supabase/migrations/` and `supabase/tests/database/`, so no migration command and no pgTAP run applies it. Only `runGeminiCutoverLane` runs it, on the disposable local stack (§6.27).
+
+- **What it does,** in one transaction under the cutover's timeouts and its two locks in the same order:
+  - it re-opens the four Flash rows at 10, 20, 30 and 40;
+  - it moves every Helium preference to Gemini 3.6 Flash and every Hydrogen preference to Gemini 3.8 Flash, keeping the level exactly (Automatic stays Automatic);
+  - it proves that no preference names Helium or Hydrogen;
+  - it returns both rows to staged at 80 and 90.
+
+  The result is the eleven rows exactly as `20261224230609` left them.
+- **What it refuses:** a preference at `xhigh`, or at any level its target does not list, reported with the count by model and level, for a manager to decide; a catalog that is not exactly the cut-over state, or one already reversed; a ledger without `20261224231518`; any guard, trigger, schema, RLS, policy or privilege shape other than the cutover's; the cutover's session conditions; and a session that carries an end-user identity.
+- **What it keeps:** the guard (C62), the ledger row of `20261224231518`, and every row. It deletes no catalog row, preference, price record or usage event. The Edge Functions need no deploy to follow it.
+- **How to run it:** as the database owner, the whole file at once, over a direct (session-mode) connection, with `psql -X -v ON_ERROR_STOP=1 -f supabase/rollbacks/20261224231518_reverse_gemini_helium_hydrogen_catalog_cutover.sql`. Never through the transaction-mode pooler, and never with an end-user JWT. It is never retried automatically, and never trial-run in Production, because even a rolled-back run takes the EXCLUSIVE locks.
+
+**The ledger after a reversal.** The ledger still lists `20261224231518`, while a replay of `supabase/migrations/` ends cut over. Production then differs from a replay until a reconciling forward migration exists, so any later catalog migration must be written against the reversed state. Cutting over again needs a **new** reviewed migration: `db push` never re-applies a recorded migration, and the old file refuses to run while the ledger records it.
+
+**Readiness checks after the cutover, read-only:**
+
+- the artifact's SHA-256 at the merge equals the reviewed one;
+- it sits outside both folders;
+- `supabase db push --linked --dry-run` finds nothing pending;
+- the live catalog, ledger row and guard are the cut-over state the artifact asserts;
+- the Edge rollback source is recorded;
+- Google's deprecations page still lists 3.6 Flash and 3.8 Flash with no shutdown date.
+
+### 19.7 The canary plan — future, bounded, not authorized by `001A`
+
+**Purpose.** Show that both models answer PaperLume's real requests through the deployed code before any user can choose them (block A), then show the new system default (block B), with the fewest calls.
+
+**Account and input.** The dedicated acceptance account, prepared by an operator write:
+
+- the model-selection entitlement on;
+- a lifetime quota exactly six units above `used`;
+- for block A, an operator-written preference with no manual level, since the setters refuse staged rows; one guarded update switches it from Helium to Hydrogen.
+
+The input is one synthetic title and abstract written for the canary and pinned in the evidence, never real user content. On the free tier Google may use what it receives to improve its products, with human review, so nothing else is sent.
+
+| Call | Block | Model | Operation | Level (Automatic) | Ceiling | Bound at list price |
+|---|---|---|---|---|---|---|
+| G1 | A | Gemini Helium | Analyze | `minimal` | 32,768 | $0.2495 |
+| G2 | A | Gemini Helium | Suggest | `medium` | 32,768 | $0.2548 |
+| G3 | A | Gemini Hydrogen | Analyze | `low` | 32,768 | $0.2495 |
+| G4 | A | Gemini Hydrogen | Suggest | `medium` | 32,768 | $0.2548 |
+| G5 | B | system default (`gemini-helium`) | Analyze | `minimal` | 32,768 | $0.2495 |
+| G6 | B | system default (`gemini-helium`) | Suggest | `medium` | 32,768 | $0.2548 |
+
+Block B runs after step 7 with the preference cleared.
+
+**The bound.** It assumes at most 2,500 input tokens per Analyze and 6,000 per Suggest, with output up to the 32,768 ceiling, at $1.50 and $7.50 per million tokens. That is at most $0.2495 per Analyze and $0.2548 per Suggest, so **at most $1.52 at list price for all six calls**. Analyze input is not capped, and Suggest input only at 300,000 characters (`input_too_large`); each 100 input tokens over the planning size adds $0.00015. At these prices Production's Flash events of 2026 suggest about $0.0013 per Analyze and $0.0094 per Suggest ([commercial-architecture.md](commercial-architecture.md) §4.9e). With billing not enabled the cash cost is $0, and the calls count against the free tier's limits. The first call is also the first evidence that the project can reach Gemini 4 models on the free tier; the documentation says so, but nothing has called them.
+
+**Checks per call,** as in §18.4a:
+
+- HTTP 200, and the response contract's exact keys and shapes; for Analyze, three non-empty strings, because Analyze's own parser does not check them (§19.1);
+- exactly one telemetry event in the call's window, with:
+  - the exact `provider_model`;
+  - `model_selection_source = user_preference` in block A, `system_default` in block B;
+  - `reasoning_source = automatic`, the level above, `provider_attempts = 1` and `provider_outcome = completed`;
+  - usage reported, and the `@2026-12-24` price record;
+  - an estimate equal to an independent recomputation;
+- one log line `reasoning_policy … level=<level> max_output_tokens=32768`;
+- no `provider_incomplete_response`, `reasoning_level_rejected_by_model` or timeout line;
+- no content, key or identifier in any application log line;
+- the quota unit counted once.
+
+**Stop.** Restore the account, and make no cutover without a manager decision, on:
+
+- any HTTP error, with no retry and no spare call. That includes `400` (`INVALID_ARGUMENT`, `FAILED_PRECONDITION`), `403` (`PERMISSION_DENIED`, `FREE_TIER_VERIFICATION_REQUIRED`), `404`, `429` and `503`. A free-tier refusal is the owner's decision; this plan never enables billing;
+- a timeout;
+- any `incomplete_response`, whatever its reason;
+- output at the ceiling;
+- any routing, level, ceiling or telemetry mismatch;
+- any unexpected account state.
+
+**Flags for adjudication,** not stops by themselves: latency above 45 s, half the 90 s timeout, and output above 16,384 tokens.
+
+**Not canaried: manual `high` and `xhigh`,** which carry the 65,536 ceiling. At Google's recommended timeouts such a request may run for minutes; within PaperLume's 90 s single attempt it can end as a refunded `provider_timeout`. A canary of them is a separate decision (C63).
+
+### 19.8 After the cutover, and CI timing
+
+**The watch** is read-only, with no paid call. It reads about 24 and 72 hours after the cutover, then weekly until 50 Gemini 4 operations exist. Count Helium and Hydrogen operations by model, operation and level. Report the `incomplete_response` share (judged against 5% once 50 exist), provider HTTP 400s on either model (any one is investigated at once), `provider_timeout` at manual `high` and `xhigh`, 403 or 429 refusals from the free tier, and the estimated cost per operation. Each starts a decision; none rolls anything back by itself.
+
+**DB Tests timing.** The two Gemini lanes add about 102 s to `npm run test:db:local` locally (staging 49 s, cutover 53 s). The Claude 5.6 cutover lane took about 52 s locally and about 57 s in CI. The merged-`main` DB Tests run at `67c43e14` took about 16.5 minutes (19:20:45Z to 19:37:14Z) against the job's 20-minute cap. This pull request's DB Tests job is therefore projected at about 18 minutes, which leaves little margin. Its cap is unchanged here; raising it is a separate decision. The General E2E job's cap moves from 30 to 45 minutes in this pull request, in `.github/workflows/e2e-local.yml`'s `e2e-local` job only; Evidence Records E2E stays at 30.
