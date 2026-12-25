@@ -394,7 +394,7 @@ What the table shows:
 - Google's long-request guide says a failed or dropped non-streaming request costs $0, and PaperLume's Gemini requests are non-streaming, so a request PaperLume abandons at 90 seconds should not be billed. Google does not say whether it keeps generating after the client stops waiting; if that work were ever billed, the ceiling would bound it too. Google asks for client timeouts of at least 20 minutes for these models; PaperLume keeps 90 seconds (C46, C63).
 - No Gemini path retries automatically, so one user action is at most one provider call.
 
-**The canary bound.** The six-call canary in [deployment.md](deployment.md) §19.7 is bounded at the Automatic ceiling: $0.24951 per Analyze call (2,500 input tokens assumed) and $0.25476 per Suggest call (6,000 assumed), so $1.51281 for three of each at list price. On the free tier its cash cost is $0. Each 100 input tokens above the assumption adds $0.00015.
+**The canary bound.** The eight-call canary in [deployment.md](deployment.md) §19.7 is bounded at each call's ceiling: $0.24951 per Automatic Analyze call (2,500 input tokens assumed), $0.25476 per Automatic Suggest call (6,000 assumed) and $0.49527 per manual `xhigh` Analyze call, so $1.51281 for three Automatic calls of each operation and $0.99054 for the two `xhigh` calls: $2.50335 at list price in all. On the free tier its cash cost is $0. Each 100 input tokens above the assumption adds $0.00015.
 
 ### 4.10 Settings control — LIVE (AI-MODEL-SELECTION-001C)
 

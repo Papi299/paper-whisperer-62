@@ -2453,6 +2453,8 @@ Both directions are reproduced in PR 2's DB lane, `runClaude56CutoverLane` in `s
 
 **Status: prepared, not applied.** `GEMINI-MODEL-UPGRADE-001A` delivers this entry, the runtime change and both migrations in one draft pull request that is not merged. None of it is in Production. Read-only on 2026-12-24 at 22:10Z: the catalog was the nine rows of C59's last addendum, with the four Flash rows open; `GEMINI_MODEL` was `gemini-3.5-flash`; no saved preference named a Google model. The rollout is [deployment.md](deployment.md) §19, and each of its steps needs its own authorization.
 
+**Decided for the rollout (`GEMINI-MODEL-UPGRADE-001B`, 2026-12-25).** The manager approved Gemini Helium as the system default, with Gemini Hydrogen as the other selectable Google model and never a silent substitute for it. The rollout goes ahead without waiting for `001E`'s 72-hour read, accepting that a Claude 5.6 rollback then needs a new reviewed artifact. The canary has eight calls, two of them manual `xhigh` Analyze. The cutover keeps its refusal of any saved Flash preference, and Flash → Helium at the same level is the preferred future mapping. The Privacy wording stays unchanged. `001B` also raised the `db-tests` job's cap to 30 minutes. The steps are authorized gate by gate ([deployment.md](deployment.md) §19.4); this entry records the decisions, not their execution.
+
 **Decision.**
 
 - **The two replacements, and no other Gemini model.** `google/gemini-helium` (Gemini Helium, wire model `gemini-helium`) and `google/gemini-4-hydrogen` (Gemini Hydrogen, `gemini-4-hydrogen`). Google publishes no `gemini-4-helium`: the staging refuses that id by name, and the price book leaves it unpriced.
@@ -2490,7 +2492,7 @@ Both directions are reproduced in PR 2's DB lane, `runClaude56CutoverLane` in `s
 - The staging ends the prepared Claude 5.6 data rollback: its reverse artifact refuses an eleven-row catalog (C59's last addendum; [deployment.md](deployment.md) §18.5).
 - After the cutover the Flash price records stay in the book, and telemetry keeps naming the Flash models for their past events.
 - `get-gemini-provider-quota` reports the configured default model under Google's label and never invents a zero for a model without a series. It stays inert under C29.
-- `npm run test:db:local` gains two lanes, about 102 s locally, which puts the DB Tests job at about 18 of its 20 minutes ([deployment.md](deployment.md) §19.8).
+- `npm run test:db:local` gains two lanes, about 102 s locally. At the pull request's reviewed head the DB Tests job took 19 min 22 s of its then 20-minute cap, so `001B` raised the cap to 30 minutes ([deployment.md](deployment.md) §19.8).
 
 **Trigger to revisit:**
 
