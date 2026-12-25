@@ -9588,6 +9588,16 @@ async function runGeminiStagingRefusalControl(container, c) {
  */
 const GP_TREE_SCRIPT = "scripts/build-migration-push-tree.mjs";
 
+/**
+ * Every dry run the Gemini lanes read. `--output-format json` is explicit
+ * because the default depends on the environment: Supabase CLI 2.111.0 detects
+ * an AI coding agent from variables such as `AI_AGENT` and `CLAUDECODE`, and
+ * only then prints the JSON summary `gpDryRunList` reads. Without the flag the
+ * lane passed when run by an agent and failed in CI, which printed the text
+ * list alone (GEMINI-MODEL-UPGRADE-001A).
+ */
+const GP_DRY_RUN = ["db", "push", "--local", "--dry-run", "--output-format", "json"];
+
 /** The migrations a `db push --dry-run` would apply, from the JSON summary it prints. */
 function gpDryRunList(r, tag, what) {
   if (r.code !== 0) throw new Error(`${tag}: ${what} failed (exit ${r.code}):\n${c6Tail(r)}`);
@@ -9641,7 +9651,7 @@ async function runGeminiStagingLane() {
     throw new Error(`${tag}: the baseline ledger is ${await gpLedger(container)}, expected ${GS_BASELINE_VERSION}|0|0.`);
   }
   // The problem the push tree solves: from here a plain push applies BOTH files.
-  const plain = gpDryRunList(await runCapture("supabase", ["db", "push", "--local", "--dry-run"]), tag, "a plain dry-run");
+  const plain = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "a plain dry-run");
   if (!gpSame(plain, [stagingFile, cutoverFile])) {
     throw new Error(`${tag}: a plain dry-run lists ${JSON.stringify(plain)}, expected the staging and the cutover.`);
   }
@@ -9711,7 +9721,7 @@ async function runGeminiStagingLane() {
         throw new Error(`${tag}: supabase/${f} in the tree is not byte-identical to the repository's.`);
       }
     }
-    const treeList = gpDryRunList(await runCapture("supabase", ["db", "push", "--local", "--dry-run", "--workdir", tree]), tag, "a dry-run through the tree");
+    const treeList = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", tree]), tag, "a dry-run through the tree");
     if (!gpSame(treeList, [stagingFile])) throw new Error(`${tag}: the tree's dry-run lists ${JSON.stringify(treeList)}, expected the staging alone.`);
     if ((await gpLedger(container)) !== `${GS_BASELINE_VERSION}|0|0`) throw new Error(`${tag}: a dry-run changed the ledger.`);
 
@@ -9734,7 +9744,7 @@ async function runGeminiStagingLane() {
     const wide = join(dir, "through-cutover");
     const wideBuilt = await runCapture(process.execPath, [resolve(ROOT, GP_TREE_SCRIPT), "--through", G1_VERSION, "--out", wide]);
     if (wideBuilt.code !== 0) throw new Error(`${tag}: the control tree could not be built:\n${c6Tail(wideBuilt)}`);
-    const wideList = gpDryRunList(await runCapture("supabase", ["db", "push", "--local", "--dry-run", "--workdir", wide]), tag, "the control tree's dry-run");
+    const wideList = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", wide]), tag, "the control tree's dry-run");
     if (!gpSame(wideList, [cutoverFile])) {
       throw new Error(`${tag}: a tree through ${G1_VERSION} would push ${JSON.stringify(wideList)}, expected the cutover — so the stop proves nothing.`);
     }
@@ -9755,7 +9765,7 @@ async function runGeminiStagingLane() {
   // A plain dry-run now lists the cutover alone. Pushed onto this database,
   // where eight saved preferences still name a Flash model, the real CLI path
   // refuses it by its aggregate and records and changes nothing.
-  const rest = gpDryRunList(await runCapture("supabase", ["db", "push", "--local", "--dry-run"]), tag, "the later plain dry-run");
+  const rest = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "the later plain dry-run");
   if (!gpSame(rest, [cutoverFile])) throw new Error(`${tag}: after the staging, a plain dry-run lists ${JSON.stringify(rest)}, expected the cutover alone.`);
   const refused = await runCapture("supabase", ["db", "push", "--local", "--yes"]);
   const flashRefusal = G1_FLASH_REFUSAL(8,
@@ -10565,7 +10575,7 @@ async function runGeminiCutoverLane() {
   }
   // From the staged checkpoint the ordinary push applies the cutover alone: the
   // command the runbook's cutover step runs, and the one raced below.
-  const pending = gpDryRunList(await runCapture("supabase", ["db", "push", "--local", "--dry-run"]), tag, "a plain dry-run");
+  const pending = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "a plain dry-run");
   if (!gpSame(pending, [G1_MIGRATION.split("/").pop()])) {
     throw new Error(`${tag}: from the staged checkpoint a plain dry-run lists ${JSON.stringify(pending)}, expected the cutover alone.`);
   }
