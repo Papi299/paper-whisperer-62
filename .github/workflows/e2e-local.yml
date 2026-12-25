@@ -73,7 +73,7 @@ jobs:
     # system-dependency install, migration replay, transient runner load). The
     # extra headroom exists to absorb that variance; it is not licence for the
     # suite to grow into it.
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     env:
       CI: true
