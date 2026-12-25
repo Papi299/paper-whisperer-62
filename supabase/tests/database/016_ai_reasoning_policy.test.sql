@@ -30,6 +30,16 @@
 -- 20260912120000's own verify block, which requires both locks at the moment it
 -- runs.
 --
+-- GEMINI-MODEL-UPGRADE-001A (staging 20261224230609, cutover 20261224231518)
+-- retired the four Gemini Flash rows IN PLACE: each keeps the vocabulary and
+-- Automatic matrix section 2 asserts, but none is enabled, selectable or open
+-- to manual reasoning. Cases that named a Flash model as one a caller may
+-- choose now name one of the two Google models that cutover opened: Gemini
+-- Helium, which lists minimal, low, medium, high and xhigh, and Gemini
+-- Hydrogen, which lists the same less minimal. The vocabulary, matrix and
+-- catalog-CHECK cases keep their Flash rows, and so does the Free-user case in
+-- section 5, which needs a model no caller may choose.
+--
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
 -- is created inside the transaction and rolled back with it.
@@ -85,7 +95,7 @@ CREATE FUNCTION pg_temp.pair(p_uid uuid) RETURNS text LANGUAGE sql STABLE AS $hl
     'NO_ROW');
 $hlp$;
 
-SELECT plan(96);
+SELECT plan(97);
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. Catalog reasoning metadata — shape
@@ -144,9 +154,11 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
   1, 'Gemini 3.8 Flash: low/medium/high, analyze=low, suggest=medium');
 
 -- `reasoning_selectable` is deliberately not pinned above. It was false on
--- every row when 001C shipped and is true on all six since
--- AI-MANUAL-REASONING-001; suite 019 owns that flag. What this suite owns is the
--- vocabulary and the Automatic matrix, which activation did not move.
+-- every row when 001C shipped and true on all six rows of the time from
+-- AI-MANUAL-REASONING-001; GEMINI-MODEL-UPGRADE-001A's cutover (20261224231518)
+-- set it false again on these four rows when it retired them in place. Suite
+-- 019 owns that flag. What this suite owns is the vocabulary and the Automatic
+-- matrix, which neither activation nor that retirement moved.
 
 -- 001C seeded no non-Google model; AI-MULTI-PROVIDER-001E later added exactly
 -- two, AI-MODEL-CATALOG-REFRESH-001A staged three more, and 001D's Phase-D
@@ -157,12 +169,15 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- leaves the exception list for the same reason. Suites 028, 029, 034 and 035
 -- own the three paid rows' full metadata. ANTHROPIC-MODEL-UPGRADE-001B then
 -- staged Claude Sonnet 5.6 and Claude Opus 5.6; suite 036 owns both rows.
+-- ANTHROPIC-MODEL-UPGRADE-001D (20261224120807) opened both and retired the two
+-- Claude 5.5 rows in place, so both 5.5 ids stay listed: their rows still
+-- exist. GEMINI-MODEL-UPGRADE-001A added and retired only Google rows.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE provider <> 'google'
               AND id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
                              'openai/gpt-6.2-sol',
                              'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')),
-  0, 'the catalog holds no non-Google row beyond the three live paid ones and the two staged Claude 5.6 rows');
+  0, 'the catalog holds no non-Google row beyond the three live paid ones and the two retired Claude 5.5 rows');
 
 -- The per-model fact Google publishes: 3.7 and 3.8 reject `minimal`.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
@@ -222,7 +237,7 @@ SELECT is(pg_temp.errcode_as('postgres','',
              ARRAY['off','low','medium','high','xhigh','max'],'off','medium',false)$q$),
   '00000', 'a well-formed future-provider row is accepted (fixture, deleted next)');
 DELETE FROM public.ai_model_catalog WHERE id = 'anthropic/suite-016-fixture';
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 9,
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 11,
   'the positive-control fixture left nothing behind');
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -258,47 +273,61 @@ UPDATE public.user_entitlements
 DELETE FROM public.user_entitlements
  WHERE user_id = 'e3000000-0000-0000-0000-000000000005';
 
+-- Gemini Helium, an open model, where these named Gemini 3.5 Flash until
+-- GEMINI-MODEL-UPGRADE-001A retired it: the level is the only thing wrong.
 SELECT is(pg_temp.errcode_as('postgres','',
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
-     VALUES ('e3000000-0000-0000-0000-000000000002','google/gemini-3.5-flash','ultra')$q$),
+     VALUES ('e3000000-0000-0000-0000-000000000002','google/gemini-helium','ultra')$q$),
   '23514', 'a non-canonical saved reasoning level is rejected');
 SELECT is(pg_temp.errcode_as('postgres','',
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
-     VALUES ('e3000000-0000-0000-0000-000000000002','google/gemini-3.5-flash','automatic')$q$),
+     VALUES ('e3000000-0000-0000-0000-000000000002','google/gemini-helium','automatic')$q$),
   '23514', '"automatic" cannot be saved — Automatic is NULL');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 5. set_current_user_ai_model — model and reasoning move together
 -- ════════════════════════════════════════════════════════════════════════════
 
+-- This sequence ran on Gemini 3.5, 3.6 and 3.8 Flash until
+-- GEMINI-MODEL-UPGRADE-001A retired them in place; it now runs on the two Google
+-- models that cutover opened. 3.5 and 3.6 both listed minimal, but no open
+-- model besides Gemini Helium does, so the compatible switch carries xhigh,
+-- which Gemini Hydrogen and Helium both list, and minimal is saved on Helium
+-- before the switch to Hydrogen, which rejects it — one more step than before.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-3.5-flash')$q$),
+  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'ok:false', 'a first model save reports no reasoning reset');
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason FROM public.set_current_user_ai_reasoning('minimal')$q$),
+  $q$SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')$q$),
   'ok', 'a supported manual level is saved');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-3.6-flash')$q$),
+  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
   'ok:false', 'switching to a model that supports the saved level resets nothing');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000001'),
-  'google/gemini-3.6-flash:minimal', 'the compatible level was preserved across the switch');
+  'google/gemini-helium:xhigh', 'the compatible level was preserved across the switch');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-3.8-flash')$q$),
+  $q$SELECT reason FROM public.set_current_user_ai_reasoning('minimal')$q$),
+  'ok', 'minimal is saved on Helium, which lists it');
+SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000001'),
+  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'ok:true', 'switching to a model that rejects the saved level reports a reset');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000001'),
-  'google/gemini-3.8-flash:AUTOMATIC',
+  'google/gemini-4-hydrogen:AUTOMATIC',
   'the incompatible level was reset to NULL in the same transaction as the model change');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000001'),
   $q$SELECT reason FROM public.set_current_user_ai_reasoning('high')$q$),
-  'ok', 'high is saved on 3.8');
+  'ok', 'high is saved on Hydrogen');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-3.5-flash')$q$),
-  'ok:false', 'high is supported by 3.5, so the switch back resets nothing');
+  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-helium')$q$),
+  'ok:false', 'high is supported by Helium, so the switch back resets nothing');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000001'),
-  'google/gemini-3.5-flash:high', 'high survived the switch to 3.5');
+  'google/gemini-helium:high', 'high survived the switch to Helium');
 
 -- Every pre-existing rejection is intact, writes nothing, and reports no reset.
+-- This one still names Gemini 3.5 Flash on purpose: retired in place since
+-- GEMINI-MODEL-UPGRADE-001A, it would be refused as model_disabled if the
+-- catalog were read first, so not_entitled proves the entitlement comes first.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000002'),
   $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-3.5-flash')$q$),
   'not_entitled:false', 'a Free user is still refused, before the catalog is consulted');
@@ -313,9 +342,10 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-
   $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('anthropic/claude-not-a-real-model')$q$),
   'unknown_model:false', 'an unseeded future model is refused as unknown');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000001'),
-  'google/gemini-3.5-flash:high', 'a refused model switch left the saved pair untouched');
+  'google/gemini-helium:high', 'a refused model switch left the saved pair untouched');
+-- C saves Gemini Hydrogen, where this saved the retired Gemini 3.6 Flash.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
-  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-3.6-flash')$q$),
+  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'ok:false', 'a user with no prior row gets no reset report');
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -346,33 +376,39 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-
   $q$SELECT reason FROM public.set_current_user_ai_reasoning('high')$q$),
   'model_required', 'manual reasoning requires a saved named model');
 
-UPDATE public.ai_model_catalog SET reasoning_selectable = false WHERE id = 'google/gemini-3.6-flash';
+-- C's saved model is Gemini Hydrogen (it was Gemini 3.6 Flash until
+-- GEMINI-MODEL-UPGRADE-001A retired that row). Each toggle below closes or
+-- disables it for one call and restores the value it holds, which is true.
+UPDATE public.ai_model_catalog SET reasoning_selectable = false WHERE id = 'google/gemini-4-hydrogen';
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
   $q$SELECT reason FROM public.set_current_user_ai_reasoning('high')$q$),
   'reasoning_not_selectable', 'a model closed to new reasoning choices refuses one');
-UPDATE public.ai_model_catalog SET reasoning_selectable = true WHERE id = 'google/gemini-3.6-flash';
+UPDATE public.ai_model_catalog SET reasoning_selectable = true WHERE id = 'google/gemini-4-hydrogen';
 
+-- Hydrogen lists xhigh, which this case named while it ran on 3.6 Flash, so
+-- it now names minimal: a canonical level Hydrogen does not list, and one
+-- Google documents Hydrogen rejects.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
-  $q$SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')$q$),
+  $q$SELECT reason FROM public.set_current_user_ai_reasoning('minimal')$q$),
   'reasoning_level_not_supported', 'a canonical level the model does not list is refused');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
   $q$SELECT reason FROM public.set_current_user_ai_reasoning('off')$q$),
   'reasoning_level_not_supported', 'another provider''s level is refused for a Gemini model');
 
-UPDATE public.ai_model_catalog SET enabled = false WHERE id = 'google/gemini-3.6-flash';
+UPDATE public.ai_model_catalog SET enabled = false WHERE id = 'google/gemini-4-hydrogen';
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
   $q$SELECT reason FROM public.set_current_user_ai_reasoning('low')$q$),
   'model_disabled', 'a retired saved model accepts no reasoning choice');
-UPDATE public.ai_model_catalog SET enabled = true WHERE id = 'google/gemini-3.6-flash';
+UPDATE public.ai_model_catalog SET enabled = true WHERE id = 'google/gemini-4-hydrogen';
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
   $q$SELECT reason || ':' || preferred_model_id || ':' || preferred_reasoning_level
        FROM public.set_current_user_ai_reasoning('low')$q$),
-  'ok:google/gemini-3.6-flash:low', 'a valid level is saved and confirmed with its model');
+  'ok:google/gemini-4-hydrogen:low', 'a valid level is saved and confirmed with its model');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000003'),
-  'google/gemini-3.6-flash:low', 'only the reasoning column moved — the saved model did not');
+  'google/gemini-4-hydrogen:low', 'only the reasoning column moved — the saved model did not');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000001'),
-  'google/gemini-3.5-flash:high', 'another user''s row was untouched by that write');
+  'google/gemini-helium:high', 'another user''s row was untouched by that write');
 
 -- ── Shape and privileges ─────────────────────────────────────────────────────
 -- Who may EXECUTE the reasoning setter — authenticated and its owner, nobody
@@ -418,7 +454,7 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-
   $q$SELECT reason FROM public.clear_current_user_ai_reasoning()$q$),
   'ok', 'a caller with a manual level clears it');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000003'),
-  'google/gemini-3.6-flash:AUTOMATIC', 'the level is NULL and the saved model survives');
+  'google/gemini-4-hydrogen:AUTOMATIC', 'the level is NULL and the saved model survives');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
   $q$SELECT reason FROM public.clear_current_user_ai_reasoning()$q$),
   'no_reasoning_preference', 'clearing again is an idempotent no-op');
@@ -426,16 +462,19 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-
   $q$SELECT reason FROM public.clear_current_user_ai_reasoning()$q$),
   'no_reasoning_preference', 'a caller with no row at all gets the same idempotent answer');
 
--- A downgraded account holding a manual level must be able to leave it.
+-- A downgraded account holding a manual level must be able to leave it. The
+-- level it holds is on Gemini Helium, a model it could have chosen while
+-- entitled, where this held Gemini 3.5 Flash until GEMINI-MODEL-UPGRADE-001A
+-- retired that row.
 INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
-VALUES ('e3000000-0000-0000-0000-000000000004', 'google/gemini-3.5-flash', 'low');
+VALUES ('e3000000-0000-0000-0000-000000000004', 'google/gemini-helium', 'low');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000004'),
   $q$SELECT reason FROM public.clear_current_user_ai_reasoning()$q$),
   'ok', 'no entitlement is required to return to Automatic');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000004'),
-  'google/gemini-3.5-flash:AUTOMATIC', 'the downgraded account is now on Automatic, model kept');
+  'google/gemini-helium:AUTOMATIC', 'the downgraded account is now on Automatic, model kept');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000001'),
-  'google/gemini-3.5-flash:high', 'nobody else''s level was cleared');
+  'google/gemini-helium:high', 'nobody else''s level was cleared');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 8. Clearing the MODEL also returns reasoning to Automatic
@@ -455,9 +494,11 @@ SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3000000-0000-0000
   $q$UPDATE public.user_ai_preferences SET preferred_reasoning_level = 'high'
       WHERE user_id = 'e3000000-0000-0000-0000-000000000003'$q$),
   '42501', 'a client cannot write its own reasoning level directly, bypassing the RPC');
+-- Gemini Helium, an open model, with a level it does not list — the pairing
+-- this case had with Gemini 3.5 Flash before GEMINI-MODEL-UPGRADE-001A retired it.
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000006'),
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
-     VALUES ('e3000000-0000-0000-0000-000000000006','google/gemini-3.5-flash','max')$q$),
+     VALUES ('e3000000-0000-0000-0000-000000000006','google/gemini-helium','max')$q$),
   '42501', 'a client cannot insert a preference row carrying a reasoning level');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
   $q$DELETE FROM public.user_ai_preferences
@@ -477,14 +518,20 @@ SELECT is(pg_temp.errcode_as('anon', '',
 SELECT ok(NOT has_table_privilege('service_role', 'public.user_ai_preferences',
                                   'SELECT, INSERT, UPDATE, DELETE'),
   'service_role is not widened onto user_ai_preferences');
+-- Gemini Hydrogen, where this read Gemini 3.7 Flash: GEMINI-MODEL-UPGRADE-001A
+-- closed 3.7's control when it retired the row. Hydrogen also lists no minimal
+-- and runs Automatic at Analyze low / Suggest medium; it adds xhigh, and its
+-- control is open.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000002'),
   $q$SELECT array_to_string(reasoning_levels, ',') || '|' || auto_analyze_reasoning_level
             || '|' || auto_suggest_reasoning_level || '|' || reasoning_selectable::text
-       FROM public.ai_model_catalog WHERE id = 'google/gemini-3.7-flash'$q$),
-  'low,medium,high|low|medium|true', 'any signed-in user can read a model''s reasoning metadata');
+       FROM public.ai_model_catalog WHERE id = 'google/gemini-4-hydrogen'$q$),
+  'low,medium,high,xhigh|low|medium|true', 'any signed-in user can read a model''s reasoning metadata');
+-- Gemini Helium, whose control is open, so this write would close it; it named
+-- Gemini 3.5 Flash, whose control GEMINI-MODEL-UPGRADE-001A has since closed.
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000003'),
   $q$UPDATE public.ai_model_catalog SET reasoning_selectable = false
-      WHERE id = 'google/gemini-3.5-flash'$q$),
+      WHERE id = 'google/gemini-helium'$q$),
   '42501', 'a client cannot open or close a model''s reasoning control itself');
 SELECT is(pg_temp.errcode_as('anon', '',
   $q$SELECT reasoning_levels FROM public.ai_model_catalog$q$),
@@ -519,13 +566,17 @@ SELECT ok((SELECT regexp_instr(d,
              FROM pg_get_functiondef('public.set_current_user_ai_reasoning(text)'::regprocedure) AS d),
   'set_current_user_ai_reasoning locks the preference row BEFORE it reads the model that row names');
 
+-- Each write below must pass every check to reach the row the trigger
+-- suppresses, and since GEMINI-MODEL-UPGRADE-001A retired the Flash rows only
+-- an open model does: the fixture holds Gemini Helium and the model writes name
+-- Gemini Hydrogen, where they named Gemini 3.5, 3.8 and 3.6 Flash.
 INSERT INTO auth.users (id, email)
 VALUES ('e3000000-0000-0000-0000-000000000007','r016-locked@paperlume.test');
 UPDATE public.user_entitlements
    SET plan = 'pro', plan_status = 'active', ai_model_selection_enabled = true
  WHERE user_id = 'e3000000-0000-0000-0000-000000000007';
 INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
-VALUES ('e3000000-0000-0000-0000-000000000007', 'google/gemini-3.5-flash', 'low');
+VALUES ('e3000000-0000-0000-0000-000000000007', 'google/gemini-helium', 'low');
 
 CREATE FUNCTION public._r016_suppress_row() RETURNS trigger
 LANGUAGE plpgsql AS $trg$
@@ -543,9 +594,9 @@ SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3000000-0000-0000
   $q$SELECT * FROM public.set_current_user_ai_reasoning('high')$q$),
   'XX000', 'a reasoning write that lands on no row raises instead of answering saved = true');
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000007'),
-  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-3.8-flash')$q$),
+  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'XX000', 'a model write that lands on no row raises instead of answering saved = true');
-SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000007'), 'google/gemini-3.5-flash:low',
+SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000007'), 'google/gemini-helium:low',
   'neither refused write changed the saved pair');
 
 DROP TRIGGER _r016_suppress_update ON public.user_ai_preferences;
@@ -559,7 +610,7 @@ CREATE TRIGGER _r016_suppress_insert
   EXECUTE FUNCTION public._r016_suppress_row();
 
 SELECT is(pg_temp.errcode_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000007'),
-  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-3.6-flash')$q$),
+  $q$SELECT * FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   '40001', 'a first save whose row never appears fails closed after a bounded number of passes');
 SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000007'), 'NO_ROW',
   'and it left no row behind');
@@ -567,9 +618,9 @@ SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000007'), 'NO_ROW',
 DROP TRIGGER _r016_suppress_insert ON public.user_ai_preferences;
 
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3000000-0000-0000-0000-000000000007'),
-  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-3.6-flash')$q$),
+  $q$SELECT reason || ':' || reasoning_reset::text FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'ok:false', 'without the suppressing trigger the same first save succeeds');
-SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000007'), 'google/gemini-3.6-flash:AUTOMATIC',
+SELECT is(pg_temp.pair('e3000000-0000-0000-0000-000000000007'), 'google/gemini-4-hydrogen:AUTOMATIC',
   'a first save creates the row on Automatic reasoning');
 
 SELECT * FROM finish();

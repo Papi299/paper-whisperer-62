@@ -48,7 +48,11 @@ jobs:
     # NOT used.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # A ceiling, not a target: 30 minutes since GEMINI-MODEL-UPGRADE-001B. With the
+    # two Gemini lanes the job took 19 min 22 s on 2026-12-25, 38 s under the
+    # earlier 20-minute cap. The headroom absorbs ordinary GitHub-hosted runner
+    # variance; it is not licence for the suite to grow into it.
+    timeout-minutes: 30
 
     env:
       CI: true

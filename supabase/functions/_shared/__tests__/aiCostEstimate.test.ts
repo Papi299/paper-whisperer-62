@@ -1117,3 +1117,138 @@ describe("Claude Sonnet 5.6 and Claude Opus 5.6 — ANTHROPIC-MODEL-UPGRADE-001B
     expect(e).toMatchObject({ status: "usage_unavailable", amountUsd: null });
   });
 });
+
+describe("Gemini Helium and Gemini Hydrogen — GEMINI-MODEL-UPGRADE-001A", () => {
+  // After both records' validFrom (2026-12-24T00:00:00Z).
+  const AFTER = new Date("2026-12-26T00:00:00Z");
+  const gemini4 = (providerModel: string, u: AiProviderUsage, at: Date = AFTER) =>
+    estimateAiListPriceCost({ provider: "google", providerModel, at, attempts: 1, usage: u });
+
+  it("prices a Helium Analyze the size of the Flash ones in Production", () => {
+    // 520 x $1.50/M + 68 x $7.50/M = $0.00078 + $0.00051
+    const e = gemini4(
+      "gemini-helium",
+      usage({
+        inputTokens: reportedTokens(520),
+        cachedInputTokens: reportedTokens(0),
+        cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE,
+        outputTokens: reportedTokens(68),
+        reasoningOutputTokens: reportedTokens(0),
+      }),
+    );
+    expect(e).toMatchObject({ status: "estimated", amountUsd: "0.001290000000000" });
+    expect(e.prices?.recordId).toBe("google/gemini-helium@2026-12-24");
+  });
+
+  it("prices cached input once, at the cache rate, and thinking as output", () => {
+    // uncached 904 x $1.50/M + cached 4,096 x $0.075/M + 1,200 x $7.50/M
+    // = $0.001356 + $0.0003072 + $0.009
+    const e = gemini4(
+      "gemini-4-hydrogen",
+      usage({
+        inputTokens: reportedTokens(5000),
+        cachedInputTokens: reportedTokens(4096),
+        cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE,
+        outputTokens: reportedTokens(1200),
+        reasoningOutputTokens: reportedTokens(900),
+      }),
+    );
+    expect(e).toMatchObject({ status: "estimated", amountUsd: "0.010663200000000" });
+    expect(e.prices?.recordId).toBe("google/gemini-4-hydrogen@2026-12-24");
+  });
+
+  it("bounds a request that reaches the Automatic ceiling at a quarter of a dollar", () => {
+    // 600 x $1.50/M + 32,768 x $7.50/M = $0.0009 + $0.24576
+    const e = gemini4(
+      "gemini-helium",
+      usage({
+        inputTokens: reportedTokens(600),
+        cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE,
+        outputTokens: reportedTokens(32768),
+      }),
+    );
+    expect(e).toMatchObject({ status: "estimated", amountUsd: "0.246660000000000" });
+  });
+
+  it("marks the estimate a lower bound when Google reports a count PaperLume does not model", () => {
+    const e = gemini4(
+      "gemini-helium",
+      usage({ inputTokens: reportedTokens(520), outputTokens: reportedTokens(68), cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE }, true),
+    );
+    expect(e.status).toBe("estimated_lower_bound");
+    expect(e.lowerBoundReasons).toEqual(["unmodeled_usage"]);
+  });
+
+  it("prices nothing before the day the rates were read", () => {
+    const e = gemini4(
+      "gemini-helium",
+      usage({ inputTokens: reportedTokens(520), outputTokens: reportedTokens(68), cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE }),
+      new Date("2026-12-23T23:59:59Z"),
+    );
+    expect(e).toMatchObject({ status: "unpriced", amountUsd: null });
+  });
+
+  it("never prices the model id Google's pages do not have", () => {
+    const e = gemini4(
+      "gemini-4-helium",
+      usage({ inputTokens: reportedTokens(520), outputTokens: reportedTokens(68), cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE }),
+    );
+    expect(e).toMatchObject({ status: "unpriced", amountUsd: null });
+  });
+
+  // An outcome Google does not bill as the usage it reports (a blocked prompt;
+  // a stop other than STOP, MAX_TOKENS or CONTINUATION). The adapter marks the
+  // usage; the estimate must then give no amount at all — never the amount the
+  // tokens would have cost, which Google's billing FAQ says was not charged.
+  const unbilled = (u: AiProviderUsage): AiProviderUsage => {
+    if (u.kind !== "reported") throw new Error("fixture usage must be reported");
+    return { ...u, notBilledAsReported: true };
+  };
+  const blockedPrompt = () =>
+    usage({
+      inputTokens: reportedTokens(520),
+      cachedInputTokens: reportedTokens(0),
+      cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE,
+      outputTokens: reportedTokens(0),
+      reasoningOutputTokens: reportedTokens(0),
+    });
+
+  it.each([["gemini-helium"], ["gemini-4-hydrogen"]])(
+    "gives no amount for %s's outcome Google does not bill as reported — and the unflagged control is priced",
+    (model) => {
+      expect(gemini4(model, unbilled(blockedPrompt()))).toEqual({
+        status: "unpriced",
+        amountUsd: null,
+        prices: null,
+        lowerBoundReasons: [],
+      });
+      // The same tokens, billed as reported: 520 x $1.50/M.
+      expect(gemini4(model, blockedPrompt())).toMatchObject({ status: "estimated", amountUsd: "0.000780000000000" });
+    },
+  );
+
+  it("is unpriced, not a lower bound, when the unbilled outcome also carried unmodeled usage or took two attempts", () => {
+    const flagged = unbilled(
+      usage({ inputTokens: reportedTokens(520), outputTokens: reportedTokens(68), cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE }, true),
+    );
+    expect(gemini4("gemini-helium", flagged)).toMatchObject({ status: "unpriced", amountUsd: null, lowerBoundReasons: [] });
+    expect(
+      estimateAiListPriceCost({ provider: "google", providerModel: "gemini-helium", at: AFTER, attempts: 2, usage: unbilled(blockedPrompt()) }),
+    ).toMatchObject({ status: "unpriced", amountUsd: null, lowerBoundReasons: [] });
+  });
+
+  it("decides the usage before the billing: an incomplete report stays usage_incomplete", () => {
+    const incomplete = unbilled(
+      usage({ inputTokens: reportedTokens(520), outputTokens: AI_USAGE_UNREPORTED, cacheWriteInputTokens: AI_USAGE_NOT_APPLICABLE }),
+    );
+    expect(gemini4("gemini-helium", incomplete)).toMatchObject({ status: "usage_incomplete", amountUsd: null });
+  });
+
+  it("is a rule of the estimate, not of Google: any flagged report has no amount", () => {
+    const flagged = unbilled(usage({ inputTokens: reportedTokens(1000), outputTokens: reportedTokens(1000) }));
+    expect(estimate(flagged)).toMatchObject({ status: "unpriced", amountUsd: null, prices: null });
+    expect(estimate(usage({ inputTokens: reportedTokens(1000), outputTokens: reportedTokens(1000) }))).toMatchObject({
+      status: "estimated",
+    });
+  });
+});

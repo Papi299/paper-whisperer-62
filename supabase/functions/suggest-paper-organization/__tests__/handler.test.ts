@@ -37,9 +37,11 @@ import type { AiQuotaRefundClient } from "../../_shared/aiQuotaRefund.ts";
 
 // AI-MULTI-PROVIDER-001B/001C — a test-only seam onto the provider DISPATCH.
 //
-// `incomplete_response` is a failure kind the Google adapter cannot produce:
-// Gemini's envelope carries no terminal-state field, so only the Anthropic and
-// OpenAI protocols report an unfinished generation. To exercise this handler's
+// `incomplete_response` was, until GEMINI-MODEL-UPGRADE-001A, a failure kind
+// the Google adapter could not produce: only the Anthropic and OpenAI protocols
+// reported an unfinished generation. (Gemini Helium and Gemini Hydrogen now do,
+// through the real adapter — see "Gemini Helium and Gemini Hydrogen through the
+// real adapter" at the end of this suite.) To exercise this handler's
 // classification of it without a catalog row for either — there is none — the
 // shared dispatch is wrapped: while `dispatchOverride.result` is null (every
 // test but one) the real `generateWithRegisteredAiProvider` answers, so the
@@ -3248,5 +3250,156 @@ describe("provider-usage telemetry — privacy and client boundary", () => {
     expect(order.indexOf("usage_client")).toBeGreaterThan(order.indexOf("refund_ai_quota"));
     // …and the caller client never attempted it.
     expect(harness.callerRpcCalls.map((c) => c.fn)).not.toContain("refund_ai_quota");
+  });
+});
+
+// ── GEMINI-MODEL-UPGRADE-001A: the real adapter, end to end ───────────────
+
+describe("Gemini Helium and Gemini Hydrogen through the real adapter", () => {
+  // The staged catalog rows, as the staging migration inserts them.
+  const HELIUM_ROW = {
+    id: "google/gemini-helium",
+    provider: "google",
+    provider_model: "gemini-helium",
+    enabled: true,
+    selectable: false,
+    reasoning_levels: ["minimal", "low", "medium", "high", "xhigh"],
+    auto_analyze_reasoning_level: "minimal",
+    auto_suggest_reasoning_level: "medium",
+  };
+  const HYDROGEN_ROW = {
+    ...HELIUM_ROW,
+    id: "google/gemini-4-hydrogen",
+    provider_model: "gemini-4-hydrogen",
+    reasoning_levels: ["low", "medium", "high", "xhigh"],
+    auto_analyze_reasoning_level: "low",
+  };
+  const USAGE = { promptTokenCount: 4000, candidatesTokenCount: 300, thoughtsTokenCount: 700, totalTokenCount: 5000 };
+  const THOUGHT = "SENTINEL-MODEL-THOUGHT";
+
+  const gemini4 = (candidate: Record<string, unknown> | null, extra: Record<string, unknown> = {}) =>
+    new Response(JSON.stringify({ ...(candidate === null ? {} : { candidates: [candidate] }), usageMetadata: USAGE, ...extra }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("sends the system default Gemini Helium its Automatic Suggest request and joins the answer parts", async () => {
+    const answer = JSON.stringify(EMPTY_SUGGESTIONS);
+    const harness = makeHarness({
+      systemDefaultModel: "gemini-helium",
+      catalog: HELIUM_ROW,
+      responses: [
+        gemini4({
+          content: {
+            parts: [
+              { text: THOUGHT, thought: true },
+              { text: answer.slice(0, 10) },
+              { text: answer.slice(10), thoughtSignature: "c2ln" },
+            ],
+          },
+          finishReason: "STOP",
+        }),
+      ],
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(200);
+    expect(JSON.stringify(await response.json())).not.toContain(THOUGHT);
+
+    expect(String(harness.fetchImpl.mock.calls[0][0])).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent",
+    );
+    const sent = JSON.parse(sentBody(harness));
+    expect(sent.generationConfig).toEqual({
+      responseMimeType: "application/json",
+      maxOutputTokens: 32768,
+      thinkingConfig: { thinkingLevel: "medium" },
+    });
+    expect(sent.cacheControl).toEqual({ mode: "OFF" });
+    expect(quotaRpcs(harness)).toEqual(["consume_ai_quota"]);
+    expect(harness.usage.inserts[0].row).toMatchObject({
+      provider: "google",
+      provider_model: "gemini-helium",
+      model_selection_source: "system_default",
+      resolved_reasoning_level: "medium",
+      provider_outcome: "completed",
+      operation_outcome: "succeeded",
+      input_tokens: 4000,
+      output_tokens: 1000,
+      reasoning_output_tokens: 700,
+      has_unmodeled_usage: false,
+      price_record_id: "google/gemini-helium@2026-12-24",
+    });
+    const logged = [...harness.logs, ...harness.warns, ...harness.errors].join("\n");
+    expect(logged).not.toContain(THOUGHT);
+  });
+
+  it("refunds a generation Google stopped at the ceiling, once, and never retries it", async () => {
+    const harness = makeHarness({
+      systemDefaultModel: "gemini-helium",
+      catalog: HELIUM_ROW,
+      responses: [gemini4({ content: { parts: [{ text: '{"existingProjects":[' }] }, finishReason: "MAX_TOKENS" })],
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(500);
+    expect((await response.json()).code).toBe("malformed_response");
+    expect(harness.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(quotaRpcs(harness)).toEqual(["consume_ai_quota", "refund_ai_quota"]);
+    expect(harness.warns).toContain(
+      "suggest-organization provider_incomplete_response finish_reason=MAX_TOKENS attempt=1 retry=0",
+    );
+    expect(harness.errors.join("\n")).toContain(
+      "outcome=provider_failure class=malformed_response detail=incomplete provider_attempts=1 refund=attempted",
+    );
+    // Billed as usual: 4,000 x $1.50/M + 1,000 x $7.50/M.
+    expect(harness.usage.inserts[0].row).toMatchObject({
+      provider_model: "gemini-helium",
+      provider_outcome: "incomplete_response",
+      operation_outcome: "failed",
+      output_tokens: 1000,
+      cost_status: "estimated",
+      list_price_estimate_usd: "0.013500000000000",
+    });
+  });
+
+  it("refunds a prompt Google blocked", async () => {
+    const harness = makeHarness({
+      systemDefaultModel: "gemini-helium",
+      catalog: HELIUM_ROW,
+      responses: [gemini4(null, { promptFeedback: { blockReason: "SAFETY" }, usageMetadata: { promptTokenCount: 4000, totalTokenCount: 4000 } })],
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(500);
+    expect(quotaRpcs(harness)).toEqual(["consume_ai_quota", "refund_ai_quota"]);
+    expect(harness.warns).toContain(
+      "suggest-organization provider_incomplete_response block_reason=SAFETY attempt=1 retry=0",
+    );
+    // Google bills nothing for a blocked prompt: the count is kept, no amount.
+    expect(harness.usage.inserts).toHaveLength(1);
+    expect(harness.usage.inserts[0].row).toMatchObject({
+      provider_model: "gemini-helium",
+      provider_outcome: "incomplete_response",
+      usage_status: "reported",
+      input_tokens: 4000,
+      output_tokens: 0,
+      cost_status: "unpriced",
+      list_price_estimate_usd: null,
+      price_record_id: null,
+    });
+  });
+
+  it("never sends Gemini Hydrogen `minimal`, even for a caller whose saved level says so", async () => {
+    const harness = makeHarness({
+      entitled: true,
+      preference: { preferred_model_id: HYDROGEN_ROW.id, preferred_reasoning_level: "minimal" },
+      catalog: HYDROGEN_ROW,
+      responses: [gemini4({ content: { parts: [{ text: JSON.stringify(EMPTY_SUGGESTIONS) }] }, finishReason: "STOP" })],
+    });
+    const response = await handleSuggestOrganizationRequest(request(validBody()), harness.deps);
+    expect(response.status).toBe(200);
+    expect(String(harness.fetchImpl.mock.calls[0][0])).toContain("/models/gemini-4-hydrogen:generateContent");
+    const sent = JSON.parse(sentBody(harness));
+    expect(sent.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "medium" });
+    expect(sentBody(harness)).not.toContain('"minimal"');
+    expect(harness.warns.join("\n")).toContain("manual_level_unsupported");
   });
 });

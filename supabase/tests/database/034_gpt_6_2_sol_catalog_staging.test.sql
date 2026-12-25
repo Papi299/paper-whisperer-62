@@ -34,6 +34,13 @@
 -- pair where the 5.5 pair was. The copy frozen in
 -- `supabase/tests/catalog_checkpoints/20261223191923/` asserts the catalog as
 -- 001B left it, and `runClaude56StagingLane` runs it at exactly that migration.
+-- GEMINI-MODEL-UPGRADE-001A then staged Gemini Helium and Gemini Hydrogen
+-- (20261224230609) and cut over to them (20261224231518): it opened Helium at
+-- 10 and Hydrogen at 20, where Gemini 3.5 and 3.6 Flash stood, and retired the
+-- four Flash rows in place at 110 to 140 (suite 039). §2 asserts the Flash rows
+-- retired and sets the two new rows aside by their exact ids where it counts
+-- the whole catalog, and §3 lists them first, at 10 and 20, where Gemini 3.5
+-- and 3.6 Flash stood.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -125,32 +132,34 @@ SELECT ok((SELECT NOT reasoning_levels && ARRAY['none','off','minimal'] FROM pub
   'it lists no level the provider rejects');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 2. The six other rows, as whole rows
+-- 2. The six retired rows, as whole rows
 -- ════════════════════════════════════════════════════════════════════════════
 
--- The four Gemini rows are unchanged; the two Claude 5.5 rows are the ones 001D
--- retired in place, identity and reasoning metadata kept.
+-- The four Gemini Flash rows are the ones GEMINI-MODEL-UPGRADE-001A retired in
+-- place, and the two Claude 5.5 rows the ones 001D retired in place, identity
+-- and reasoning metadata kept.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',true,true,10,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',true,true,20,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',true,true,30,
-       ARRAY['low','medium','high'],'low','medium',true),
-      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
-       ARRAY['low','medium','high'],'low','medium',true),
+      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',false,false,110,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',false,false,120,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',false,false,130,
+       ARRAY['low','medium','high'],'low','medium',false),
+      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',false,false,140,
+       ARRAY['low','medium','high'],'low','medium',false),
       ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
-  6, 'the four Gemini rows are exactly as the 001 cutover left them, both Claude 5.5 rows as 001D retired them');
+  6, 'the four Gemini Flash rows are exactly as GEMINI-MODEL-UPGRADE-001A retired them, both Claude 5.5 rows as 001D retired them');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
-            WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6')), 7,
-  'and with GPT-6.2 Sol they are the whole catalog besides the two Claude 5.6 rows — GPT-6.1 Sol is gone');
+            WHERE id NOT IN ('anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6',
+                             'google/gemini-helium','google/gemini-4-hydrogen')), 7,
+  'and with GPT-6.2 Sol they are the whole catalog besides the two Claude 5.6 rows and the two new Gemini rows — GPT-6.1 Sol is gone');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 3. What a signed-in user is offered
@@ -160,16 +169,18 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
 -- While staged, neither list contained the row; now it stands last in both,
 -- where GPT-6.1 Sol stood, so the lists keep their length and order. 001D later
 -- put the Claude 5.6 pair where the 5.5 pair stood, in the same way.
+-- GEMINI-MODEL-UPGRADE-001A then put Gemini Helium and Hydrogen where the four
+-- Flash rows stood, so both lists are five long now, GPT-6.2 Sol still last.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
-  'the models offered are the seven, with GPT-6.2 Sol where GPT-6.1 Sol was and Claude 5.6 where Claude 5.5 was');
+  '{google/gemini-helium,google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
+  'the models offered are the five, with GPT-6.2 Sol where GPT-6.1 Sol was, Claude 5.6 where Claude 5.5 was and Gemini Helium and Hydrogen at 10 and 20, where Gemini 3.5 and 3.6 Flash stood');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3400000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE reasoning_selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
-  'manual reasoning is open on exactly the same seven');
+  '{google/gemini-helium,google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
+  'manual reasoning is open on exactly the same five');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 4. Only the setters can point an account at it

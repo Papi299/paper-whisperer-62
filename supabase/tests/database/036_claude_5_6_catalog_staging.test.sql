@@ -20,6 +20,12 @@
 -- itself, every gate included, is asserted by the unedited copy of this file in
 -- `supabase/tests/catalog_checkpoints/20261223191923/`.
 --
+-- GEMINI-MODEL-UPGRADE-001A then staged Gemini Helium and Gemini Hydrogen
+-- (20261224230609) and cut over to them (20261224231518): it opened Helium at
+-- 10 and Hydrogen at 20, where Gemini 3.5 and 3.6 Flash stood, and retired the
+-- four Flash rows in place at 110 to 140 (suite 039). So §2 asserts nine other
+-- rows, and §3 lists the two new Gemini rows ahead of the 5.6 pair.
+--
 -- What a replay against an EMPTY database cannot show — that the staging left
 -- real preferences, entitlements, counters, credits, internal access and
 -- telemetry alone, and that it refused a catalog it was not reviewed against —
@@ -145,32 +151,38 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
   0, 'neither lists a level the provider rejects');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 2. The seven other rows, as whole rows
+-- 2. The nine other rows, as whole rows
 -- ════════════════════════════════════════════════════════════════════════════
 
--- Five are unchanged; the two Claude 5.5 rows are the ones 001D retired in
--- place, identity and reasoning metadata kept.
+-- GPT-6.2 Sol is unchanged; the two Claude 5.5 rows are the ones 001D retired
+-- in place and the four Gemini Flash rows the ones GEMINI-MODEL-UPGRADE-001A
+-- retired in place, identity and reasoning metadata kept; Gemini Helium and
+-- Hydrogen are open where Gemini 3.5 and 3.6 Flash stood.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',true,true,10,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',true,true,20,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',true,true,30,
-       ARRAY['low','medium','high'],'low','medium',true),
-      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
-       ARRAY['low','medium','high'],'low','medium',true),
+      ('google/gemini-helium','google','gemini-helium','Gemini Helium',true,true,10,
+       ARRAY['minimal','low','medium','high','xhigh'],'minimal','medium',true),
+      ('google/gemini-4-hydrogen','google','gemini-4-hydrogen','Gemini Hydrogen',true,true,20,
+       ARRAY['low','medium','high','xhigh'],'low','medium',true),
+      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',false,false,110,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',false,false,120,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',false,false,130,
+       ARRAY['low','medium','high'],'low','medium',false),
+      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',false,false,140,
+       ARRAY['low','medium','high'],'low','medium',false),
       ('anthropic/claude-sonnet-5-5','anthropic','claude-sonnet-5-5','Claude Sonnet 5.5',false,false,150,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
       ('openai/gpt-6.2-sol','openai','gpt-6.2-sol','GPT-6.2 Sol',true,true,70,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',true))),
-  7, 'the five other live rows are exactly as the 002D cutover left them, both Claude 5.5 rows retired in place at 150 and 160');
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 9,
+  9, 'GPT-6.2 Sol is exactly as the 002D cutover left it, Gemini Helium and Hydrogen as GEMINI-MODEL-UPGRADE-001A opened them, the four Gemini Flash rows and both Claude 5.5 rows retired in place');
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 11,
   'and with the two Claude 5.6 rows they are the whole catalog');
 -- Staging moved no preference. The cutover moved every Claude 5.5 preference
 -- onto the 5.6 model of its family before it retired the 5.5 rows, so — stated
@@ -184,19 +196,21 @@ SELECT is((SELECT count(*)::int FROM public.user_ai_preferences
 -- ════════════════════════════════════════════════════════════════════════════
 
 -- Read as `authenticated`, with the predicates the Settings controls filter on.
--- While staged, neither list contained the rows; now they stand at 50 and 60 in
--- both, where the Claude 5.5 pair stood, so the lists keep their length and
--- order.
+-- While staged, neither list contained the rows; 001D put them at 50 and 60 in
+-- both, where the Claude 5.5 pair stood, keeping the lists' length and order.
+-- GEMINI-MODEL-UPGRADE-001A has since put Gemini Helium and Hydrogen ahead of
+-- them, at 10 and 20, where Gemini 3.5 and 3.6 Flash stood, and retired the four
+-- Flash rows in place, so both lists are five long now.
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3600000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE enabled AND selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
-  'the models offered are the seven, with Claude Sonnet 5.6 and Opus 5.6 where the 5.5 pair was');
+  '{google/gemini-helium,google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
+  'the models offered are the five, with Claude Sonnet 5.6 and Opus 5.6 where the 5.5 pair was');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e3600000-0000-0000-0000-000000000002'),
   $q$SELECT array_agg(id ORDER BY sort_order, id)::text
        FROM public.ai_model_catalog WHERE reasoning_selectable$q$),
-  '{google/gemini-3.5-flash,google/gemini-3.6-flash,google/gemini-3.7-flash,google/gemini-3.8-flash,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
-  'manual reasoning is open on exactly the same seven');
+  '{google/gemini-helium,google/gemini-4-hydrogen,anthropic/claude-sonnet-5-6,anthropic/claude-opus-5-6,openai/gpt-6.2-sol}',
+  'manual reasoning is open on exactly the same five');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 4. Only the setters can point an account at either

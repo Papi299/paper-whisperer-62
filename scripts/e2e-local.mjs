@@ -301,7 +301,7 @@ const DEFAULT_SPECS = [
   // `e2e/study-records-rebase.spec.ts` — are deliberately NOT in this set
   // (CI-E2E-EVIDENCE-LANE-001). The `e2e-evidence` job in
   // .github/workflows/e2e-local.yml runs them on their own runner and stack, so
-  // the Evidence Records suite can grow without spending this lane's 30-minute
+  // the Evidence Records suite can grow without spending this lane's 45-minute
   // cap. Each mutates only the disposable accounts of its own fixture, which
   // `cmdRun` provisions when Playwright will run that exact file
   // (scripts/e2e-local-spec-selection.mjs); the seed is never touched.
@@ -6936,7 +6936,9 @@ async function runCatalogCutoverLane() {
   // two Claude 5.6 rows staged at 80 and 90. After ANTHROPIC-MODEL-UPGRADE-001D:
   // still nine rows and seven open — Claude 5.6 open at 50 and 60, and the two
   // Claude 5.5 rows retired in place at 150 and 160, enabled on none of the
-  // three flags.
+  // three flags. After GEMINI-MODEL-UPGRADE-001A: eleven rows and five open —
+  // Gemini Helium and Gemini Hydrogen open at 10 and 20, and the four Flash rows
+  // retired in place at 110 to 140.
   const finalShape = await dbScalar(finalContainer,
     "SELECT count(*)::text || '|' || " +
     "count(*) FILTER (WHERE enabled AND selectable AND reasoning_selectable)::text || '|' || " +
@@ -6945,13 +6947,19 @@ async function runCatalogCutoverLane() {
     "count(*) FILTER (WHERE (id, sort_order) IN (('anthropic/claude-sonnet-5-6', 50), ('anthropic/claude-opus-5-6', 60)) " +
     "AND enabled AND selectable AND reasoning_selectable)::text || '|' || " +
     "count(*) FILTER (WHERE (id, sort_order) IN (('anthropic/claude-sonnet-5-5', 150), ('anthropic/claude-opus-5-5', 160)) " +
+    "AND NOT enabled AND NOT selectable AND NOT reasoning_selectable)::text || '|' || " +
+    "count(*) FILTER (WHERE (id, sort_order) IN (('google/gemini-helium', 10), ('google/gemini-4-hydrogen', 20)) " +
+    "AND enabled AND selectable AND reasoning_selectable)::text || '|' || " +
+    "count(*) FILTER (WHERE (id, sort_order) IN (('google/gemini-3.5-flash', 110), ('google/gemini-3.6-flash', 120), " +
+    "('google/gemini-3.7-flash', 130), ('google/gemini-3.8-flash', 140)) " +
     "AND NOT enabled AND NOT selectable AND NOT reasoning_selectable)::text FROM public.ai_model_catalog;");
-  if (finalShape !== "9|7|0|1|2|2") {
-    throw new Error(`catalog cutover lane: the clean replay ends as ${finalShape}, expected 9|7|0|1|2|2 ` +
-      "(rows|fully-open|deleted-model survivors|GPT-6.2 Sol at 70|Claude 5.6 open at 50 and 60|Claude 5.5 retired at 150 and 160).");
+  if (finalShape !== "11|5|0|1|2|2|2|4") {
+    throw new Error(`catalog cutover lane: the clean replay ends as ${finalShape}, expected 11|5|0|1|2|2|2|4 ` +
+      "(rows|fully-open|deleted-model survivors|GPT-6.2 Sol at 70|Claude 5.6 open at 50 and 60|Claude 5.5 retired at 150 and 160|" +
+      "Gemini Helium and Hydrogen open at 10 and 20|Gemini Flash retired at 110 to 140).");
   }
   log(`catalog cutover lane OK: ${CUT_PREF_MATRIX.length} mappings exact, ${CUT_REFUSAL_CASES.length} refusal controls, ` +
-    "clean replay ends at the nine-row catalog (seven open, the two Claude 5.5 rows retired in place).");
+    "clean replay ends at the eleven-row catalog (five open; the four Gemini Flash and two Claude 5.5 rows retired in place).");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -8336,7 +8344,11 @@ const C6_MIGRATION = "supabase/migrations/20261224120807_cutover_claude_5_6_cata
 const C6_REVERSE = "supabase/rollbacks/20261224120807_reverse_claude_5_6_catalog_cutover.sql";
 const C6_BASELINE_VERSION = "20261223191923";
 const C6_VERSION = C6_MIGRATION.split("/").pop().split("_")[0];
-const C6_SUITE = "supabase/tests/database/037_claude_5_6_catalog_cutover.test.sql";
+// GEMINI-MODEL-UPGRADE-001A rewrote the live 037 for the catalog its cutover
+// leaves, so this lane — which stops at 20261224120807 — runs the copy frozen at
+// that checkpoint, pinned.
+const C6_SUITE = "supabase/tests/catalog_checkpoints/20261224120807/037_claude_5_6_catalog_cutover.test.sql";
+const C6_SUITE_SHA256 = "627b2cb871c2e3c5c0bd4ea4311986b5d14e727a5b477a96c9dbf80f10f5af77";
 const C6_REVERSED_SUITE = "supabase/tests/rollback_checks/20261224120807_claude_5_6_cutover_reversed.test.sql";
 const C6_GUARD = "user_ai_preferences_require_selectable_model";
 const C6_GUARD_BODY_MD5 = "b3fc850b1c7d021ec844320ae4fdd668";
@@ -9220,11 +9232,11 @@ async function runClaude56CutoverLane() {
     id: "C6-NC20", what: "a second run on the cut-over catalog", inject: "",
     refusal: /the catalog is already cut over \(Claude 5\.6 selectable, Claude 5\.5 retired\); refusing to run again/,
   }], forwardText, forwardDone);
-  const suite = await runDbSuite(C6_SUITE);
+  const suite = await runCheckpointSuite(C6_SUITE, C6_SUITE_SHA256);
   if (!suite.passed) {
     throw new Error(`${tag}: ${C6_SUITE} fails against the populated cutover (${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
   }
-  log(`${tag}: suite 037 passes against the POPULATED cutover, not only an empty replay.`);
+  log(`${tag}: suite 037, as frozen at this checkpoint, passes against the POPULATED cutover, not only an empty replay.`);
 
   // ── 6. The reversal: refusals, an after-write failure, then the raced run ──
   const reverseStart = await dockerPsql(container,
@@ -9342,6 +9354,1485 @@ async function runClaude56CutoverLane() {
     `${C6_REVERSE_RACERS.length} the reversal, populated cutover and reversal exact, suites 037 and the reversed-state ` +
     "suite pass, and the guard shown closing the stale-save window that is open without it.");
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GEMINI-MODEL-UPGRADE-001A — the Gemini Helium/Hydrogen staging, populated
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// 20261224230609 adds Gemini Helium and Gemini Hydrogen as two rows nobody can
+// choose, and must write nothing else. An empty replay cannot show that, nor
+// that the file refuses a catalog it was not reviewed against. This lane resets
+// to 20261224120807 — the state Production is in — seeds a preference on every
+// live model (on Automatic and at a manual level), entitlements, counters, a
+// credit, internal access and telemetry, runs the refusal controls on that
+// populated baseline, then applies the real file through the real CLI, and no
+// migration after it, and runs suite 038 as frozen at that checkpoint.
+const GS_MIGRATION = "supabase/migrations/20261224230609_stage_gemini_helium_hydrogen_catalog_models.sql";
+const GS_BASELINE_VERSION = "20261224120807";
+const GS_VERSION = GS_MIGRATION.split("/").pop().split("_")[0];
+const GS_STAGED_MODELS_SQL = "('gemini-helium','gemini-4-hydrogen')";
+// Suite 038 describes the catalog this staging leaves; the live directory ends
+// cut over, so the lane runs the copy frozen at this checkpoint, pinned.
+const GS_SUITES = [
+  ["supabase/tests/catalog_checkpoints/20261224230609/038_gemini_helium_hydrogen_catalog_staging.test.sql",
+    "8d172961f6d23970772509ec2f3b6dfebadaaab3d7441f6d6be8ae604ccdc1bd"],
+];
+const GS_UID = (n) => `ce3a0000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
+/** The two staged rows, field by field, as the migration must leave them. */
+const GS_STAGED_ROWS =
+  "google/gemini-4-hydrogen|google|gemini-4-hydrogen|Gemini Hydrogen|true|false|false|90|low,medium,high,xhigh|low|medium;" +
+  "google/gemini-helium|google|gemini-helium|Gemini Helium|true|false|false|80|minimal,low,medium,high,xhigh|minimal|medium";
+const GS_STAGED_ROWS_SQL =
+  "SELECT COALESCE(string_agg(id || '|' || provider || '|' || provider_model || '|' || display_name || '|' || enabled " +
+  "|| '|' || selectable || '|' || reasoning_selectable || '|' || sort_order || '|' || array_to_string(reasoning_levels, ',') " +
+  "|| '|' || auto_analyze_reasoning_level || '|' || auto_suggest_reasoning_level, ';' ORDER BY id COLLATE \"C\"), '') " +
+  `FROM public.ai_model_catalog WHERE provider_model IN ${GS_STAGED_MODELS_SQL};`;
+
+/** Every live model, saved once on Automatic and once at a manual level it lists. */
+const GS_PREFS = [
+  ["google/gemini-3.5-flash", "minimal"],
+  ["google/gemini-3.6-flash", "high"],
+  ["google/gemini-3.7-flash", "low"],
+  ["google/gemini-3.8-flash", "medium"],
+  ["anthropic/claude-sonnet-5-6", "max"],
+  ["anthropic/claude-opus-5-6", "xhigh"],
+  ["openai/gpt-6.2-sol", "high"],
+].flatMap(([model, level]) => [[model, null], [model, level]]);
+
+/**
+ * Everything the staging must leave alone, in the Claude 5.6 staging lane's
+ * shape (the same six tables the migration fingerprints): each table's rows
+ * with and without timestamps, the RLS flags, policies, grants, column
+ * defaults and triggers, and every public function's body and grants. The
+ * staged rows are one line of their own, counted by wire model.
+ */
+const GS_STATE_SQL = [
+  ...[["ai_model_catalog", `WHERE t.provider_model NOT IN ${GS_STAGED_MODELS_SQL}`], ...C56_TABLES.map((t) => [t, ""])].flatMap(
+    ([table, where]) => [
+      `SELECT 'rows|${table}|' || count(*) || '|' || md5(COALESCE(string_agg(t::text, '|' ORDER BY t::text), '')) FROM public.${table} t ${where};`,
+      `SELECT 'core|${table}|' || count(*) || '|' || md5(COALESCE(string_agg(j, '|' ORDER BY j), '')) ` +
+        `FROM (SELECT (to_jsonb(t) - 'created_at' - 'updated_at')::text AS j FROM public.${table} t ${where}) s;`,
+    ],
+  ),
+  `SELECT 'staged|' || count(*) FROM public.ai_model_catalog WHERE provider_model IN ${GS_STAGED_MODELS_SQL};`,
+  ...["ai_model_catalog", ...C56_TABLES].flatMap((table) => [
+    `SELECT 'rel|${table}|' || relrowsecurity || '|' || relforcerowsecurity || '|' || COALESCE(relacl::text, '') FROM pg_class WHERE oid = 'public.${table}'::regclass;`,
+    `SELECT 'pol|${table}|' || polname || '|' || md5(p::text) FROM pg_policy p WHERE polrelid = 'public.${table}'::regclass;`,
+    `SELECT 'def|${table}|' || a.attname || '|' || pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d ` +
+      `JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.${table}'::regclass;`,
+    `SELECT 'trg|${table}|' || tgname || '|' || tgenabled::text FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'public.${table}'::regclass;`,
+  ]),
+  "SELECT 'fn|' || p.oid::regprocedure || '|' || md5(pg_get_functiondef(p.oid)) || '|' || COALESCE(p.proacl::text, '') " +
+    "FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f';",
+].join("\n");
+
+async function gsState(container) {
+  const r = await dockerPsql(container, GS_STATE_SQL);
+  if (r.code !== 0) throw new Error(`Gemini staging lane: state capture failed: ${r.err.trim() || "(no stderr)"}`);
+  const lines = r.out.split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  for (const kind of ["rows", "core", "staged", "rel", "pol", "def", "trg", "fn"]) {
+    if (!lines.some((line) => line.startsWith(`${kind}|`))) {
+      throw new Error(`Gemini staging lane: the state capture returned no "${kind}" line.`);
+    }
+  }
+  return lines;
+}
+
+/** Throws naming every line that differs. */
+function assertGsSame(label, before, after) {
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  if (gone.length > 0 || came.length > 0 || before.length !== after.length) {
+    throw new Error(`Gemini staging lane: ${label}\n  before: ${gone.join(" ; ") || "none"}\n  after:  ${came.join(" ; ") || "none"}`);
+  }
+}
+
+const GS_ALREADY_EXISTS = /1 row\(s\) for Gemini Helium or Gemini Hydrogen already exist; refusing to overwrite an unreviewed row/;
+const GS_NOT_REVIEWED = /the nine catalog rows are not in the exact reviewed pre-staging state/;
+
+/** Each injects ONE unreviewed state; the migration must refuse it by name. */
+const GS_REFUSAL_CASES = [
+  {
+    id: "GS-NC1", what: "a Gemini Helium row somebody already added, open to users",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-helium','google','gemini-helium',` +
+      "'Gemini Helium',true,true,80,ARRAY['minimal','low','medium','high','xhigh'],'minimal','medium',true);",
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-helium';",
+    refusal: GS_ALREADY_EXISTS,
+  },
+  {
+    id: "GS-NC2", what: "the Gemini Hydrogen wire model under another id",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/hydrogen-next','google','gemini-4-hydrogen',` +
+      "'Hydrogen next',true,false,95,ARRAY['low','medium'],'low','medium',false);",
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'google/hydrogen-next';",
+    refusal: GS_ALREADY_EXISTS,
+  },
+  {
+    id: "GS-NC3", what: "a row for gemini-4-helium, a model id Google does not publish",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-4-helium','google','gemini-4-helium',` +
+      "'Gemini 4 Helium',true,false,95,ARRAY['low','medium'],'low','medium',false);",
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-4-helium';",
+    refusal: GS_ALREADY_EXISTS,
+  },
+  {
+    id: "GS-NC4", what: "a drifted Gemini 3.7 Flash row",
+    inject: "UPDATE public.ai_model_catalog SET auto_analyze_reasoning_level = 'medium' WHERE id = 'google/gemini-3.7-flash';",
+    undo: "UPDATE public.ai_model_catalog SET auto_analyze_reasoning_level = 'low' WHERE id = 'google/gemini-3.7-flash';",
+    refusal: GS_NOT_REVIEWED,
+  },
+  {
+    id: "GS-NC5", what: "a retired Claude Opus 5.5 row somebody re-enabled",
+    inject: "UPDATE public.ai_model_catalog SET enabled = true WHERE id = 'anthropic/claude-opus-5-5';",
+    undo: "UPDATE public.ai_model_catalog SET enabled = false WHERE id = 'anthropic/claude-opus-5-5';",
+    refusal: GS_NOT_REVIEWED,
+  },
+  {
+    id: "GS-NC6", what: "a missing live row",
+    inject:
+      "DELETE FROM public.user_ai_preferences WHERE preferred_model_id = 'google/gemini-3.5-flash';\n" +
+      "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-3.5-flash';",
+    undo:
+      `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ${STG_GEMINI_35_VALUES};\n` +
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${GS_UID(1)}','google/gemini-3.5-flash',NULL), ('${GS_UID(2)}','google/gemini-3.5-flash','minimal');`,
+    refusal: /catalog holds 8 row\(s\); expected exactly 9/,
+  },
+  {
+    id: "GS-NC7", what: "an unexpected tenth row",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash',` +
+      "'Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);",
+    undo: "DELETE FROM public.ai_model_catalog WHERE id = 'google/gemini-9.9-flash';",
+    refusal: /catalog holds 10 row\(s\); expected exactly 9/,
+  },
+  {
+    id: "GS-NC8", what: "a catalog whose new rows open to manual reasoning by default",
+    inject: "ALTER TABLE public.ai_model_catalog ALTER COLUMN reasoning_selectable SET DEFAULT true;",
+    undo: "ALTER TABLE public.ai_model_catalog ALTER COLUMN reasoning_selectable SET DEFAULT false;",
+    refusal: /reasoning_selectable no longer defaults to false/,
+  },
+  // The next two fail AFTER the INSERT, so what they prove is the rollback.
+  // A statement trigger, so the side effect happens once and cannot cancel itself.
+  {
+    id: "GS-NC9", what: "an INSERT side effect that writes internal access",
+    inject:
+      "CREATE FUNCTION public.gs_nc9() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS " +
+      "'BEGIN UPDATE public.internal_user_access SET ai_quota_exempt = NOT ai_quota_exempt; RETURN NULL; END';\n" +
+      "CREATE TRIGGER gs_nc9 AFTER INSERT ON public.ai_model_catalog FOR EACH STATEMENT EXECUTE FUNCTION public.gs_nc9();",
+    undo: "DROP TRIGGER gs_nc9 ON public.ai_model_catalog;\nDROP FUNCTION public.gs_nc9();",
+    refusal: /public\.internal_user_access changed while staging the rows/,
+  },
+  {
+    id: "GS-NC10", what: "an INSERT side effect that opens the row it inserted",
+    inject:
+      "CREATE FUNCTION public.gs_nc10() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS " +
+      "'BEGIN UPDATE public.ai_model_catalog SET selectable = true WHERE id = NEW.id; RETURN NULL; END';\n" +
+      "CREATE TRIGGER gs_nc10 AFTER INSERT ON public.ai_model_catalog FOR EACH ROW EXECUTE FUNCTION public.gs_nc10();",
+    undo: "DROP TRIGGER gs_nc10 ON public.ai_model_catalog;\nDROP FUNCTION public.gs_nc10();",
+    refusal: /the staged rows are not exactly as specified/,
+  },
+  {
+    id: "GS-NC11", what: "a client role able to write saved preferences directly",
+    inject: "GRANT UPDATE ON public.user_ai_preferences TO authenticated;",
+    undo: "REVOKE UPDATE ON public.user_ai_preferences FROM authenticated;",
+    refusal: /a client role can write saved preferences directly/,
+  },
+  {
+    id: "GS-NC12", what: "anon able to read the catalog",
+    inject: "GRANT SELECT ON public.ai_model_catalog TO anon;",
+    undo: "REVOKE SELECT ON public.ai_model_catalog FROM anon;",
+    refusal: /anon holds a privilege on the catalog/,
+  },
+];
+
+/** One refusal control: inject, require the named refusal, prove nothing moved. */
+async function runGeminiStagingRefusalControl(container, c) {
+  const tag = `Gemini staging lane (${c.id})`;
+  const clean = await gsState(container);
+  const inject = await dockerPsql(container, c.inject);
+  if (inject.code !== 0) throw new Error(`${tag}: could not inject ${c.what}: ${inject.err.trim() || "(no stderr)"}`);
+  try {
+    const injected = await gsState(container);
+    if (c56Without(injected, "rows").join("\n") === c56Without(clean, "rows").join("\n")) {
+      throw new Error(`${tag}: the injection changed nothing the lane compares, so the control would prove nothing.`);
+    }
+    const up = await migrationUpTo(GS_VERSION, { capture: true });
+    const said = `${up.out}\n${up.err}`;
+    if (up.code === 0) throw new Error(`${tag}: the migration ACCEPTED ${c.what}. It must refuse it.`);
+    if (!c.refusal.test(said)) {
+      throw new Error(`${tag}: the migration failed, but not with the expected refusal — it failed for the wrong reason:\n` +
+        said.trim().split("\n").slice(-6).join("\n"));
+    }
+    const inLedger = await dbScalar(container,
+      `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${GS_VERSION}';`);
+    if (inLedger !== "0") throw new Error(`${tag}: the refused migration is in the ledger.`);
+    assertGsSame(`(${c.id}) the refused migration did not roll back completely.`, injected, await gsState(container));
+  } finally {
+    const undo = await dockerPsql(container, c.undo);
+    if (undo.code !== 0) throw new Error(`${tag}: could not remove the injected state: ${undo.err.trim() || "(no stderr)"}`);
+  }
+  assertGsSame(`(${c.id}) the control's clean-up did not restore the baseline.`,
+    c56Without(clean, "rows"), c56Without(await gsState(container), "rows"));
+  log(`${c.id} OK: the migration refused ${c.what} — not in the ledger, nothing changed.`);
+}
+
+/** The lane. Resets to a migration checkpoint, so it runs with the replay lanes. */
+/**
+ * The push tree (GEMINI-MODEL-UPGRADE-001A). One pull request carries both
+ * Gemini migrations, and Production must take the staging without the cutover
+ * (docs/deployment.md §19). `supabase db push` has no flag that stops at a
+ * version: it applies every pending file. The reviewed answer is a push tree —
+ * scripts/build-migration-push-tree.mjs copies config.toml and the migrations
+ * up to and including one version into a new folder, with a checksum manifest
+ * — and `db push --workdir <tree>`. The staging lane pushes through one onto
+ * its populated database; the cutover lane applies the cutover with the plain
+ * push the runbook's cutover step runs.
+ */
+const GP_TREE_SCRIPT = "scripts/build-migration-push-tree.mjs";
+
+/**
+ * Every dry run the Gemini lanes read. `--output-format json` is explicit
+ * because the default depends on the environment: Supabase CLI 2.111.0 detects
+ * an AI coding agent from variables such as `AI_AGENT` and `CLAUDECODE`, and
+ * only then prints the JSON summary `gpDryRunList` reads. Without the flag the
+ * lane passed when run by an agent and failed in CI, which printed the text
+ * list alone (GEMINI-MODEL-UPGRADE-001A).
+ */
+const GP_DRY_RUN = ["db", "push", "--local", "--dry-run", "--output-format", "json"];
+
+/** The migrations a `db push --dry-run` would apply, from the JSON summary it prints. */
+function gpDryRunList(r, tag, what) {
+  if (r.code !== 0) throw new Error(`${tag}: ${what} failed (exit ${r.code}):\n${c6Tail(r)}`);
+  const line = `${r.out}\n${r.err}`.split("\n").map((s) => s.trim()).reverse()
+    .find((s) => s.startsWith("{") && s.includes("\"migrations\""));
+  if (!line) throw new Error(`${tag}: ${what} printed no migration summary:\n${c6Tail(r)}`);
+  let parsed;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    throw new Error(`${tag}: ${what} printed a summary that is not JSON: ${line.slice(0, 200)}`);
+  }
+  if (parsed.dryRun !== true || !Array.isArray(parsed.migrations)) {
+    throw new Error(`${tag}: ${what} did not report a dry run with a migration list: ${line.slice(0, 200)}`);
+  }
+  return parsed.migrations;
+}
+
+/** The newest ledger version, and whether the staging and the cutover are recorded. */
+async function gpLedger(container) {
+  return dbScalar(container,
+    "SELECT max(version) || '|' || " +
+    `count(*) FILTER (WHERE version = '${GS_VERSION}') || '|' || count(*) FILTER (WHERE version = '${G1_VERSION}') ` +
+    "FROM supabase_migrations.schema_migrations;");
+}
+
+const gpSame = (got, want) => JSON.stringify(got) === JSON.stringify(want);
+
+async function runGeminiStagingLane() {
+  const tag = "Gemini staging lane";
+  log("running Gemini Helium/Hydrogen catalog staging lane (GEMINI-MODEL-UPGRADE-001A)…");
+  for (const rel of [GS_MIGRATION, G1_MIGRATION, GP_TREE_SCRIPT, ...GS_SUITES.map(([suite]) => suite)]) {
+    if (!existsSync(resolve(ROOT, rel))) throw new Error(`${tag}: missing ${rel}.`);
+  }
+  if (!(GS_VERSION > GS_BASELINE_VERSION)) throw new Error(`${tag}: ${GS_VERSION} is not after the checkpoint ${GS_BASELINE_VERSION}.`);
+  const stagingFile = GS_MIGRATION.split("/").pop();
+  const cutoverFile = G1_MIGRATION.split("/").pop();
+
+  // ── 1. The state Production is in: every migration before this one ────────
+  const code = await runInherit("supabase", ["db", "reset", "--local", "--no-seed", "--version", GS_BASELINE_VERSION]);
+  if (code !== 0) throw new Error(`${tag}: \`supabase db reset --version ${GS_BASELINE_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const start = await dbScalar(container,
+    "SELECT max(version) || '|' || (SELECT count(*) FROM public.ai_model_catalog) || '|' || " +
+    "(SELECT count(*) FROM public.ai_model_catalog WHERE enabled AND selectable AND reasoning_selectable) " +
+    "FROM supabase_migrations.schema_migrations;");
+  if (start !== `${GS_BASELINE_VERSION}|9|7`) {
+    throw new Error(`${tag}: the baseline is ${start}, expected ${GS_BASELINE_VERSION}|9|7 (ledger|catalog rows|open rows).`);
+  }
+  if ((await gpLedger(container)) !== `${GS_BASELINE_VERSION}|0|0`) {
+    throw new Error(`${tag}: the baseline ledger is ${await gpLedger(container)}, expected ${GS_BASELINE_VERSION}|0|0.`);
+  }
+  // The problem the push tree solves: from here a plain push applies BOTH files.
+  const plain = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "a plain dry-run");
+  if (!gpSame(plain, [stagingFile, cutoverFile])) {
+    throw new Error(`${tag}: a plain dry-run lists ${JSON.stringify(plain)}, expected the staging and the cutover.`);
+  }
+  log(`${tag}: a plain \`db push\` would apply both ${stagingFile} and ${cutoverFile}.`);
+
+  // ── 2. Populate everything the migration must not touch ───────────────────
+  // One extra account has no preference: staging must not invent one. It holds
+  // the internal-access row, as the acceptance account's owner would.
+  const users = Array.from({ length: GS_PREFS.length + 1 }, (_, i) => GS_UID(i + 1));
+  const lit = (v) => (v === null ? "NULL" : `'${v}'`);
+  const seeded = await dockerPsql(container, [
+    ...users.map((id, i) => `INSERT INTO auth.users (id, email) VALUES ('${id}','gs-${i + 1}@paperlume.test');`),
+    ...GS_PREFS.map(([model, level], i) =>
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) " +
+      `VALUES ('${users[i]}','${model}',${lit(level)});`),
+    `UPDATE public.user_entitlements SET plan = 'pro', ai_model_selection_enabled = true, ai_monthly_quota = 100 WHERE user_id IN ('${users[3]}','${users[11]}');`,
+    "INSERT INTO public.usage_counters (user_id, feature, period_type, period_start, used, reserved) VALUES " +
+      `('${users[3]}','ai_analysis','lifetime','2026-01-01T00:00:00Z',7,0), ('${users[11]}','ai_analysis','monthly','2026-12-01T00:00:00Z',41,1);`,
+    `INSERT INTO public.usage_credits (user_id, source, quantity_granted, quantity_remaining) VALUES ('${users[11]}','manual_grant',50,12);`,
+    `INSERT INTO public.internal_user_access (user_id, role, ai_quota_exempt) VALUES ('${users[14]}','owner',false);`,
+    "INSERT INTO public.ai_provider_usage_events (occurred_at, user_id, telemetry_version, operation, provider, provider_model, " +
+      "model_selection_source, reasoning_source, resolved_reasoning_level, provider_outcome, provider_attempts, operation_outcome, " +
+      "usage_status, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens, " +
+      "provider_total_tokens, has_unmodeled_usage, cost_status, list_price_estimate_usd, price_record_id, input_usd_per_mtok, " +
+      "cached_input_usd_per_mtok, cache_write_input_usd_per_mtok, output_usd_per_mtok) VALUES " +
+      // The models being replaced — a manual run, a system-default run and a
+      // stopped one recorded without an amount — and a Claude 5.6 run.
+      `('2026-12-22T12:00:00Z','${users[3]}',1,'analyze','google','gemini-3.6-flash','user_preference','manual','high','completed',1,'succeeded',` +
+      "'reported',1000,0,NULL,200,50,1200,false,'estimated',0.0015,'google/gemini-3.6-flash@2026-09-13',0.75,0.075,NULL,3.75), " +
+      `('2026-12-22T12:00:00Z','${users[14]}',1,'suggest','google','gemini-3.8-flash','system_default','automatic','medium','completed',1,'succeeded',` +
+      "'reported',1000,0,NULL,200,50,1200,false,'estimated',0.0015,'google/gemini-3.8-flash@2026-09-13',0.75,0.075,NULL,3.75), " +
+      `('2026-12-23T12:00:00Z','${users[1]}',1,'analyze','google','gemini-3.5-flash','user_preference','manual','minimal','incomplete_response',1,'failed',` +
+      "'reported',520,0,NULL,0,0,520,false,'unpriced',NULL,NULL,NULL,NULL,NULL,NULL), " +
+      `('2026-12-24T12:00:00Z','${users[11]}',1,'suggest','anthropic','claude-opus-5-6','user_preference','manual','xhigh','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.008,'anthropic/claude-opus-5-6@2026-12-23',4.00,0.20,NULL,20.00);",
+  ].join("\n"));
+  if (seeded.code !== 0) throw new Error(`${tag}: seeding failed: ${seeded.err.trim() || "(no stderr)"}`);
+
+  // ── 3. Refusal controls, on that populated baseline ───────────────────────
+  // Each one restores it, proved fact by fact, so one reset serves them all.
+  for (const c of GS_REFUSAL_CASES) await runGeminiStagingRefusalControl(container, c);
+
+  // ── 4. The real file, through the real CLI path ───────────────────────────
+  const before = await gsState(container);
+  for (const table of C56_TABLES) {
+    if (before.some((line) => line.startsWith(`rows|${table}|0|`))) {
+      throw new Error(`${tag}: public.${table} is empty, so "unchanged" would prove nothing about it.`);
+    }
+  }
+  if (!before.includes("staged|0")) throw new Error(`${tag}: a Gemini Helium or Hydrogen row exists before the migration.`);
+  const dir = mkdtempSync(join(tmpdir(), "e2e-local-push-tree-"));
+  let after;
+  try {
+    // The tree through the staging: the repository's files up to it, byte for
+    // byte, and a dry-run through it lists the staging alone.
+    const tree = join(dir, "staging");
+    const built = await runCapture(process.execPath, [resolve(ROOT, GP_TREE_SCRIPT), "--through", GS_VERSION, "--out", tree]);
+    if (built.code !== 0) throw new Error(`${tag}: the push tree could not be built:\n${c6Tail(built)}`);
+    const want = readdirSync(resolve(ROOT, "supabase/migrations"))
+      .filter((f) => /^\d{14}_.+\.sql$/.test(f) && f.slice(0, 14) <= GS_VERSION).sort();
+    const got = readdirSync(join(tree, "supabase", "migrations")).sort();
+    if (!gpSame(got, want) || got.includes(cutoverFile)) {
+      throw new Error(`${tag}: the tree holds ${got.length} migration file(s), not the ${want.length} up to ${GS_VERSION}.`);
+    }
+    for (const f of [...want.map((m) => `migrations/${m}`), "config.toml"]) {
+      if (!readFileSync(join(tree, "supabase", f)).equals(readFileSync(resolve(ROOT, "supabase", f)))) {
+        throw new Error(`${tag}: supabase/${f} in the tree is not byte-identical to the repository's.`);
+      }
+    }
+    const treeList = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", tree]), tag, "a dry-run through the tree");
+    if (!gpSame(treeList, [stagingFile])) throw new Error(`${tag}: the tree's dry-run lists ${JSON.stringify(treeList)}, expected the staging alone.`);
+    if ((await gpLedger(container)) !== `${GS_BASELINE_VERSION}|0|0`) throw new Error(`${tag}: a dry-run changed the ledger.`);
+
+    // The push Production runs, here onto the populated database.
+    const pushed = await runCapture("supabase", ["db", "push", "--local", "--workdir", tree, "--yes"]);
+    if (pushed.code !== 0) throw new Error(`${tag}: \`db push --workdir <tree>\` failed on the populated database:\n${c6Tail(pushed)}`);
+    if ((await gpLedger(container)) !== `${GS_VERSION}|1|0`) {
+      throw new Error(`${tag}: after the tree's push the ledger is ${await gpLedger(container)}, expected ${GS_VERSION}|1|0 (the staging, and nothing after it).`);
+    }
+    after = await gsState(container);
+    if (!after.includes("staged|2")) throw new Error(`${tag}: the migration did not stage exactly two rows.`);
+    const stagedRows = await dbScalar(container, GS_STAGED_ROWS_SQL);
+    if (stagedRows !== GS_STAGED_ROWS) throw new Error(`${tag}: the staged rows are\n  ${stagedRows}\nexpected\n  ${GS_STAGED_ROWS}`);
+    assertGsSame("staging changed something other than the two new rows.", c56Without(before, "staged"), c56Without(after, "staged"));
+    log(`${tag}: \`db push --workdir <tree>\` applied ${stagingFile} alone — two rows added, closed; nine catalog rows, ` +
+      `${GS_PREFS.length} preferences, entitlements, counters, credits, internal access, telemetry, RLS, grants, triggers and functions unchanged.`);
+
+    // Negative control: a tree built through the cutover would push it, so the
+    // tree's stop, not something else, kept the cutover out.
+    const wide = join(dir, "through-cutover");
+    const wideBuilt = await runCapture(process.execPath, [resolve(ROOT, GP_TREE_SCRIPT), "--through", G1_VERSION, "--out", wide]);
+    if (wideBuilt.code !== 0) throw new Error(`${tag}: the control tree could not be built:\n${c6Tail(wideBuilt)}`);
+    const wideList = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", wide]), tag, "the control tree's dry-run");
+    if (!gpSame(wideList, [cutoverFile])) {
+      throw new Error(`${tag}: a tree through ${G1_VERSION} would push ${JSON.stringify(wideList)}, expected the cutover — so the stop proves nothing.`);
+    }
+    log(`${tag}: control — a tree built through ${G1_VERSION} would push the cutover, so the tree's stop is what kept it out.`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  for (const [suitePath, sha256] of GS_SUITES) {
+    const suite = await runCheckpointSuite(suitePath, sha256);
+    if (!suite.passed) {
+      throw new Error(`${tag}: ${suitePath} fails against the populated database ` +
+        `(${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
+    }
+  }
+
+  // ── 5. The cutover's own push, refused while a Flash preference is saved ──
+  // A plain dry-run now lists the cutover alone. Pushed onto this database,
+  // where eight saved preferences still name a Flash model, the real CLI path
+  // refuses it by its aggregate and records and changes nothing.
+  const rest = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "the later plain dry-run");
+  if (!gpSame(rest, [cutoverFile])) throw new Error(`${tag}: after the staging, a plain dry-run lists ${JSON.stringify(rest)}, expected the cutover alone.`);
+  const refused = await runCapture("supabase", ["db", "push", "--local", "--yes"]);
+  const flashRefusal = G1_FLASH_REFUSAL(8,
+    `${G1_F35} at Automatic: 1, ${G1_F35} at minimal: 1, ${G1_F36} at Automatic: 1, ${G1_F36} at high: 1, ` +
+    `${G1_F37} at Automatic: 1, ${G1_F37} at low: 1, ${G1_F38} at Automatic: 1, ${G1_F38} at medium: 1`);
+  if (refused.code === 0) throw new Error(`${tag}: the cutover's plain push succeeded while Flash preferences were saved.`);
+  if (!flashRefusal.test(`${refused.out}\n${refused.err}`)) {
+    throw new Error(`${tag}: the cutover's plain push failed, but not with the Flash-preference refusal:\n${c6Tail(refused)}`);
+  }
+  if ((await gpLedger(container)) !== `${GS_VERSION}|1|0`) {
+    throw new Error(`${tag}: the refused push left the ledger at ${await gpLedger(container)}, expected ${GS_VERSION}|1|0.`);
+  }
+  assertGsSame("the refused cutover push changed something.", after, await gsState(container));
+  log(`${tag}: a plain dry-run then lists the cutover alone, and its push is refused while eight saved preferences name a Flash model — nothing recorded, nothing changed.`);
+
+  log(`${tag} OK: ${GS_REFUSAL_CASES.length} refusal controls; a plain push would apply both files, the tree pushes the staging alone ` +
+    "onto the populated database exactly, a tree through the cutover would push it, the cutover's own push is refused while a " +
+    "Flash preference is saved, and suite 038 passes.");
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GEMINI-MODEL-UPGRADE-001A — populated Gemini cutover, raced, and its
+// reviewed reversal
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Suite 039 pins the catalog 20261224231518 leaves. A replay against an empty
+// database cannot show the rest: that the cutover moves no preference and
+// writes nothing but six catalog rows; that it refuses, by name and before any
+// write, a Flash preference (the manager decision of §19.5), drift, and every
+// structural precondition; that a failure after a write rolls the whole
+// transaction back; that callers of all four preference RPCs racing the commit
+// end on an open model — the C62 guard refusing every stale Flash save; and
+// that the reversal in supabase/rollbacks/ does the same in the other
+// direction, moving every preference saved on Helium or Hydrogen since. This
+// lane resets once to 20261224230609 — the state the staged push leaves —
+// seeds every shape, including the operator-written canary preferences on the
+// staged rows, and runs it all. The guard's own stale-save demonstration is
+// the Claude 5.6 lane's (C6-GUARD); this lane relies on it, unchanged.
+//
+// As in that lane, most refusal controls run the file through psql inside a
+// transaction that is never committed; the two forward controls that fail
+// AFTER the block has written run through the CLI; the reversal's after-write
+// control runs it in autocommit, as an operator would.
+const G1_MIGRATION = "supabase/migrations/20261224231518_cutover_gemini_helium_hydrogen_catalog_models.sql";
+const G1_REVERSE = "supabase/rollbacks/20261224231518_reverse_gemini_helium_hydrogen_catalog_cutover.sql";
+const G1_BASELINE_VERSION = "20261224230609";
+const G1_VERSION = G1_MIGRATION.split("/").pop().split("_")[0];
+const G1_SUITE = "supabase/tests/database/039_gemini_helium_hydrogen_catalog_cutover.test.sql";
+const G1_REVERSED_SUITE = "supabase/tests/rollback_checks/20261224231518_gemini_cutover_reversed.test.sql";
+const G1_UID = (n) => `ce3b0000-0000-0000-0000-0000000000${String(n).padStart(2, "0")}`;
+const G1_PAPER = "ce3ba000-0000-0000-0000-000000000001";
+const G1_PROJECT = "ce3bb000-0000-0000-0000-000000000001";
+const G1_TAG = "ce3bc000-0000-0000-0000-000000000001";
+const G1_HE = "google/gemini-helium";
+const G1_HY = "google/gemini-4-hydrogen";
+const G1_F35 = "google/gemini-3.5-flash";
+const G1_F36 = "google/gemini-3.6-flash";
+const G1_F37 = "google/gemini-3.7-flash";
+const G1_F38 = "google/gemini-3.8-flash";
+const G1_S56 = "anthropic/claude-sonnet-5-6";
+const G1_O56 = "anthropic/claude-opus-5-6";
+const G1_SOL = "openai/gpt-6.2-sol";
+const G1_REVERSE_MAP = { [G1_HE]: G1_F36, [G1_HY]: G1_F38 };
+const G1_GATE_KEY = 918273661;    // the ledger gate's advisory key, distinct from SOL_GATE_KEY and C6's.
+const G1_REVERSE_KEY = 918273662; // holds the reversal's transaction open for its callers.
+const G1_GATE_MS = 30000;
+const G1_FORWARD_DONE = /gemini_model_upgrade_001a: cutover complete/;
+const G1_REVERSE_DONE = /gemini_model_upgrade_001a_reverse: reversal complete/;
+/** A refusal, matched as the exact text the file raises. */
+const g1Exact = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+
+/**
+ * Users 01–08: preferences the cutover must leave byte-identical — the other
+ * providers, and operator-written canary preferences on the two staged rows
+ * (C43), at Automatic, at the lowest level each lists and at xhigh.
+ */
+const G1_UNRELATED = [
+  [1, G1_S56, null],
+  [2, G1_O56, "max"],
+  [3, G1_SOL, "xhigh"],
+  [4, G1_SOL, null],
+  [5, G1_HE, "minimal"],
+  [6, G1_HE, "xhigh"],
+  [7, G1_HY, null],
+  [8, G1_HY, "xhigh"],
+];
+/** Users 09–12 have no preference, and must not gain one. */
+const G1_NO_PREF = [9, 10, 11, 12];
+/** User 32 holds a level Helium does not list, and moves to Helium after the cutover. */
+const G1_LATE_SEEDED = [[32, G1_O56, "max"]];
+
+/**
+ * The callers racing the cutover (users 21–28), across all four preference
+ * RPCs, each started while the migration holds its locks uncommitted. A stale
+ * save of a Flash model — validated while it was open — fails at the C62
+ * guard (23514) after the commit, whatever the caller held before.
+ */
+const G1_RACERS = [
+  {
+    n: 21, start: [G1_S56, "high"], what: "a Gemini 3.6 Flash save over a saved Claude Sonnet 5.6 preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_F36}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: `${G1_S56}:high`,
+  },
+  {
+    n: 22, start: null, what: "a Gemini 3.8 Flash save by an account with no preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_F38}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: "NO_ROW",
+  },
+  {
+    n: 23, start: [G1_HE, "minimal"], what: "an xhigh save on an operator-written Gemini Helium preference",
+    sql: "SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')",
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "",
+    result: "ok", final: `${G1_HE}:xhigh`,
+  },
+  {
+    n: 24, start: [G1_O56, "low"], what: "choosing Gemini Helium before the commit",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_HE}')`,
+    waitsOn: null, catalog: null,
+    result: "model_not_selectable", final: `${G1_O56}:low`,
+  },
+  {
+    n: 25, start: [G1_HY, "low"], what: "clearing an operator-written Gemini Hydrogen preference",
+    sql: "SELECT reason FROM public.clear_current_user_ai_model()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: "NO_ROW",
+  },
+  {
+    n: 26, start: [G1_HE, "high"], what: "returning an operator-written Gemini Helium preference to Automatic",
+    sql: "SELECT reason FROM public.clear_current_user_ai_reasoning()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: `${G1_HE}:AUTOMATIC`,
+  },
+  {
+    n: 27, start: [G1_SOL, "xhigh"], what: "a save to another open model, made in the window",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_S56}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ok", final: `${G1_S56}:xhigh`,
+  },
+  {
+    n: 28, start: [G1_HE, "minimal"], what: "a Gemini 3.5 Flash save over an operator-written Gemini Helium preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_F35}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: `${G1_HE}:minimal`,
+  },
+];
+
+/** The callers racing the reversal (users 41–46), each started while it holds its locks uncommitted. */
+const G1_REVERSE_RACERS = [
+  {
+    n: 41, start: [G1_HE, "high"], what: "a Gemini Helium save over a saved Gemini Helium preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_HE}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: `${G1_F36}:high`,
+  },
+  {
+    n: 42, start: null, what: "a Gemini Hydrogen save by an account with no preference",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_HY}')`,
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "AccessShareLock",
+    result: "ERR:23514", final: "NO_ROW",
+  },
+  {
+    n: 43, start: [G1_HY, "low"], what: "a reasoning save on a Gemini Hydrogen preference",
+    sql: "SELECT reason FROM public.set_current_user_ai_reasoning('high')",
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "",
+    result: "ok", final: `${G1_F38}:high`,
+  },
+  {
+    n: 44, start: [G1_S56, null], what: "choosing Gemini 3.6 Flash before the reversal commits",
+    sql: `SELECT reason FROM public.set_current_user_ai_model('${G1_F36}')`,
+    waitsOn: null, catalog: null,
+    result: "model_disabled", final: `${G1_S56}:AUTOMATIC`,
+  },
+  {
+    n: 45, start: [G1_HE, "medium"], what: "clearing a Gemini Helium preference",
+    sql: "SELECT reason FROM public.clear_current_user_ai_model()",
+    waitsOn: "user_ai_preferences:RowExclusiveLock", catalog: "",
+    result: "ok", final: "NO_ROW",
+  },
+  {
+    n: 46, start: [G1_HY, "medium"], what: "an xhigh save on a Gemini Hydrogen preference the reversal moves to 3.8 Flash",
+    sql: "SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')",
+    waitsOn: "user_ai_preferences:RowShareLock", catalog: "",
+    result: "reasoning_level_not_supported", final: `${G1_F38}:medium`,
+  },
+];
+const G1_RACER_LIST = [...G1_RACERS, ...G1_REVERSE_RACERS].map((r) => `'${G1_UID(r.n)}'`).join(",");
+
+/**
+ * The Claude 5.6 cutover lane's state, one fact per line (C6_STATE_SQL's shape,
+ * over the same tables): whole preference and catalog rows ending in
+ * created_at|updated_at — the racers' preferences left out, each checked on its
+ * own — every other table fingerprinted, then the structure both files rely
+ * on, every foreign key into the catalog, every public function's body and
+ * grants, and any trigger on the migration ledger.
+ */
+const G1_STATE_SQL = [
+  "SELECT 'pref|' || p.user_id || '|' || p.preferred_model_id || '|' || COALESCE(p.preferred_reasoning_level, 'AUTOMATIC') " +
+    `|| '|' || p.created_at || '|' || p.updated_at FROM public.user_ai_preferences p WHERE p.user_id NOT IN (${G1_RACER_LIST});`,
+  "SELECT 'cat|' || c.id || '|' || c.provider || '|' || c.provider_model || '|' || c.display_name || '|' || c.enabled " +
+    "|| '|' || c.selectable || '|' || c.reasoning_selectable || '|' || c.sort_order || '|' || array_to_string(c.reasoning_levels, ',') " +
+    "|| '|' || c.auto_analyze_reasoning_level || '|' || c.auto_suggest_reasoning_level || '|' || c.created_at || '|' || c.updated_at " +
+    "FROM public.ai_model_catalog c;",
+  ...C6_TABLES.flatMap((t) => [
+    `SELECT 'rows|${t}|' || count(*) || '|' || md5(COALESCE(string_agg(x::text, '|' ORDER BY x::text), '')) FROM ${t} x;`,
+    `SELECT 'core|${t}|' || count(*) || '|' || md5(COALESCE(string_agg(j, '|' ORDER BY j), '')) ` +
+      `FROM (SELECT (to_jsonb(x) - 'created_at' - 'updated_at')::text AS j FROM ${t} x) s;`,
+  ]),
+  ...["ai_model_catalog", "user_ai_preferences"].flatMap((table) => [
+    `SELECT 'rel|${table}|' || relrowsecurity || '|' || relforcerowsecurity || '|' || COALESCE(relacl::text, '') ` +
+      `FROM pg_class WHERE oid = 'public.${table}'::regclass;`,
+    `SELECT 'pol|${table}|' || polname || '|' || md5(p::text) FROM pg_policy p WHERE polrelid = 'public.${table}'::regclass;`,
+    `SELECT 'def|${table}|' || a.attname || '|' || pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d ` +
+      `JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.${table}'::regclass;`,
+    `SELECT 'trg|${table}|' || tgname || '|' || tgenabled::text || '|' || tgtype || '|' || tgfoid::regprocedure::text ` +
+      `FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'public.${table}'::regclass;`,
+    `SELECT 'con|${table}|' || conname || '|' || pg_get_constraintdef(oid) || '|' || condeferrable || '|' || convalidated ` +
+      `FROM pg_constraint WHERE conrelid = 'public.${table}'::regclass;`,
+  ]),
+  "SELECT 'ref|' || conrelid::regclass::text || '|' || conname || '|' || pg_get_constraintdef(oid) " +
+    "FROM pg_constraint WHERE contype = 'f' AND confrelid = 'public.ai_model_catalog'::regclass;",
+  "SELECT 'fn|' || p.oid::regprocedure || '|' || md5(pg_get_functiondef(p.oid)) || '|' || COALESCE(p.proacl::text, '') " +
+    "FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f';",
+  "SELECT 'ledger-trigger|' || tgname FROM pg_trigger " +
+    "WHERE NOT tgisinternal AND tgrelid = 'supabase_migrations.schema_migrations'::regclass;",
+].join("\n");
+
+async function g1State(container) {
+  const r = await dockerPsql(container, G1_STATE_SQL);
+  if (r.code !== 0) throw new Error(`Gemini cutover lane: state capture failed: ${r.err.trim() || "(no stderr)"}`);
+  const lines = r.out.split("\n").map((line) => line.trim()).filter(Boolean).sort();
+  for (const kind of ["pref", "cat", "rows", "core", "rel", "pol", "def", "trg", "con", "ref", "fn"]) {
+    if (!lines.some((line) => line.startsWith(`${kind}|`))) {
+      throw new Error(`Gemini cutover lane: the state capture returned no "${kind}" line.`);
+    }
+  }
+  return lines;
+}
+
+/** Throws naming every line that differs. */
+function assertG1Same(label, before, after) {
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  if (gone.length > 0 || came.length > 0 || before.length !== after.length) {
+    throw new Error(`Gemini cutover lane: ${label}\n  before: ${gone.join(" ; ") || "none"}\n  after:  ${came.join(" ; ") || "none"}`);
+  }
+}
+
+const G1_FLASH_REFUSAL = (count, text) => g1Exact(
+  `gemini_model_upgrade_001a: ${count} saved preference(s) name a Gemini Flash model (${text}); this cutover moves no ` +
+  "preference — a mapping needs a manager decision (docs/deployment.md §19.5)");
+
+/**
+ * Forward refusal controls. Each injects ONE unreviewed state and the file must
+ * refuse it by name; none may reach the success NOTICE.
+ */
+const G1_REFUSAL_CASES = [
+  {
+    id: "G1-NC1", what: "one saved Gemini 3.5 Flash preference",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${G1_UID(9)}','${G1_F35}',NULL);`,
+    refusal: G1_FLASH_REFUSAL(1, `${G1_F35} at Automatic: 1`),
+  },
+  {
+    // The aggregate an operator reports: counts by model and level, no account.
+    id: "G1-NC2", what: "saved preferences on all four Flash models, one moved there from Claude",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${G1_UID(9)}','${G1_F38}','high'), ('${G1_UID(10)}','${G1_F36}','minimal'), ` +
+      `('${G1_UID(11)}','${G1_F38}','high'), ('${G1_UID(12)}','${G1_F35}',NULL);\n` +
+      `UPDATE public.user_ai_preferences SET preferred_model_id = '${G1_F37}', preferred_reasoning_level = 'low' WHERE user_id = '${G1_UID(1)}';`,
+    refusal: G1_FLASH_REFUSAL(5,
+      `${G1_F35} at Automatic: 1, ${G1_F36} at minimal: 1, ${G1_F37} at low: 1, ${G1_F38} at high: 2`),
+  },
+  {
+    id: "G1-NC3", what: "a missing Gemini 3.7 Flash row",
+    inject: `DELETE FROM public.ai_model_catalog WHERE id = '${G1_F37}';`,
+    refusal: /the Gemini 3\.7 Flash row to retire is missing/,
+  },
+  {
+    id: "G1-NC4", what: "a Gemini 3.8 Flash row already closed to users",
+    inject: `UPDATE public.ai_model_catalog SET selectable = false WHERE id = '${G1_F38}';`,
+    refusal: /the Gemini 3\.8 Flash row to retire is not in its exact reviewed state/,
+  },
+  {
+    id: "G1-NC5", what: "a staged Gemini Helium row already opened to users",
+    inject: `UPDATE public.ai_model_catalog SET selectable = true WHERE id = '${G1_HE}';`,
+    refusal: /the staged Gemini Helium row is not in its exact reviewed state/,
+  },
+  {
+    id: "G1-NC6", what: "a staged Gemini Hydrogen row that lists minimal",
+    inject: `UPDATE public.ai_model_catalog SET reasoning_levels = ARRAY['minimal','low','medium','high','xhigh'] WHERE id = '${G1_HY}';`,
+    refusal: /the staged Gemini Hydrogen row is not in its exact reviewed state/,
+  },
+  {
+    id: "G1-NC7", what: "the Gemini Hydrogen wire model under a second id",
+    inject: `UPDATE public.ai_model_catalog SET provider_model = 'gemini-4-hydrogen-old' WHERE id = '${G1_HY}';\n` +
+      `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/hydrogen-next','google','gemini-4-hydrogen',` +
+      "'Hydrogen next',true,false,95,ARRAY['low','medium'],'low','medium',false);",
+    refusal: /2 rows name the staged Gemini Hydrogen row; expected exactly one/,
+  },
+  {
+    id: "G1-NC8", what: "an unexpected twelfth catalog row",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash',` +
+      "'Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);",
+    refusal: /catalog holds 12 row\(s\); expected exactly the 11 reviewed rows/,
+  },
+  {
+    id: "G1-NC9", what: "a drifted unrelated row (Claude Opus 5.6 relabelled)",
+    inject: `UPDATE public.ai_model_catalog SET display_name = 'Claude Opus 5.6 (drifted)' WHERE id = '${G1_O56}';`,
+    refusal: /the five other catalog rows are not in their exact reviewed state \(4 of 5\)/,
+  },
+  {
+    // The table's CHECK admits the whole canonical vocabulary; no setter could
+    // have saved this, and the file refuses the state rather than repair it.
+    id: "G1-NC10", what: "a GPT-6.2 Sol preference at a level the row does not list",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${G1_UID(9)}','${G1_SOL}','minimal');`,
+    refusal: /1 preference\(s\) carry a level their model does not list; refusing to run against that state/,
+  },
+  {
+    id: "G1-NC11", what: "an operator canary preference on Gemini Hydrogen at minimal, which it does not list",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${G1_UID(10)}','${G1_HY}','minimal');`,
+    refusal: /1 preference\(s\) carry a level their model does not list; refusing to run against that state/,
+  },
+  {
+    id: "G1-NC12", what: "a preference foreign key that cascades",
+    inject: "ALTER TABLE public.user_ai_preferences DROP CONSTRAINT user_ai_preferences_preferred_model_id_fkey;\n" +
+      "ALTER TABLE public.user_ai_preferences ADD CONSTRAINT user_ai_preferences_preferred_model_id_fkey " +
+      "FOREIGN KEY (preferred_model_id) REFERENCES public.ai_model_catalog(id) ON UPDATE CASCADE;",
+    refusal: /the preference foreign key is not the reviewed NO ACTION, immediate, validated key on preferred_model_id/,
+  },
+  {
+    id: "G1-NC13", what: "a second foreign key from preferences to the catalog",
+    inject: "ALTER TABLE public.user_ai_preferences ADD CONSTRAINT lane_g1_nc13 " +
+      "FOREIGN KEY (preferred_model_id) REFERENCES public.ai_model_catalog(id);",
+    refusal: /2 foreign key\(s\) run from user_ai_preferences to the catalog; expected exactly one/,
+  },
+  {
+    id: "G1-NC14", what: "a disabled catalog updated_at trigger",
+    inject: "ALTER TABLE public.ai_model_catalog DISABLE TRIGGER update_ai_model_catalog_updated_at;",
+    refusal: /the updated_at triggers are not the two reviewed, enabled BEFORE UPDATE triggers/,
+  },
+  {
+    id: "G1-NC15", what: "a replaced preference guard",
+    inject: `CREATE OR REPLACE FUNCTION public.${C6_GUARD}() RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER ` +
+      "SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$;",
+    refusal: /the preference guard function is missing or is not the one 20261224120807 created/,
+  },
+  {
+    id: "G1-NC16", what: "a disabled preference guard",
+    inject: `ALTER TABLE public.user_ai_preferences DISABLE TRIGGER ${C6_GUARD};`,
+    refusal: /the preference guard trigger is not the reviewed, enabled BEFORE INSERT OR UPDATE OF preferred_model_id row trigger/,
+  },
+  {
+    id: "G1-NC17", what: "an unreviewed trigger on saved preferences",
+    inject: "CREATE FUNCTION lane_g1.nc17() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$;\n" +
+      "CREATE TRIGGER lane_g1_nc17 BEFORE UPDATE ON public.user_ai_preferences FOR EACH ROW EXECUTE FUNCTION lane_g1.nc17();",
+    refusal: /4 trigger\(s\) on the two tables; expected the two updated_at triggers and the preference guard/,
+  },
+  {
+    id: "G1-NC18", what: "a client role able to write saved preferences directly",
+    inject: "GRANT UPDATE ON public.user_ai_preferences TO authenticated;",
+    refusal: /the API roles' table privileges are not the reviewed SELECT-for-authenticated-only posture/,
+  },
+  {
+    id: "G1-NC19", what: "a second policy, letting a client update its own saved preference",
+    inject: "CREATE POLICY lane_g1_nc19 ON public.user_ai_preferences FOR UPDATE TO authenticated USING (auth.uid() = user_id);",
+    refusal: /the policies on the two tables are not exactly one read policy each, for authenticated/,
+  },
+  {
+    id: "G1-NC20", what: "a catalog whose row-level security is no longer forced",
+    inject: "ALTER TABLE public.ai_model_catalog NO FORCE ROW LEVEL SECURITY;",
+    refusal: /row-level security is not enabled and forced on both tables/,
+  },
+  {
+    id: "G1-NC21", what: "an unreviewed catalog column",
+    inject: "ALTER TABLE public.ai_model_catalog ADD COLUMN lane_g1_note text;",
+    refusal: /public\.ai_model_catalog does not have exactly the reviewed columns/,
+  },
+  {
+    id: "G1-NC22", what: "an unreviewed preference column",
+    inject: "ALTER TABLE public.user_ai_preferences ADD COLUMN lane_g1_note text;",
+    refusal: /public\.user_ai_preferences does not have exactly the reviewed columns/,
+  },
+  {
+    id: "G1-NC23", what: "a transaction that is not read committed",
+    begin: "BEGIN ISOLATION LEVEL REPEATABLE READ;", inject: "",
+    refusal: /transaction isolation is repeatable read; this cutover is reviewed under read committed/,
+  },
+  {
+    id: "G1-NC24", what: "the block run without the file's timeouts",
+    inject: "", text: c6WithoutTimeouts,
+    refusal: /the file's timeouts are not in effect/,
+  },
+  {
+    id: "G1-NC25", what: "a session in replica mode, where neither the foreign key nor the guard fires",
+    inject: "SET LOCAL session_replication_role = replica;",
+    refusal: /session_replication_role is replica; the foreign key and triggers must fire/,
+  },
+  {
+    id: "G1-NC26", what: "a ledger that already records the cutover",
+    inject: `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('${G1_VERSION}','lane_g1_nc26');`,
+    refusal: new RegExp(`migration ${G1_VERSION} is already recorded in the migration ledger; cutting over again needs a new reviewed migration`),
+  },
+];
+
+/** Reversal refusal controls, on the populated cut-over database. */
+const G1_REVERSE_REFUSAL_CASES = [
+  {
+    id: "G1R-NC1", what: "a Gemini Hydrogen preference at minimal, which Gemini 3.8 Flash does not list",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${G1_UID(9)}','${G1_HY}','minimal');`,
+    refusal: g1Exact("gemini_model_upgrade_001a_reverse: 1 Gemini Helium or Gemini Hydrogen preference(s) carry a level the Flash " +
+      `target does not list (${G1_HY} at minimal: 1); refusing to normalize, reset or drop it`),
+  },
+  {
+    id: "G1R-NC2", what: "a drifted open Gemini Hydrogen row",
+    inject: `UPDATE public.ai_model_catalog SET display_name = 'Gemini Hydrogen (drifted)' WHERE id = '${G1_HY}';`,
+    refusal: /the open Gemini Hydrogen row is not in the exact state the cutover left/,
+  },
+  {
+    id: "G1R-NC3", what: "a retired Gemini 3.6 Flash row somebody re-enabled",
+    inject: `UPDATE public.ai_model_catalog SET enabled = true WHERE id = '${G1_F36}';`,
+    refusal: /the retired Gemini 3\.6 Flash row is not in the exact state the cutover left/,
+  },
+  {
+    id: "G1R-NC4", what: "a drifted unrelated row (Claude Sonnet 5.6 relabelled)",
+    inject: `UPDATE public.ai_model_catalog SET display_name = 'Claude Sonnet 5.6 (drifted)' WHERE id = '${G1_S56}';`,
+    refusal: /the five other catalog rows are not in their exact reviewed state \(4 of 5\)/,
+  },
+  {
+    id: "G1R-NC5", what: "a replaced preference guard",
+    inject: `CREATE OR REPLACE FUNCTION public.${C6_GUARD}() RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER ` +
+      "SET search_path = public, pg_temp AS $f$ BEGIN RETURN NEW; END $f$;",
+    refusal: /the preference guard function is missing or is not the one 20261224120807 created/,
+  },
+  {
+    id: "G1R-NC6", what: "a disabled preference guard",
+    inject: `ALTER TABLE public.user_ai_preferences DISABLE TRIGGER ${C6_GUARD};`,
+    refusal: /the preference guard trigger is not the reviewed, enabled BEFORE INSERT OR UPDATE OF preferred_model_id row trigger/,
+  },
+  {
+    id: "G1R-NC7", what: "an unreviewed trigger on saved preferences",
+    inject: "CREATE FUNCTION lane_g1.r_nc7() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$;\n" +
+      "CREATE TRIGGER lane_g1_r_nc7 BEFORE UPDATE ON public.user_ai_preferences FOR EACH ROW EXECUTE FUNCTION lane_g1.r_nc7();",
+    refusal: /4 trigger\(s\) on the two tables; expected the two updated_at triggers and the guard/,
+  },
+  {
+    id: "G1R-NC8", what: "a cutover the migration ledger does not record",
+    inject: `DELETE FROM supabase_migrations.schema_migrations WHERE version = '${G1_VERSION}';`,
+    refusal: new RegExp(`migration ${G1_VERSION} is not recorded in the migration ledger \\(0 row\\(s\\)\\)`),
+  },
+  {
+    id: "G1R-NC9", what: "a session carrying an end-user JWT",
+    inject: `SELECT set_config('request.jwt.claims', '{"sub":"${G1_UID(9)}","role":"authenticated"}', true);`,
+    refusal: /this session carries an end-user identity; run the reversal as an operator/,
+  },
+  {
+    id: "G1R-NC10", what: "the reversal block run without the file's timeouts",
+    inject: "", text: c6WithoutTimeouts,
+    refusal: /the file's timeouts are not in effect/,
+  },
+  {
+    id: "G1R-NC11", what: "an unexpected twelfth catalog row",
+    inject: `INSERT INTO public.ai_model_catalog ${CUT_CATALOG_COLS} VALUES ('google/gemini-9.9-flash','google','gemini-9.9-flash',` +
+      "'Gemini 9.9 Flash',true,true,95,ARRAY['low','medium','high'],'low','medium',true);",
+    refusal: /catalog holds 12 row\(s\); expected exactly the 11 reviewed rows/,
+  },
+  {
+    id: "G1R-NC12", what: "a GPT-6.2 Sol preference at a level the row does not list",
+    inject: "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+      `('${G1_UID(9)}','${G1_SOL}','minimal');`,
+    refusal: /1 preference\(s\) carry a level their model does not list; refusing to run against that state/,
+  },
+  {
+    id: "G1R-NC13", what: "a transaction that is not read committed",
+    begin: "BEGIN ISOLATION LEVEL REPEATABLE READ;", inject: "",
+    refusal: /transaction isolation is repeatable read; this reversal is reviewed under read committed/,
+  },
+  {
+    id: "G1R-NC14", what: "a session in replica mode",
+    inject: "SET LOCAL session_replication_role = replica;",
+    refusal: /session_replication_role is replica; the foreign key and triggers must fire/,
+  },
+];
+
+/** Run every uncommitted control against `text`; require each refusal by name and an unchanged database. */
+async function runG1UncommittedControls(container, cases, text, success) {
+  const clean = await g1State(container);
+  for (const c of cases) {
+    const r = await dockerPsql(container, c6Uncommitted(c.inject, c.text ? c.text(text) : text, c.begin));
+    const said = `${r.out}\n${r.err}`;
+    if (!/^INJECTED$/m.test(r.out)) {
+      throw new Error(`Gemini cutover lane (${c.id}): the injection of ${c.what} did not run:\n${c6Tail(r)}`);
+    }
+    if (r.code === 0 || success.test(said)) {
+      throw new Error(`Gemini cutover lane (${c.id}): the file ACCEPTED ${c.what}. It must refuse it.`);
+    }
+    if (!c.refusal.test(said)) {
+      throw new Error(`Gemini cutover lane (${c.id}): the file failed, but not with the expected refusal:\n${c6Tail(r)}`);
+    }
+    log(`${c.id} OK: refused ${c.what}, by name, before any write.`);
+  }
+  assertG1Same("an uncommitted control changed the database.", clean, await g1State(container));
+}
+
+/**
+ * The two forward controls that fail AFTER the cutover has written: a CHECK
+ * that refuses to retire Gemini 3.8 Flash (section 4, after both new rows
+ * opened) and a ledger INSERT that fails once the block is done. Through the
+ * real CLI, so what they prove is that the whole transaction rolled back and
+ * nothing was recorded.
+ */
+const G1_ROLLBACK_CASES = [
+  {
+    id: "G1-NC27", what: "a constraint that refuses to retire Gemini 3.8 Flash",
+    inject: `ALTER TABLE public.ai_model_catalog ADD CONSTRAINT lane_g1_nc27 CHECK (id <> '${G1_F38}' OR enabled);`,
+    undo: "ALTER TABLE public.ai_model_catalog DROP CONSTRAINT lane_g1_nc27;",
+    refusal: /violates check constraint \\?"lane_g1_nc27\\?"/,
+  },
+  {
+    id: "G1-NC28", what: "a ledger row that cannot be written after the cutover block",
+    inject:
+      "CREATE FUNCTION lane_g1.nc28_refuse() RETURNS trigger LANGUAGE plpgsql AS $f$\n" +
+      `BEGIN\n  IF NEW.version = '${G1_VERSION}' THEN\n` +
+      "    RAISE EXCEPTION 'lane_g1: ledger insert refused for %', NEW.version;\n  END IF;\n  RETURN NEW;\nEND\n$f$;\n" +
+      "CREATE TRIGGER lane_g1_nc28 BEFORE INSERT ON supabase_migrations.schema_migrations " +
+      "FOR EACH ROW EXECUTE FUNCTION lane_g1.nc28_refuse();",
+    undo: "DROP TRIGGER lane_g1_nc28 ON supabase_migrations.schema_migrations;\nDROP FUNCTION lane_g1.nc28_refuse();",
+    refusal: new RegExp(`lane_g1: ledger insert refused for ${G1_VERSION}`),
+  },
+];
+
+async function runG1RollbackControl(container, c) {
+  const tag = `Gemini cutover lane (${c.id})`;
+  const clean = await g1State(container);
+  const inject = await dockerPsql(container, c.inject);
+  if (inject.code !== 0) throw new Error(`${tag}: could not inject ${c.what}: ${inject.err.trim() || "(no stderr)"}`);
+  try {
+    const injected = await g1State(container);
+    const up = await migrationUpTo(G1_VERSION, { capture: true });
+    if (up.code === 0) throw new Error(`${tag}: the migration ACCEPTED ${c.what}.`);
+    if (!c.refusal.test(`${up.out}\n${up.err}`)) throw new Error(`${tag}: the migration failed, but not as expected:\n${c6Tail(up)}`);
+    const inLedger = await dbScalar(container,
+      `SELECT count(*)::text FROM supabase_migrations.schema_migrations WHERE version = '${G1_VERSION}';`);
+    if (inLedger !== "0") throw new Error(`${tag}: the failed migration is in the ledger.`);
+    assertG1Same(`(${c.id}) the failed migration did not roll back completely.`, injected, await g1State(container));
+    log(`${c.id} OK: with ${c.what}, the migration failed after writing and rolled back whole — not in the ledger.`);
+  } finally {
+    const undo = await dockerPsql(container, c.undo);
+    if (undo.code !== 0) throw new Error(`${tag}: could not remove the injected state: ${undo.err.trim() || "(no stderr)"}`);
+  }
+  assertG1Same(`(${c.id}) the control's clean-up did not restore the baseline.`, c6Timeless(clean), c6Timeless(await g1State(container)));
+}
+
+/** Lock contention, as in the Claude 5.6 lane, with the file run uncommitted through psql. */
+const G1_LOCK_CASES = [
+  {
+    id: "G1-NC29", what: "a preference row held FOR UPDATE by an open transaction",
+    hold: `SELECT 'HELD=' || user_id FROM public.user_ai_preferences WHERE user_id = '${G1_UID(1)}' FOR UPDATE;`,
+    seen: "user_ai_preferences:ExclusiveLock|",
+  },
+  {
+    id: "G1-NC30", what: "the catalog held in ROW EXCLUSIVE mode by an open transaction",
+    hold: "LOCK TABLE public.ai_model_catalog IN ROW EXCLUSIVE MODE;\nSELECT 'HELD=catalog';",
+    seen: "ai_model_catalog:ExclusiveLock|user_ai_preferences",
+  },
+];
+
+async function runG1LockControl(container, c, text) {
+  const tag = `Gemini cutover lane (${c.id})`;
+  const clean = await g1State(container);
+  let holder = null;
+  let attempt = null;
+  try {
+    holder = spawnDockerPsql(container);
+    holder.child.stdin.write(`SELECT 'PID=' || pg_backend_pid();\nBEGIN;\n${c.hold}\n`);
+    await waitUntil(() => /HELD=/.test(holder.readOut()), PROBE_WORKER_MS, `${tag}: the holder never took its lock.`);
+    const holderPid = plPid(holder.readOut());
+    if (holderPid === null) throw new Error(`${tag}: the holder never reported its pid.`);
+    const started = Date.now();
+    let done = null;
+    attempt = dockerPsql(container, `BEGIN;\n${text}\nROLLBACK;\n`).then((r) => (done = r));
+    let seen = "";
+    await waitUntil(async () => {
+      if (done) return true;
+      seen = await dbScalar(container,
+        "SELECT COALESCE((SELECT l.relation::regclass::text || ':' || l.mode || '|' || " +
+        "COALESCE((SELECT string_agg(h.relation::regclass::text, ',' ORDER BY h.relation::regclass::text) " +
+        "FROM pg_locks h WHERE h.pid = l.pid AND h.granted AND h.locktype = 'relation' AND h.mode = 'ExclusiveLock'), '') " +
+        `FROM pg_locks l WHERE NOT l.granted AND l.locktype = 'relation' AND ${holderPid} = ANY (pg_blocking_pids(l.pid)) LIMIT 1), '');`);
+      return seen !== "";
+    }, G1_GATE_MS, `${tag}: the file was never seen waiting on the held lock.`);
+    const r = await withTimeout(attempt, G1_GATE_MS, `${tag} attempt`);
+    attempt = null;
+    const ms = Date.now() - started;
+    if (seen !== c.seen) throw new Error(`${tag}: the file waited as "${seen}", expected "${c.seen}" (waiting lock|EXCLUSIVE locks held).`);
+    if (r.code === 0) throw new Error(`${tag}: the file ran despite ${c.what}.`);
+    if (!/canceling statement due to lock timeout/.test(`${r.out}\n${r.err}`)) {
+      throw new Error(`${tag}: the file failed, but not on its lock_timeout:\n${c6Tail(r)}`);
+    }
+    if (ms < 5000 || ms > 14000) throw new Error(`${tag}: it gave up after ${ms} ms; the file's lock_timeout is 5 s.`);
+    assertG1Same(`(${c.id}) the timed-out file changed something.`, clean, await g1State(container));
+    log(`${c.id} OK: with ${c.what}, the file waited on ${seen.split("|")[0]} and gave up after ${ms} ms — nothing changed.`);
+  } finally {
+    if (holder) {
+      try { holder.child.stdin.write("ROLLBACK;\n"); holder.child.stdin.end(); } catch { /* noop */ }
+      try { await withTimeout(holder.done, PROBE_KILL_WAIT_MS, `${c.id} holder exit`); } catch { await killPsql(holder); }
+    }
+    if (attempt) { try { await withTimeout(attempt, G1_GATE_MS, `${c.id} attempt`); } catch { /* reported above */ } }
+  }
+}
+
+/**
+ * Start each racer in the window a blocker (`blockerPid`) holds both EXCLUSIVE
+ * locks uncommitted; require every one to be blocked exactly as stated (or, for
+ * a `waitsOn: null` caller, to return in the window); return their handles.
+ */
+async function startG1Racers(container, racers, blockerPid, tag) {
+  const started = [];
+  for (const r of racers) {
+    const h = spawnDockerPsql(container);
+    h.child.stdin.write(solSessionSql(G1_UID(r.n)) + solCallSql("OUTCOME", r.sql) + "SELECT 'DONE';\n");
+    h.child.stdin.end();
+    started.push({ r, h });
+  }
+  for (const { r, h } of started) {
+    await waitUntil(() => plPid(h.readOut()) !== null, PROBE_WORKER_MS, `${tag}: the caller making ${r.what} never reported its pid.`);
+    const pid = plPid(h.readOut());
+    if (r.waitsOn === null) {
+      await waitUntil(() => /OUTCOME=/.test(h.readOut()), PROBE_WORKER_MS, `${tag}: ${r.what} did not return in the window.`);
+      continue;
+    }
+    await waitUntil(async () => (await dbScalar(container,
+      `SELECT (pg_blocking_pids(${pid}) = ARRAY[${blockerPid}])::text;`)) === "true",
+    PROBE_BARRIER_MS, `${tag}: ${r.what} was never seen blocked by it.`);
+    const locks = await dbScalar(container,
+      "SELECT COALESCE((SELECT string_agg(relation::regclass::text || ':' || mode, ',' ORDER BY relation::regclass::text) " +
+      `FROM pg_locks WHERE pid = ${pid} AND NOT granted AND locktype = 'relation'), '') || '|' || ` +
+      "COALESCE((SELECT string_agg(mode, ',' ORDER BY mode) FROM pg_locks " +
+      `WHERE pid = ${pid} AND granted AND locktype = 'relation' AND relation = 'public.ai_model_catalog'::regclass), '');`);
+    if (locks !== `${r.waitsOn}|${r.catalog}`) {
+      throw new Error(`${tag}: ${r.what} waits as "${locks}", expected "${r.waitsOn}|${r.catalog}" (waiting lock|catalog locks held).`);
+    }
+  }
+  for (const { r, h } of started) {
+    const said = plOutcome(h.readOut(), "OUTCOME");
+    if (r.waitsOn !== null && said !== "") throw new Error(`${tag}: ${r.what} returned "${said}" before the commit.`);
+    if (r.waitsOn === null && said !== r.result) throw new Error(`${tag}: ${r.what} returned "${said}" in the window, expected "${r.result}".`);
+  }
+  return started;
+}
+
+/** After the commit: every racer's result and the row it left. */
+async function finishG1Racers(container, started, tag) {
+  while (started.length > 0) {
+    const { r, h } = started.shift();
+    const res = await withTimeout(h.done, PROBE_WORKER_MS, `${tag}: ${r.what} exit`);
+    const said = plOutcome(res.out, "OUTCOME");
+    const final = await plState(container, G1_UID(r.n));
+    if (res.code !== 0 || !/DONE/.test(res.out) || said !== r.result || final !== r.final) {
+      throw new Error(`${tag}: ${r.what} gave "${said}" and left ${final} (exit ${res.code}); expected "${r.result}" and ${r.final}.`);
+    }
+    log(`${tag}: ${r.what} → ${said}, leaving ${final}.`);
+  }
+}
+
+/**
+ * The real apply, raced, through the ledger gate the Claude 5.6 lane uses: the
+ * CLI's ledger INSERT, in the migration's transaction after the cutover block,
+ * waits on an advisory lock this lane holds, so the cutover is complete but
+ * uncommitted.
+ */
+async function runG1RacedApply(container) {
+  const tag = "Gemini cutover lane";
+  const gate = await dockerPsql(container,
+    "CREATE FUNCTION lane_g1.gate() RETURNS trigger LANGUAGE plpgsql AS $f$\n" +
+    `BEGIN\n  IF NEW.version = '${G1_VERSION}' THEN\n    PERFORM pg_advisory_xact_lock(${G1_GATE_KEY});\n  END IF;\n` +
+    "  RETURN NEW;\nEND\n$f$;\n" +
+    "CREATE TRIGGER lane_g1_gate BEFORE INSERT ON supabase_migrations.schema_migrations " +
+    "FOR EACH ROW EXECUTE FUNCTION lane_g1.gate();");
+  if (gate.code !== 0) throw new Error(`${tag}: could not install the ledger gate: ${gate.err.trim() || "(no stderr)"}`);
+  let coord = null;
+  let attempt = null;
+  let racers = [];
+  try {
+    coord = spawnDockerPsql(container);
+    coord.child.stdin.write(`SELECT pg_advisory_lock(${G1_GATE_KEY});\nSELECT 'GATE_HELD';\n`);
+    await waitUntil(() => /GATE_HELD/.test(coord.readOut()), PROBE_COORD_ACQUIRE_MS, `${tag}: the gate session never took the advisory lock.`);
+    let done = null;
+    attempt = runCapture("supabase", ["db", "push", "--local", "--yes"]).then((r) => (done = r));
+    let migPid = null;
+    await waitUntil(async () => {
+      if (done) throw new Error(`${tag}: the migration ended before reaching the ledger gate (code ${done.code}):\n${c6Tail(done)}`);
+      const pid = await dbScalar(container,
+        "SELECT COALESCE((SELECT pid::text FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 " +
+        `AND objid = ${G1_GATE_KEY} AND objsubid = 1 AND NOT granted LIMIT 1), '');`);
+      if (pid) migPid = Number(pid);
+      return migPid !== null;
+    }, G1_GATE_MS, `${tag}: the migration never reached the ledger gate.`);
+    await assertC6WindowLocks(container, migPid, `${tag} (migration ${migPid})`);
+    const read = await dbScalar(container,
+      "SET statement_timeout = '5s';\n" +
+      "SELECT (SELECT string_agg(id || ':' || selectable, ',' ORDER BY id COLLATE \"C\") FROM public.ai_model_catalog WHERE provider = 'google') " +
+      `|| '|' || (SELECT preferred_model_id || ':' || COALESCE(preferred_reasoning_level, 'AUTOMATIC') FROM public.user_ai_preferences WHERE user_id = '${G1_UID(5)}') ` +
+      `|| '|' || (SELECT count(*) FROM pg_trigger WHERE tgname = '${C6_GUARD}');`);
+    const expectedRead = `${G1_F35}:true,${G1_F36}:true,${G1_F37}:true,${G1_F38}:true,${G1_HY}:false,${G1_HE}:false|${G1_HE}:minimal|1`;
+    if (read !== expectedRead) throw new Error(`${tag}: a reader in the window saw "${read}", expected "${expectedRead}" (the pre-commit state).`);
+    log(`${tag}: the cutover is done but uncommitted (backend ${migPid}): EXCLUSIVE on the two tables only, and a reader still sees the Flash rows live — unblocked.`);
+    racers = await startG1Racers(container, G1_RACERS, migPid, tag);
+    log(`${tag}: ${racers.filter((x) => x.r.waitsOn).length} callers blocked by the migration; Gemini Helium refused as model_not_selectable without waiting.`);
+    coord.child.stdin.write(`SELECT pg_advisory_unlock(${G1_GATE_KEY});\nSELECT 'GATE_RELEASED';\n`);
+    coord.child.stdin.end();
+    const up = await withTimeout(attempt, G1_GATE_MS, `${tag}: the migration after the gate opened`);
+    attempt = null;
+    const cr = await withTimeout(coord.done, PROBE_COORD_EXIT_MS, `${tag}: the gate session's exit`);
+    coord = null;
+    if (up.code !== 0) throw new Error(`${tag}: \`supabase db push\` failed on the populated database:\n${c6Tail(up)}`);
+    if (cr.code !== 0 || !/GATE_RELEASED/.test(cr.out)) throw new Error(`${tag}: the gate session did not release cleanly.`);
+    await finishG1Racers(container, racers, tag);
+  } catch (err) {
+    for (const { h } of racers) await killPsql(h);
+    await killPsql(coord);
+    if (attempt) { try { await withTimeout(attempt, G1_GATE_MS, "migration attempt"); } catch { /* reported by err */ } }
+    throw err;
+  } finally {
+    const drop = await dockerPsql(container,
+      "DROP TRIGGER IF EXISTS lane_g1_gate ON supabase_migrations.schema_migrations;\nDROP FUNCTION IF EXISTS lane_g1.gate();");
+    if (drop.code !== 0) throw new Error(`${tag}: could not remove the ledger gate: ${drop.err.trim() || "(no stderr)"}`);
+  }
+}
+
+/**
+ * The reversal, run the way an operator runs it — the whole file, one session,
+ * no end-user identity — inside a transaction held open after the block by an
+ * advisory lock, so its callers can be started in the same window.
+ */
+async function runG1RacedReverse(container, reverseText) {
+  const tag = "Gemini cutover lane (reversal)";
+  let coord = null;
+  let rev = null;
+  let racers = [];
+  try {
+    coord = spawnDockerPsql(container);
+    coord.child.stdin.write(`SELECT pg_advisory_lock(${G1_REVERSE_KEY});\nSELECT 'GATE_HELD';\n`);
+    await waitUntil(() => /GATE_HELD/.test(coord.readOut()), PROBE_COORD_ACQUIRE_MS, `${tag}: the gate session never took the advisory lock.`);
+    rev = spawnDockerPsql(container);
+    rev.child.stdin.write(`SELECT 'PID=' || pg_backend_pid();\nBEGIN;\n${reverseText}\nSELECT 'BLOCK_DONE';\n` +
+      `SELECT pg_advisory_xact_lock(${G1_REVERSE_KEY});\nCOMMIT;\nSELECT 'COMMITTED';\n`);
+    rev.child.stdin.end();
+    await waitUntil(() => plPid(rev.readOut()) !== null, PROBE_WORKER_MS, `${tag}: the operator session never reported its pid.`);
+    const revPid = plPid(rev.readOut());
+    await waitUntil(async () => {
+      const waiting = await dbScalar(container,
+        "SELECT count(*)::text FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 " +
+        `AND objid = ${G1_REVERSE_KEY} AND objsubid = 1 AND NOT granted AND pid = ${revPid};`);
+      return waiting === "1";
+    }, G1_GATE_MS, `${tag}: the reversal never reached its gate:\n${rev.readOut().slice(-400)}\n${rev.readErr().slice(-400)}`);
+    if (!/^BLOCK_DONE$/m.test(rev.readOut()) || !G1_REVERSE_DONE.test(rev.readErr())) {
+      throw new Error(`${tag}: the reversal block did not complete before its gate:\n${rev.readErr().slice(-600)}`);
+    }
+    await assertC6WindowLocks(container, revPid, `${tag} (backend ${revPid})`);
+    racers = await startG1Racers(container, G1_REVERSE_RACERS, revPid, tag);
+    log(`${tag}: ${racers.filter((x) => x.r.waitsOn).length} callers blocked by the uncommitted reversal; Gemini 3.6 Flash refused as model_disabled without waiting.`);
+    coord.child.stdin.write(`SELECT pg_advisory_unlock(${G1_REVERSE_KEY});\nSELECT 'GATE_RELEASED';\n`);
+    coord.child.stdin.end();
+    const rr = await withTimeout(rev.done, G1_GATE_MS, `${tag}: the reversal's commit`);
+    rev = null;
+    const cr = await withTimeout(coord.done, PROBE_COORD_EXIT_MS, `${tag}: the gate session's exit`);
+    coord = null;
+    if (rr.code !== 0 || !/^COMMITTED$/m.test(rr.out)) throw new Error(`${tag}: the reversal did not commit cleanly:\n${c6Tail(rr)}`);
+    if (cr.code !== 0 || !/GATE_RELEASED/.test(cr.out)) throw new Error(`${tag}: the gate session did not release cleanly.`);
+    await finishG1Racers(container, racers, tag);
+    return rr;
+  } catch (err) {
+    for (const { h } of racers) await killPsql(h);
+    await killPsql(rev);
+    await killPsql(coord);
+    throw err;
+  }
+}
+
+/** The lane. Resets to a migration checkpoint, so it runs with the replay lanes. */
+async function runGeminiCutoverLane() {
+  const tag = "Gemini cutover lane";
+  log("running Gemini Helium/Hydrogen catalog cutover lane (GEMINI-MODEL-UPGRADE-001A)…");
+  for (const rel of [G1_MIGRATION, G1_REVERSE, G1_SUITE, G1_REVERSED_SUITE]) {
+    if (!existsSync(resolve(ROOT, rel))) throw new Error(`${tag}: missing ${rel}.`);
+  }
+  if (!(G1_VERSION > G1_BASELINE_VERSION)) throw new Error(`${tag}: ${G1_VERSION} is not after the checkpoint ${G1_BASELINE_VERSION}.`);
+  const forwardText = readFileSync(resolve(ROOT, G1_MIGRATION), "utf-8");
+  const reverseText = readFileSync(resolve(ROOT, G1_REVERSE), "utf-8");
+
+  // ── 1. The checkpoint the staged push leaves: Helium and Hydrogen staged ──
+  const code = await runInherit("supabase", ["db", "reset", "--local", "--no-seed", "--version", G1_BASELINE_VERSION]);
+  if (code !== 0) throw new Error(`${tag}: \`supabase db reset --version ${G1_BASELINE_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const start = await dbScalar(container,
+    "SELECT max(version) || '|' || (SELECT count(*) FROM public.ai_model_catalog) || '|' || " +
+    "(SELECT count(*) FROM public.ai_model_catalog WHERE enabled AND selectable) || '|' || " +
+    `count(*) FILTER (WHERE version = '${G1_VERSION}') FROM supabase_migrations.schema_migrations;`);
+  if (start !== `${G1_BASELINE_VERSION}|11|7|0`) {
+    throw new Error(`${tag}: the checkpoint is ${start}, expected ${G1_BASELINE_VERSION}|11|7|0 (ledger|rows|open rows|cutover applied).`);
+  }
+  // From the staged checkpoint the ordinary push applies the cutover alone: the
+  // command the runbook's cutover step runs, and the one raced below.
+  const pending = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "a plain dry-run");
+  if (!gpSame(pending, [G1_MIGRATION.split("/").pop()])) {
+    throw new Error(`${tag}: from the staged checkpoint a plain dry-run lists ${JSON.stringify(pending)}, expected the cutover alone.`);
+  }
+
+  // ── 2. Populate: every shape the cutover must leave alone ─────────────────
+  const lit = (v) => (v === null ? "NULL" : `'${v}'`);
+  const users = [
+    ...G1_UNRELATED.map(([n]) => n), ...G1_NO_PREF, ...G1_RACERS.map((r) => r.n),
+    30, 31, ...G1_LATE_SEEDED.map(([n]) => n), ...G1_REVERSE_RACERS.map((r) => r.n),
+  ];
+  const prefs = [...G1_UNRELATED, ...G1_LATE_SEEDED, ...G1_RACERS.filter((r) => r.start).map((r) => [r.n, ...r.start])];
+  // The canary accounts at xhigh are entitled too: they settle the reversal's
+  // refusal through the setter, as the account's owner would after a decision.
+  const entitled = [6, 8, 30, 31, 32, ...G1_RACERS.map((r) => r.n), ...G1_REVERSE_RACERS.map((r) => r.n)]
+    .map((n) => `'${G1_UID(n)}'`).join(",");
+  const seeded = await dockerPsql(container, [
+    ...users.map((n) => `INSERT INTO auth.users (id, email) VALUES ('${G1_UID(n)}','g1-${n}@paperlume.test');`),
+    ...prefs.map(([n, model, level]) =>
+      "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) " +
+      `VALUES ('${G1_UID(n)}','${model}',${lit(level)});`),
+    `UPDATE public.user_entitlements SET plan = 'pro', plan_status = 'active', ai_model_selection_enabled = true WHERE user_id IN (${entitled});`,
+    "INSERT INTO public.usage_counters (user_id, feature, period_type, period_start, used, reserved) VALUES " +
+      `('${G1_UID(2)}','ai_analysis','monthly','2026-12-01T00:00:00Z',3,0), ('${G1_UID(3)}','ai_analysis','lifetime','2026-01-01T00:00:00Z',7,1);`,
+    `INSERT INTO public.usage_credits (user_id, source, quantity_granted, quantity_remaining) VALUES ('${G1_UID(3)}','manual_grant',50,12);`,
+    `INSERT INTO public.internal_user_access (user_id, role) VALUES ('${G1_UID(5)}','owner');`,
+    `INSERT INTO public.papers (id, user_id, title, insert_order) VALUES ('${G1_PAPER}','${G1_UID(3)}','Gemini lane paper',1);`,
+    `INSERT INTO public.projects (id, user_id, name) VALUES ('${G1_PROJECT}','${G1_UID(3)}','Gemini lane project');`,
+    `INSERT INTO public.tags (id, user_id, name) VALUES ('${G1_TAG}','${G1_UID(3)}','Gemini lane tag');`,
+    `INSERT INTO public.paper_projects (paper_id, project_id) VALUES ('${G1_PAPER}','${G1_PROJECT}');`,
+    `INSERT INTO public.paper_tags (paper_id, tag_id) VALUES ('${G1_PAPER}','${G1_TAG}');`,
+    "INSERT INTO public.ai_provider_usage_events (occurred_at, user_id, telemetry_version, operation, provider, provider_model, " +
+      "model_selection_source, reasoning_source, resolved_reasoning_level, provider_outcome, provider_attempts, operation_outcome, " +
+      "usage_status, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_output_tokens, " +
+      "provider_total_tokens, has_unmodeled_usage, cost_status, list_price_estimate_usd, price_record_id, input_usd_per_mtok, " +
+      "cached_input_usd_per_mtok, cache_write_input_usd_per_mtok, output_usd_per_mtok) VALUES " +
+      // A retiring Flash model under its own record, and the canaries on the
+      // staged rows under theirs: a completed run, a run stopped at the output
+      // ceiling (billed as reported) and one stopped for safety (no amount).
+      `('2026-12-20T12:00:00Z','${G1_UID(1)}',1,'analyze','google','gemini-3.6-flash','system_default','automatic','minimal','completed',1,'succeeded',` +
+      "'reported',1000,0,NULL,200,50,1200,false,'estimated',0.0015,'google/gemini-3.6-flash@2026-09-13',0.75,0.075,NULL,3.75), " +
+      `('2026-12-25T12:00:00Z','${G1_UID(5)}',1,'analyze','google','gemini-helium','user_preference','automatic','minimal','completed',1,'succeeded',` +
+      "'reported',1000,0,NULL,200,50,1200,false,'estimated',0.003,'google/gemini-helium@2026-12-24',1.50,0.075,NULL,7.50), " +
+      `('2026-12-25T12:00:00Z','${G1_UID(8)}',1,'suggest','google','gemini-4-hydrogen','user_preference','manual','xhigh','incomplete_response',1,'failed',` +
+      "'reported',1000,0,NULL,4096,4000,5096,false,'estimated',0.03222,'google/gemini-4-hydrogen@2026-12-24',1.50,0.075,NULL,7.50), " +
+      `('2026-12-25T12:00:00Z','${G1_UID(6)}',1,'analyze','google','gemini-helium','user_preference','manual','xhigh','incomplete_response',1,'failed',` +
+      "'reported',520,0,NULL,100,30,620,false,'unpriced',NULL,NULL,NULL,NULL,NULL,NULL), " +
+      `('2026-12-24T12:00:00Z','${G1_UID(2)}',1,'suggest','anthropic','claude-opus-5-6','user_preference','manual','max','completed',1,'succeeded',` +
+      "'reported',1000,0,0,200,50,NULL,false,'estimated',0.008,'anthropic/claude-opus-5-6@2026-12-23',4.00,0.20,NULL,20.00);",
+    "CREATE SCHEMA lane_g1;",
+  ].join("\n"));
+  if (seeded.code !== 0) throw new Error(`${tag}: seeding failed: ${seeded.err.trim() || "(no stderr)"}`);
+  log(`${tag}: seeded ${prefs.length} preferences across ${users.length} accounts — no Flash preference, four operator canary ` +
+    "preferences on the staged rows — entitlements, counters, a credit, internal access, a paper with a project and a tag, and five telemetry events.");
+
+  // ── 3. Refusal and lock controls on that populated checkpoint ─────────────
+  // The reversal first, on a database that was staged and never cut over. Its
+  // catalog has the reversed shape, so the file must name the real reason —
+  // the ledger does not record the cutover — and not call it "already reversed".
+  await runG1UncommittedControls(container, [{
+    id: "G1R-NC17", what: "the reversal on the staged checkpoint, whose ledger never recorded the cutover", inject: "",
+    refusal: g1Exact(`gemini_model_upgrade_001a_reverse: migration ${G1_VERSION} is not recorded in the migration ledger (0 row(s)); ` +
+      "this file reverses only a recorded cutover"),
+  }], reverseText, G1_REVERSE_DONE);
+  await runG1UncommittedControls(container, G1_REFUSAL_CASES, forwardText, G1_FORWARD_DONE);
+  for (const c of G1_ROLLBACK_CASES) await runG1RollbackControl(container, c);
+  for (const c of G1_LOCK_CASES) await runG1LockControl(container, c, forwardText);
+
+  // ── 4. The real file, by the plain \`db push\`, with callers racing it ──────
+  const before = await g1State(container);
+  for (const table of C6_TABLES) {
+    if (before.some((line) => line.startsWith(`rows|${table}|0|`))) throw new Error(`${tag}: ${table} is empty, so "unchanged" would prove nothing about it.`);
+  }
+  const guardBefore = c6GuardLines(before);
+  if (guardBefore.length !== 2) throw new Error(`${tag}: the guard is not in place before the cutover (${guardBefore.join(" ; ") || "missing"}).`);
+  await runG1RacedApply(container);
+  const ledger = await dbScalar(container,
+    `SELECT max(version) || '|' || count(*) FILTER (WHERE version = '${G1_VERSION}') FROM supabase_migrations.schema_migrations;`);
+  if (ledger !== `${G1_VERSION}|1`) throw new Error(`${tag}: the ledger after the apply is ${ledger}, expected ${G1_VERSION}|1.`);
+
+  // The six Gemini rows moved only their flags and positions, stamped by the
+  // cutover. No preference moved; the guard and everything else are
+  // byte-identical, timestamps included.
+  const stamp = await dbScalar(container, `SELECT updated_at::text FROM public.ai_model_catalog WHERE id = '${G1_HE}';`);
+  const afterForward = await g1State(container);
+  const forwardFlags = {
+    [G1_HE]: ["true", "true", "true", "10"], [G1_HY]: ["true", "true", "true", "20"],
+    [G1_F35]: ["false", "false", "false", "110"], [G1_F36]: ["false", "false", "false", "120"],
+    [G1_F37]: ["false", "false", "false", "130"], [G1_F38]: ["false", "false", "false", "140"],
+  };
+  const wantForward = before.map((line) => {
+    const f = line.split("|");
+    if (f[0] === "cat" && forwardFlags[f[1]]) return [...f.slice(0, 5), ...forwardFlags[f[1]], ...f.slice(9, 13), stamp].join("|");
+    return line;
+  }).sort();
+  assertG1Same("the cutover changed something other than the six Gemini rows' flags and positions.", wantForward, afterForward);
+  if (c6GuardLines(afterForward).join("\n") !== guardBefore.join("\n")) throw new Error(`${tag}: the cutover changed the guard.`);
+  log(`${tag}: six Gemini rows opened or retired in place; no preference moved — the four operator canary preferences included; ` +
+    "five other catalog rows, entitlements, counters, credits, internal access, papers, projects, tags, junctions, auth users, " +
+    "telemetry, RLS, grants, policies, constraints, the guard and every function unchanged.");
+
+  // After the commit a Flash model is refused and Helium and Hydrogen are
+  // ordinary choices, each with the levels it lists and no other.
+  const late = [
+    [21, [`SELECT reason FROM public.set_current_user_ai_model('${G1_F36}')`], "model_disabled", `${G1_S56}:high`],
+    [22, [`SELECT reason FROM public.set_current_user_ai_model('${G1_F38}')`], "model_disabled", "NO_ROW"],
+    [24, [`SELECT reason FROM public.set_current_user_ai_model('${G1_HE}')`], "ok", `${G1_HE}:low`],
+    // Preferences saved after the cutover, which the reversal must move too.
+    [30, [`SELECT reason FROM public.set_current_user_ai_model('${G1_HE}')`,
+      "SELECT reason FROM public.set_current_user_ai_reasoning('xhigh')"], "ok,ok", `${G1_HE}:xhigh`],
+    [31, [`SELECT reason FROM public.set_current_user_ai_model('${G1_HY}')`,
+      "SELECT reason FROM public.set_current_user_ai_reasoning('minimal')"], "ok,reasoning_level_not_supported", `${G1_HY}:AUTOMATIC`],
+    [32, [`SELECT reason FROM public.set_current_user_ai_model('${G1_HE}')`], "ok", `${G1_HE}:AUTOMATIC`],
+  ];
+  for (const [n, sqls, result, final] of late) {
+    const said = await solCalls(container, G1_UID(n), sqls);
+    const left = await plState(container, G1_UID(n));
+    if (said !== result || left !== final) {
+      throw new Error(`${tag}: after the commit user ${n} got "${said}" and ${left}, expected "${result}" and ${final}.`);
+    }
+  }
+  log(`${tag}: after the commit a Flash model is model_disabled; Helium takes xhigh, Hydrogen refuses minimal, ` +
+    "and a saved max is reset to Automatic on Helium, which does not list it.");
+
+  // ── 5. A second run refuses by name; suite 039 passes on the populated result ─
+  await runG1UncommittedControls(container, [{
+    id: "G1-NC31", what: "a second run on the cut-over catalog", inject: "",
+    refusal: /the catalog is already cut over \(Gemini Helium and Gemini Hydrogen selectable, every Flash row retired\); refusing to run again/,
+  }], forwardText, G1_FORWARD_DONE);
+  const suite = await runDbSuite(G1_SUITE);
+  if (!suite.passed) {
+    throw new Error(`${tag}: ${G1_SUITE} fails against the populated cutover (${suite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
+  }
+  log(`${tag}: suite 039 passes against the POPULATED cutover, not only an empty replay.`);
+
+  // ── 6. The reversal: its refusals, an after-write failure, then the raced run ─
+  const reverseStart = await dockerPsql(container,
+    "INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level) VALUES " +
+    G1_REVERSE_RACERS.filter((r) => r.start).map((r) => `('${G1_UID(r.n)}','${r.start[0]}',${lit(r.start[1])})`).join(", ") + ";");
+  if (reverseStart.code !== 0) throw new Error(`${tag}: seeding the reversal's callers failed: ${reverseStart.err.trim()}`);
+
+  // Neither Flash target lists xhigh. Four accounts hold it — two canaries, a
+  // racer and one saved after the cutover — so the reversal refuses, with the
+  // count by model and level, before writing anything.
+  await runG1UncommittedControls(container, [{
+    id: "G1R-NC0", what: "Helium and Hydrogen preferences at xhigh, which no Flash target lists", inject: "",
+    refusal: g1Exact("gemini_model_upgrade_001a_reverse: 4 Gemini Helium or Gemini Hydrogen preference(s) carry a level the Flash " +
+      `target does not list (${G1_HY} at xhigh: 1, ${G1_HE} at xhigh: 3); refusing to normalize, reset or drop it`),
+  }], reverseText, G1_REVERSE_DONE);
+  // The lane plays the decision that refusal asks for: each of those accounts
+  // saves `high` itself, through the setter. Nothing else changes a level.
+  for (const n of [6, 8, 23, 30]) {
+    const said = await solCalls(container, G1_UID(n), ["SELECT reason FROM public.set_current_user_ai_reasoning('high')"]);
+    if (said !== "ok") throw new Error(`${tag}: user ${n} could not save high before the reversal: "${said}".`);
+  }
+  await runG1UncommittedControls(container, G1_REVERSE_REFUSAL_CASES, reverseText, G1_REVERSE_DONE);
+
+  // An operator runs the file in autocommit. A CHECK that refuses to re-stage
+  // Gemini Helium fails the block in section 6 — after the Flash rows were
+  // re-opened and every Helium and Hydrogen preference moved — and the block
+  // rolls back whole.
+  const preReverseClean = await g1State(container);
+  const nc = await dockerPsql(container,
+    `ALTER TABLE public.ai_model_catalog ADD CONSTRAINT lane_g1r_nc15 CHECK (id <> '${G1_HE}' OR selectable);`);
+  if (nc.code !== 0) throw new Error(`${tag} (G1R-NC15): could not add the constraint: ${nc.err.trim()}`);
+  try {
+    const injected = await g1State(container);
+    const r = await dockerPsql(container, reverseText);
+    if (r.code === 0 || G1_REVERSE_DONE.test(`${r.out}\n${r.err}`)) throw new Error(`${tag} (G1R-NC15): the reversal ACCEPTED a catalog that refuses to re-stage Gemini Helium.`);
+    if (!/violates check constraint "lane_g1r_nc15"/.test(r.err)) throw new Error(`${tag} (G1R-NC15): the reversal failed for the wrong reason:\n${c6Tail(r)}`);
+    assertG1Same("(G1R-NC15) the failed reversal did not roll back completely.", injected, await g1State(container));
+    log("G1R-NC15 OK: run in autocommit, the reversal failed after writing and rolled back whole.");
+  } finally {
+    const undo = await dockerPsql(container, "ALTER TABLE public.ai_model_catalog DROP CONSTRAINT lane_g1r_nc15;");
+    if (undo.code !== 0) throw new Error(`${tag} (G1R-NC15): could not drop the constraint: ${undo.err.trim()}`);
+  }
+  assertG1Same("(G1R-NC15) the control's clean-up did not restore the state.", c6Timeless(preReverseClean), c6Timeless(await g1State(container)));
+
+  const beforeReverse = await g1State(container);
+  // Every row on Helium or Hydrogen when the reversal starts — the racers'
+  // included, which the state capture leaves out — is what it must move.
+  const onNewRows = await dbScalar(container,
+    `SELECT count(*)::text FROM public.user_ai_preferences WHERE preferred_model_id IN ('${G1_HE}','${G1_HY}');`);
+  const reversal = await runG1RacedReverse(container, reverseText);
+  const noticed = /reversal complete — .*?, (\d+) preference\(s\) moved to Flash/.exec(reversal.err);
+  if (!noticed || noticed[1] !== onNewRows) {
+    throw new Error(`${tag}: the reversal reported ${noticed ? noticed[1] : "no count"} preference(s) moved; ${onNewRows} were on Helium or Hydrogen.`);
+  }
+  const reverseStamp = await dbScalar(container, `SELECT updated_at::text FROM public.ai_model_catalog WHERE id = '${G1_F36}';`);
+  const afterReverse = await g1State(container);
+  // Every Helium preference is on Gemini 3.6 Flash and every Hydrogen one on
+  // 3.8 Flash, with its level and created_at; the catalog is the staged one
+  // again, field for field; the guard and everything else are as they were.
+  const reverseFlags = {
+    [G1_F35]: ["true", "true", "true", "10"], [G1_F36]: ["true", "true", "true", "20"],
+    [G1_F37]: ["true", "true", "true", "30"], [G1_F38]: ["true", "true", "true", "40"],
+    [G1_HE]: ["true", "false", "false", "80"], [G1_HY]: ["true", "false", "false", "90"],
+  };
+  const wantReverse = beforeReverse.map((line) => {
+    const f = line.split("|");
+    if (f[0] === "pref" && G1_REVERSE_MAP[f[2]]) return ["pref", f[1], G1_REVERSE_MAP[f[2]], f[3], f[4], reverseStamp].join("|");
+    if (f[0] === "cat" && reverseFlags[f[1]]) return [...f.slice(0, 5), ...reverseFlags[f[1]], ...f.slice(9, 13), reverseStamp].join("|");
+    return line;
+  }).sort();
+  assertG1Same("the reversal changed something other than the Helium and Hydrogen preferences and the six Gemini rows.", wantReverse, afterReverse);
+  const catalogOnly = (lines) => c6Timeless(lines).filter((line) => line.startsWith("cat|"));
+  assertG1Same("the reversed catalog is not the staged catalog the cutover started from.", catalogOnly(before), catalogOnly(afterReverse));
+  if (c6GuardLines(afterReverse).join("\n") !== guardBefore.join("\n")) throw new Error(`${tag}: the reversal changed the guard.`);
+  // The cutover's racers are left out of the state lines; each is checked here,
+  // on the row its own call, the calls after the commit and the xhigh decision left.
+  const atReversal = {
+    ...Object.fromEntries(G1_RACERS.map((r) => [r.n, r.final])),
+    ...Object.fromEntries(late.map(([n, , , final]) => [n, final])),
+    23: `${G1_HE}:high`,
+  };
+  for (const r of G1_RACERS) {
+    const held = atReversal[r.n];
+    const [model, level] = held === "NO_ROW" ? [null, null] : held.split(":");
+    const want = model === null ? "NO_ROW" : `${G1_REVERSE_MAP[model] ?? model}:${level}`;
+    const left = await plState(container, G1_UID(r.n));
+    if (left !== want) throw new Error(`${tag}: after the reversal the account behind ${r.what} holds ${left}, expected ${want}.`);
+  }
+  log(`${tag}: the reversal moved all ${onNewRows} Helium and Hydrogen preferences to 3.6 and 3.8 Flash with their levels — ` +
+    "the canaries', those saved after the cutover and the racers' — restored the staged catalog field for field, and kept the guard.");
+
+  // ── 7. What the reversed state does, and what it refuses ──────────────────
+  const reversedSuite = await runDbSuite(G1_REVERSED_SUITE);
+  if (!reversedSuite.passed) {
+    throw new Error(`${tag}: ${G1_REVERSED_SUITE} fails after the reversal (${reversedSuite.failed.slice(0, 6).join("; ") || "no assertion named"}).`);
+  }
+  await runG1UncommittedControls(container, [{
+    id: "G1R-NC16", what: "a second run of the reversal", inject: "",
+    refusal: /the catalog is already reversed \(the Flash rows open, Gemini Helium and Gemini Hydrogen staged\); refusing to run again/,
+  }], reverseText, G1_REVERSE_DONE);
+  await runG1UncommittedControls(container, [{
+    id: "G1-NC32", what: "the cutover file again, on the reversed catalog the ledger says was cut over", inject: "",
+    refusal: new RegExp(`migration ${G1_VERSION} is already recorded in the migration ledger; cutting over again needs a new reviewed migration`),
+  }], forwardText, G1_FORWARD_DONE);
+  log(`${tag}: the reversed-state suite passes; the reversal refuses a second run, and the cutover file refuses to run again — re-cutting needs a new migration.`);
+
+  // ── 8. Remove the lane's scaffolding, and prove it gone ────────────────────
+  const scaffold = await dockerPsql(container, "DROP SCHEMA lane_g1 CASCADE;");
+  if (scaffold.code !== 0) throw new Error(`${tag}: could not drop its scaffolding: ${scaffold.err.trim()}`);
+  const residue = await dbScalar(container,
+    "SELECT (SELECT count(*) FROM pg_namespace WHERE nspname = 'lane_g1') || '|' || " +
+    "(SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'supabase_migrations.schema_migrations'::regclass) || '|' || " +
+    "(SELECT count(*) FROM pg_class WHERE relname LIKE 'lane_g1%') || '|' || " +
+    "(SELECT count(*) FROM pg_constraint WHERE conname LIKE 'lane_g1%') || '|' || " +
+    "(SELECT count(*) FROM pg_policy WHERE polname LIKE 'lane_g1%') || '|' || " +
+    `(SELECT tgenabled::text FROM pg_trigger WHERE tgname = '${C6_GUARD}');`);
+  if (residue !== "0|0|0|0|0|O") {
+    throw new Error(`${tag}: scaffolding remains (schema|ledger triggers|relations|constraints|policies|guard enabled = ${residue}).`);
+  }
+  log(`${tag} OK: ${G1_REFUSAL_CASES.length + G1_ROLLBACK_CASES.length + G1_LOCK_CASES.length + 2} forward and ` +
+    `${G1_REVERSE_REFUSAL_CASES.length + 4} reversal controls, ${G1_RACERS.length} callers racing the cutover and ` +
+    `${G1_REVERSE_RACERS.length} the reversal, populated cutover and reversal exact, suite 039 and the reversed-state suite pass.`);
+}
+
 
 /** Every grant in public and every default-privilege entry, as order-free canonical lines. */
 const SVC_CANONICAL_STATE_SQL = [
@@ -9700,6 +11191,17 @@ async function cmdDbTests() {
     // controls, and the reviewed reversal in supabase/rollbacks/. It too runs
     // before the Phase-D lane for that lane's final reset.
     await runClaude56CutoverLane();
+
+    // GEMINI-MODEL-UPGRADE-001A. Two lanes, each resetting once to a migration
+    // checkpoint: the Gemini staging, pushed alone through a push tree
+    // (scripts/build-migration-push-tree.mjs) onto a populated database after
+    // its refusal controls, with the cutover's own push refused while a Flash
+    // preference is saved; and the cutover from the staged checkpoint by a
+    // plain push, raced and populated, with its refusal, rollback and lock
+    // controls and the reviewed reversal in supabase/rollbacks/. Both run
+    // before the Phase-D lane for its final reset.
+    await runGeminiStagingLane();
+    await runGeminiCutoverLane();
 
     // AI-MODEL-CATALOG-REFRESH-001D (C59). Resets to the staged nine-row
     // baseline and replays forward nine times (once populated, seven refusal

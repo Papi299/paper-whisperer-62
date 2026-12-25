@@ -15,6 +15,13 @@
 //
 // No network: `fetchImpl` is injected everywhere, and one test proves the
 // adapter never reaches for a global `fetch`.
+//
+// GEMINI-MODEL-UPGRADE-001A added a second protocol for Gemini Helium and
+// Gemini Hydrogen (`GEMINI_4_PROTOCOL_MODELS`). This suite still pins the FIRST
+// one — every other model string, the four Flash models among them — and is
+// meant to pass byte for byte as it did before 001A, apart from the
+// model-first signatures and the widened vocabulary. The Gemini 4 protocol has
+// its own suite, `googleAiProviderGemini4.test.ts`.
 import { describe, it, expect, vi } from "vitest";
 import {
   buildGeminiGenerateContentUrl,
@@ -213,7 +220,7 @@ describe("the request that reaches Google", () => {
 
   it("serializes the envelope in the historical key order, byte for byte", () => {
     // The exact string that goes on the wire, not a deep-equal of a parse.
-    expect(buildGeminiRequestInit(REQUEST, POLICY, API_KEY).body).toBe(
+    expect(buildGeminiRequestInit(MODEL, REQUEST, POLICY, API_KEY).body).toBe(
       `{"system_instruction":{"parts":[{"text":${JSON.stringify(SYSTEM_INSTRUCTION)}}]},` +
         `"contents":[{"parts":[{"text":${JSON.stringify(USER_CONTENT)}}]}],` +
         `"generationConfig":{"responseMimeType":"application/json",` +
@@ -222,7 +229,7 @@ describe("the request that reaches Google", () => {
   });
 
   it("pins JSON response mode and sets no sampling override of any kind", () => {
-    const generationConfig = buildGeminiRequestBody(REQUEST, POLICY).generationConfig as Record<
+    const generationConfig = buildGeminiRequestBody(MODEL, REQUEST, POLICY).generationConfig as Record<
       string,
       unknown
     >;
@@ -253,7 +260,7 @@ describe("the request that reaches Google", () => {
     // `analyze-paper/__tests__/geminiRequestGolden.test.ts` would move and
     // PaperLume's live provider request would have changed under a task that
     // promised it would not.
-    const body = buildGeminiRequestBody(REQUEST, POLICY);
+    const body = buildGeminiRequestBody(MODEL, REQUEST, POLICY);
     expect(body).not.toHaveProperty("output_config");
     expect(body).not.toHaveProperty("text");
     expect(body).not.toHaveProperty("jsonSchema");
@@ -273,8 +280,9 @@ describe("the request that reaches Google", () => {
   it("builds the same bytes with or without a schema on the request", () => {
     // The strongest form of "ignores": a request carrying a schema and one that
     // could not carry one serialize identically.
-    const withSchema = buildGeminiRequestInit(REQUEST, POLICY, API_KEY).body;
+    const withSchema = buildGeminiRequestInit(MODEL, REQUEST, POLICY, API_KEY).body;
     const withOther = buildGeminiRequestInit(
+      MODEL,
       { ...REQUEST, jsonSchema: { name: "other", schema: { type: "object" } } },
       POLICY,
       API_KEY,
@@ -304,22 +312,49 @@ describe("the request that reaches Google", () => {
     );
   });
 
-  it("declares exactly the four levels Gemini accepts, in Google's order", () => {
+  it("declares exactly the five levels Google's protocol accepts, in Google's order", () => {
+    // `xhigh` joined in GEMINI-MODEL-UPGRADE-001A, for Gemini Helium and Gemini
+    // Hydrogen. Which model may be SENT it is the next test's business.
     expect(GOOGLE_AI_PROVIDER_ADAPTER.reasoningLevels).toEqual([
       "minimal",
       "low",
       "medium",
       "high",
+      "xhigh",
     ]);
   });
 
-  it("refuses every canonical level Gemini does not have", () => {
-    for (const level of ["off", "none", "xhigh", "max"] as const) {
+  it("refuses every canonical level Google's protocol does not have", () => {
+    for (const level of ["off", "none", "max"] as const) {
       expect(GOOGLE_AI_PROVIDER_ADAPTER.supportsReasoningLevel(level)).toBe(false);
     }
-    for (const level of ["minimal", "low", "medium", "high"] as const) {
+    for (const level of ["minimal", "low", "medium", "high", "xhigh"] as const) {
       expect(GOOGLE_AI_PROVIDER_ADAPTER.supportsReasoningLevel(level)).toBe(true);
     }
+  });
+
+  it.each([
+    ["gemini-3.5-flash"],
+    ["gemini-3.6-flash"],
+    ["gemini-3.7-flash"],
+    ["gemini-3.8-flash"],
+    ["gemini-flash-latest"],
+    ["gemini-future-unheard-of"],
+    // Near misses of the two Gemini 4 models are NOT them.
+    ["gemini-4-helium"],
+    ["gemini-hydrogen"],
+    ["Gemini-Helium"],
+    ["gemini-helium "],
+  ])("sends %s exactly the four levels it always could, and never xhigh", (providerModel) => {
+    // Before 001A `xhigh` was outside the vocabulary, so every Google model was
+    // narrowed away from it. The per-model check keeps that true for every
+    // model outside the Gemini 4 protocol.
+    const sends = GOOGLE_AI_PROVIDER_ADAPTER.supportsReasoningLevelForModel;
+    expect(sends).toBeTypeOf("function");
+    for (const level of ["minimal", "low", "medium", "high"] as const) {
+      expect(sends?.(providerModel, level)).toBe(true);
+    }
+    expect(sends?.(providerModel, "xhigh")).toBe(false);
   });
 
   it("omits thinkingConfig ENTIRELY on the provider-default fallback", async () => {
@@ -338,13 +373,21 @@ describe("the request that reaches Google", () => {
     expect(raw).not.toContain("thinking");
   });
 
-  it("never sends PaperLume's output ceiling to Google", () => {
-    // 001C deliberately leaves Gemini's output limit exactly where it has always
+  it.each([
+    ["gemini-3.5-flash"],
+    ["gemini-3.6-flash"],
+    ["gemini-3.7-flash"],
+    ["gemini-3.8-flash"],
+    ["gemini-flash-latest"],
+    ["gemini-future-unheard-of"],
+  ])("never sends PaperLume's output ceiling or cache control to %s", (providerModel) => {
+    // 001C deliberately left Gemini's output limit exactly where it had always
     // been: unstated by PaperLume. The policy still CARRIES a ceiling, because
     // the type is provider-neutral and the paid adapters need it — this proves
-    // the Google adapter does not act on it.
-    for (const maxOutputTokens of [1, 4096, 8192, 65536]) {
-      const body = buildGeminiRequestBody(REQUEST, {
+    // the Google adapter does not act on it for any model outside the Gemini 4
+    // protocol, which GEMINI-MODEL-UPGRADE-001A did not change.
+    for (const maxOutputTokens of [1, 4096, 8192, 32768, 65536]) {
+      const body = buildGeminiRequestBody({ provider: GOOGLE_AI_PROVIDER, providerModel }, REQUEST, {
         reasoning: { kind: "level", level: "low" },
         maxOutputTokens,
       });
@@ -352,16 +395,19 @@ describe("the request that reaches Google", () => {
       expect(generationConfig).not.toHaveProperty("maxOutputTokens");
       expect(generationConfig).not.toHaveProperty("max_output_tokens");
       expect(JSON.stringify(body)).not.toContain(String(maxOutputTokens));
+      expect(body).not.toHaveProperty("cacheControl");
+      expect(JSON.stringify(body)).not.toContain("cache");
+      expect(Object.keys(body)).toEqual(["system_instruction", "contents", "generationConfig"]);
     }
   });
 
   it("changes NOTHING but thinkingConfig between two reasoning levels", () => {
     // The 001C claim, measured: the only delta in the bytes is the level.
-    const low = String(buildGeminiRequestInit(REQUEST, {
+    const low = String(buildGeminiRequestInit(MODEL, REQUEST, {
       reasoning: { kind: "level", level: "low" },
       maxOutputTokens: 4096,
     }, API_KEY).body);
-    const high = String(buildGeminiRequestInit(REQUEST, {
+    const high = String(buildGeminiRequestInit(MODEL, REQUEST, {
       reasoning: { kind: "level", level: "high" },
       maxOutputTokens: 4096,
     }, API_KEY).body);
@@ -371,7 +417,7 @@ describe("the request that reaches Google", () => {
   });
 
   it("adds nothing of its own to the prompt strings", () => {
-    const body = buildGeminiRequestBody(REQUEST, POLICY);
+    const body = buildGeminiRequestBody(MODEL, REQUEST, POLICY);
     const contents = body.contents as Array<{ parts: Array<{ text: string }> }>;
     const system = body.system_instruction as { parts: Array<{ text: string }> };
     expect(system.parts).toHaveLength(1);

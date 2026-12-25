@@ -224,19 +224,36 @@ export function getAiProviderAdapter<Provider extends RegisteredAiProvider>(
  * and the public level, and nothing else.
  */
 function narrowCallPolicy<Level extends AiReasoningLevel>(
-  adapter: { readonly supportsReasoningLevel: (level: AiReasoningLevel) => level is Level },
+  adapter: {
+    readonly supportsReasoningLevel: (level: AiReasoningLevel) => level is Level;
+    readonly supportsReasoningLevelForModel?: (providerModel: string, level: Level) => boolean;
+  },
   provider: RegisteredAiProvider,
+  providerModel: string,
   policy: AiCallPolicy<AiReasoningLevel>,
   deps: AiProviderCallDeps,
 ): AiCallPolicy<Level> {
   if (policy.reasoning.kind === "level") {
     const level = policy.reasoning.level;
     if (adapter.supportsReasoningLevel(level)) {
-      return { reasoning: { kind: "level", level }, maxOutputTokens: policy.maxOutputTokens };
+      // GEMINI-MODEL-UPGRADE-001A: a provider whose models disagree about which
+      // levels they accept (Gemini Hydrogen rejects `minimal`) is asked about
+      // this model too. An adapter without the check passes as before.
+      if (
+        adapter.supportsReasoningLevelForModel === undefined ||
+        adapter.supportsReasoningLevelForModel(providerModel, level)
+      ) {
+        return { reasoning: { kind: "level", level }, maxOutputTokens: policy.maxOutputTokens };
+      }
+      deps.logger?.warn(
+        `${deps.label} reasoning_level_rejected_by_model provider=${provider} ` +
+          `model=${providerModel} level=${level}`,
+      );
+    } else {
+      deps.logger?.warn(
+        `${deps.label} reasoning_level_rejected_by_adapter provider=${provider} level=${level}`,
+      );
     }
-    deps.logger?.warn(
-      `${deps.label} reasoning_level_rejected_by_adapter provider=${provider} level=${level}`,
-    );
   }
   return { reasoning: { kind: "provider_default" }, maxOutputTokens: policy.maxOutputTokens };
 }
@@ -274,7 +291,7 @@ export function generateWithRegisteredAiProvider(
       return adapter.generate(
         { provider: GOOGLE_AI_PROVIDER, providerModel: model.providerModel },
         request,
-        narrowCallPolicy(adapter, GOOGLE_AI_PROVIDER, policy, deps),
+        narrowCallPolicy(adapter, GOOGLE_AI_PROVIDER, model.providerModel, policy, deps),
         deps,
       );
     }
@@ -283,7 +300,7 @@ export function generateWithRegisteredAiProvider(
       return adapter.generate(
         { provider: ANTHROPIC_AI_PROVIDER, providerModel: model.providerModel },
         request,
-        narrowCallPolicy(adapter, ANTHROPIC_AI_PROVIDER, policy, deps),
+        narrowCallPolicy(adapter, ANTHROPIC_AI_PROVIDER, model.providerModel, policy, deps),
         deps,
       );
     }
@@ -292,7 +309,7 @@ export function generateWithRegisteredAiProvider(
       return adapter.generate(
         { provider: OPENAI_AI_PROVIDER, providerModel: model.providerModel },
         request,
-        narrowCallPolicy(adapter, OPENAI_AI_PROVIDER, policy, deps),
+        narrowCallPolicy(adapter, OPENAI_AI_PROVIDER, model.providerModel, policy, deps),
         deps,
       );
     }

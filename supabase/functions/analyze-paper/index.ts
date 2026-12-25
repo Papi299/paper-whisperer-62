@@ -429,8 +429,11 @@ Deno.serve(async (req) => {
           // A readable 2xx envelope in which the provider itself reports the
           // generation did not finish. AI-MULTI-PROVIDER-001B added this kind
           // for the Anthropic and OpenAI adapters (Anthropic's `stop_reason`,
-          // OpenAI's `status`); Google's envelope has no such field, so a
-          // Gemini request cannot produce it. It became genuinely reachable with
+          // OpenAI's `status`). GEMINI-MODEL-UPGRADE-001A made Gemini Helium and
+          // Gemini Hydrogen produce it too — a `finishReason` other than `STOP`,
+          // or a blocked prompt — while the Gemini Flash models still cannot,
+          // because their answer is read without a finish-reason check. It became
+          // genuinely reachable with
           // AI-MULTI-PROVIDER-001E: both paid rows are staged `enabled` in
           // Production (Phase 7 routed a real request to each), so a truncated
           // Claude or OpenAI generation lands here. It was written before that

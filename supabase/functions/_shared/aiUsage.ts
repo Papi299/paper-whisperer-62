@@ -87,12 +87,23 @@ export interface AiUsageDimensions {
  * should stay false; when it is not, a cost estimate built from the modeled
  * dimensions is a lower bound rather than the whole cost, and the flag is what
  * says so.
+ *
+ * `notBilledAsReported` is present, and `true`, when the provider's published
+ * billing for this request's OUTCOME is not "every reported token at its rate"
+ * (GEMINI-MODEL-UPGRADE-001A). Google bills nothing for a prompt it blocked or
+ * a generation it stopped for a non-standard reason, and bills a generation
+ * stopped for safety for its input only, yet still reports the tokens. The
+ * tokens remain facts about the request and are stored as reported; only an
+ * amount computed from them would be false, so the cost estimate is
+ * `unpriced`. Only the Gemini 4 path of the Google adapter sets it; every other
+ * path leaves it absent, exactly as before.
  */
 export type AiProviderUsage =
   | {
       readonly kind: "reported";
       readonly dimensions: AiUsageDimensions;
       readonly unmodeledUsage: boolean;
+      readonly notBilledAsReported?: true;
     }
   | { readonly kind: "unavailable"; readonly reason: "not_returned" | "invalid" };
 

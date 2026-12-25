@@ -19,8 +19,9 @@
 //
 // It means PaperLume explicitly chooses a level, per MODEL and per OPERATION,
 // from the server-controlled `ai_model_catalog`, and sends it. Every provider
-// default is a fact about that provider on a given day: Gemini's is `medium`,
-// Sonnet 5 runs adaptive thinking at effort `high`, Terra's effort is `medium`.
+// default is a fact about that provider on a given day: Gemini 3 Flash's was
+// `medium` and Gemini Helium's and Hydrogen's is `high`, Sonnet 5 runs adaptive
+// thinking at effort `high`, Terra's effort is `medium`.
 // Any of them can move without warning, and none of them was ever a decision
 // PaperLume made. Inheriting one by omission would make PaperLume's product
 // behaviour a function of somebody else's release notes.
@@ -35,6 +36,10 @@
 //     gemini-3.6-flash   minimal    medium
 //     gemini-3.7-flash   low        medium
 //     gemini-3.8-flash   low        medium
+//
+// GEMINI-MODEL-UPGRADE-001A stages their replacements with the same shape:
+// Gemini Helium (`gemini-helium`) at `minimal` / `medium`, and Gemini Hydrogen
+// (`gemini-4-hydrogen`), which rejects `minimal`, at `low` / `medium`.
 //
 // Those values are NOT written here. They are catalog rows, for the same reason
 // the model list is: a TypeScript copy would be a second authority that could
@@ -67,6 +72,7 @@ import {
   type AiReasoningLevel,
 } from "./aiProvider.ts";
 import type { AiModelSelection, AiModelSelectionClient } from "./aiModelSelection.ts";
+import { geminiModelAcceptsLevel, usesGemini4Protocol } from "./geminiModel.ts";
 
 /**
  * The two generation operations PaperLume runs.
@@ -100,11 +106,12 @@ export type AiOperation = "analyze" | "suggest";
  * adapter that picked it would have had to infer which Edge Function called it,
  * and the only available evidence would have been the prompt text.
  *
- * The Google adapter deliberately does not send a ceiling at all — see its
- * request builder. Gemini has always run against its own default output limit
- * here, 001C's Automatic levels move Analyze's reasoning DOWN rather than up,
- * and introducing an unmeasured ceiling on the one provider actually serving
- * Production traffic is a change 001D's usage telemetry should justify first.
+ * Gemini is the exception to the exception. The Google adapter sends no
+ * ceiling at all to the models it served before GEMINI-MODEL-UPGRADE-001A —
+ * they have always run against Google's own output limit — so for them these
+ * numbers are carried and logged but never reach the wire. Gemini Helium and
+ * Gemini Hydrogen DO receive a ceiling, and theirs are not these: see
+ * `AI_GEMINI_4_OUTPUT_CEILINGS` below.
  */
 export const AI_OPERATION_MAX_OUTPUT_TOKENS: Readonly<Record<AiOperation, number>> = Object.freeze({
   analyze: 4096,
@@ -122,8 +129,9 @@ export const AI_OPERATION_MAX_OUTPUT_TOKENS: Readonly<Record<AiOperation, number
  * abstract could need more. A request that reaches the ceiling ends as
  * `incomplete_response` and its quota unit is refunded, so at `max` the 4,096
  * default could turn the effort the user chose into a failed Analyze. 8,192 is
- * Suggest's ceiling, so no Anthropic or OpenAI request asks for more; Gemini is
- * sent no ceiling at all (above).
+ * Suggest's ceiling, so no Anthropic or OpenAI request asks for more. The Gemini
+ * Flash models are sent no ceiling at all (above), and Gemini Helium and Gemini
+ * Hydrogen have their own table (below).
  *
  * The exception is the manager's decision for these two models, not a finding
  * that earlier models need less: Claude Sonnet 5.5 used 2,583 output tokens at
@@ -134,6 +142,83 @@ export const AI_OPERATION_MAX_OUTPUT_TOKENS: Readonly<Record<AiOperation, number
  * default above.
  */
 export const AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS = 8192;
+
+/**
+ * The output ceilings for the Gemini 4 protocol models — Gemini Helium and
+ * Gemini Hydrogen (`GEMINI_4_PROTOCOL_MODELS`) — GEMINI-MODEL-UPGRADE-001A.
+ *
+ * Keyed by the RESOLVED level, as every ceiling here is, plus the
+ * `provider_default` emergency path. On both models the ceiling bounds thinking
+ * and answer together, and a request that reaches it ends with `MAX_TOKENS`,
+ * which the adapter reports as `incomplete_response` (refunded, never retried).
+ *
+ *     level                analyze   suggest
+ *     -----------------    -------   -------
+ *     minimal, low,
+ *     medium               32,768    32,768
+ *     high, xhigh          65,536    65,536
+ *     provider default     65,536    65,536
+ *
+ * Why these, and not the Anthropic numbers (4,096 / 8,192):
+ *
+ *   * Google's migration notes for both models say to remove hardcoded low
+ *     `max_output_tokens` caps or raise them to 65,536. The Hydrogen notes name
+ *     8,192 as such a cap and say to spend fewer tokens by lowering the
+ *     thinking level instead. PaperLume sets the level explicitly on every
+ *     request, so that lever does the everyday bounding, and no ceiling here
+ *     is below 32,768.
+ *   * minimal, low and medium include every level Automatic uses (Helium
+ *     Analyze `minimal`, Hydrogen Analyze `low`, both Suggest `medium`).
+ *     Google's long-decode guide says chat, Q&A, summarization, classification
+ *     and extraction tasks "finish well under 32K tokens". Analyze is
+ *     extraction and Suggest is classification. Production telemetry read on
+ *     2026-12-24 agrees by a wide margin, on a small sample from the Flash
+ *     models: two Analyze calls at `minimal` used 66 and 68 output tokens with
+ *     no thinking, and three Suggest calls used 292 and 407 (3.8 Flash, `low`,
+ *     no thinking) and 1,102 (3.5 Flash, `medium`, 835 of them thinking).
+ *     Helium and Hydrogen think more than Flash did. 32,768 still leaves more
+ *     than an order of magnitude of room, and it ends a runaway generation at
+ *     half of what the model can produce in one request.
+ *   * high and xhigh are only ever a user's manual choice. Google documents
+ *     `high` as both models' default and warns that `xhigh` "can cause
+ *     overthinking or exhaust `max_output_tokens` on simpler prompts such as
+ *     text or JSON extraction", which is what Analyze is. A lower ceiling there
+ *     would turn the effort the user chose into a failed request. So they get
+ *     65,536, Google's documented default and single-request cap, never more.
+ *   * `provider_default` sends no thinking level, so the model thinks at its
+ *     default, `high`, and gets `high`'s ceiling.
+ *
+ * Worst case, every ceiling is also a cost bound. At Google's paid list price
+ * ($7.50 per million output tokens, thinking included), 32,768 tokens is
+ * $0.246 and 65,536 is $0.492 of output per request. On the Gemini Free Tier,
+ * where C29 keeps PaperLume's Google project, it is quota, not money.
+ *
+ * Google's migration notes ask for client timeouts of at least 20 minutes for
+ * these models. PaperLume keeps its 90-second single-attempt transport (C46).
+ * A request that thinks for longer ends as `provider_timeout` (refunded, never
+ * retried), whatever its ceiling. The canary plan measures latency and output
+ * at each level before either model is opened to users.
+ */
+export const AI_GEMINI_4_OUTPUT_CEILINGS: Readonly<
+  Record<AiOperation, Readonly<Record<"minimal" | "low" | "medium" | "high" | "xhigh" | "provider_default", number>>>
+> = Object.freeze({
+  analyze: Object.freeze({
+    minimal: 32_768,
+    low: 32_768,
+    medium: 32_768,
+    high: 65_536,
+    xhigh: 65_536,
+    provider_default: 65_536,
+  }),
+  suggest: Object.freeze({
+    minimal: 32_768,
+    low: 32_768,
+    medium: 32_768,
+    high: 65_536,
+    xhigh: 65_536,
+    provider_default: 65_536,
+  }),
+});
 
 /** One reviewed exception to the per-operation ceiling. */
 export interface AiOutputCeilingException {
@@ -174,19 +259,38 @@ export const AI_OUTPUT_CEILING_EXCEPTIONS: Readonly<
 });
 
 /**
- * The hard output ceiling for one request: the operation's default, unless the
+ * The hard output ceiling for one request: the Gemini 4 table for Gemini
+ * Helium and Gemini Hydrogen; otherwise the operation's default, unless the
  * effective model and the RESOLVED level match an exception above.
  *
  * Decided here, from the validated effective model, rather than in an adapter:
  * the adapter only sends the number it is handed. `source` is not an input —
- * an Automatic `max` and a manual `max` are the same request — and the
- * `provider_default` emergency path never matches, because it states no level.
+ * an Automatic `max` and a manual `max` are the same request. The
+ * `provider_default` emergency path never matches an exception, because it
+ * states no level; on a Gemini 4 model it has its own row. A level the model
+ * does not accept — one Google lacks, such as `max`, or one this model refuses,
+ * such as `minimal` on Gemini Hydrogen — cannot reach Google as a level: the
+ * registry narrows it to `provider_default` before the request is written. So
+ * it takes that row's ceiling, and the ceiling sent always matches the
+ * thinking Google will actually do.
  */
 export function resolveAiOutputCeiling(
   operation: AiOperation,
   model: { readonly provider: string; readonly providerModel: string },
   reasoning: AiCallPolicy<AiReasoningLevel>["reasoning"],
 ): number {
+  if (model.provider === "google" && usesGemini4Protocol(model.providerModel)) {
+    const table = AI_GEMINI_4_OUTPUT_CEILINGS[operation];
+    // A level this model does not accept is narrowed to `provider_default` by
+    // the registry before it is sent, so it is bounded as that path is.
+    const key =
+      reasoning.kind === "level" && geminiModelAcceptsLevel(model.providerModel, reasoning.level)
+        ? reasoning.level
+        : "provider_default";
+    return Object.prototype.hasOwnProperty.call(table, key)
+      ? table[key as keyof typeof table]
+      : table.provider_default;
+  }
   const ceiling = AI_OPERATION_MAX_OUTPUT_TOKENS[operation];
   if (reasoning.kind !== "level") return ceiling;
   const exception = AI_OUTPUT_CEILING_EXCEPTIONS[operation].find(
@@ -374,8 +478,21 @@ export async function resolveAiReasoningPolicy(
     return providerDefault("invalid_metadata");
   }
 
-  const levels = readReasoningLevels(row.reasoning_levels);
-  if (levels === null) return providerDefault("invalid_metadata");
+  const listed = readReasoningLevels(row.reasoning_levels);
+  if (listed === null) return providerDefault("invalid_metadata");
+
+  // GEMINI-MODEL-UPGRADE-001A: a level this Gemini model does not accept is
+  // never sent as a level — the registry narrows it to `provider_default` before
+  // the request is written. Deciding by the same rule here keeps the decision,
+  // and so the reasoning_policy log line and the usage-telemetry row, equal to
+  // what Google is asked for. Every shipped Google row lists only levels its
+  // model accepts, so for them this changes nothing; it matters only for a row
+  // that disagrees with Google (Gemini Hydrogen listing `minimal`, a Flash row
+  // listing `xhigh`), which the catalog's CHECKs cannot rule out.
+  const levels =
+    selection.provider === "google"
+      ? listed.filter((level) => geminiModelAcceptsLevel(selection.providerModel, level))
+      : listed;
 
   // Manual first: it is the user's explicit instruction and outranks the
   // operation's Automatic level for BOTH operations.
@@ -396,9 +513,11 @@ export async function resolveAiReasoningPolicy(
   }
   if (!isAiReasoningLevel(autoRaw) || !levels.includes(autoRaw)) {
     // An Automatic level its OWN model does not support. A database CHECK
-    // forbids this, so reaching it means the constraint is gone or the row was
-    // written around it — either way the value must not be sent, because the
-    // provider would reject the request and the user would pay for it.
+    // forbids a level the row does not list, so reaching it means the
+    // constraint is gone, the row was written around it, or — on a Google row
+    // — the row lists a level Google does not accept for this model (above).
+    // Either way the value must not be sent, because the provider would
+    // reject the request and the user would pay for it.
     return providerDefault("invalid_metadata");
   }
 

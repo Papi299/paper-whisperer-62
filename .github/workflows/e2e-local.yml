@@ -67,13 +67,15 @@ jobs:
     # execution). `pull_request_target` is intentionally NOT used.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
-    # A ceiling, not a target. This lane normally completes in the high teens, so
-    # a 20-minute cap left almost no margin for ordinary GitHub-hosted variance
-    # (dependency install, Docker and Supabase bring-up, Playwright browser and
+    # A ceiling, not a target: 45 minutes since GEMINI-MODEL-UPGRADE-001A (20, then
+    # 30, before that). This lane now runs for more than 20 minutes (26 min 57 s on
+    # 2026-12-25), and one run was cancelled at the 30-minute cap on 2026-12-24,
+    # which left too little margin for ordinary GitHub-hosted variance (dependency
+    # install, Docker and Supabase bring-up, Playwright browser and
     # system-dependency install, migration replay, transient runner load). The
-    # extra headroom exists to absorb that variance; it is not licence for the
-    # suite to grow into it.
-    timeout-minutes: 30
+    # headroom absorbs that variance; it is not licence for the suite to grow into
+    # it. `e2e-evidence` below keeps its own, separate 30-minute budget.
+    timeout-minutes: 45
 
     env:
       CI: true
@@ -173,7 +175,7 @@ jobs:
 
   # Evidence Records lane (CI-E2E-EVIDENCE-LANE-001). The Study Record specs run
   # here rather than in `e2e-local`, so the Evidence Records suite can grow
-  # without spending that lane's 30-minute budget. It runs the same guarded
+  # without spending that lane's 45-minute budget. It runs the same guarded
   # lifecycle on its own GitHub-hosted runner — its own ephemeral local stack,
   # Docker state, generated auth state and disposable accounts — and neither
   # job `needs:` the other, so a failure or cancellation stays on the job it
@@ -185,8 +187,9 @@ jobs:
     # requests skip before anything is installed or executed.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
-    # The same ceiling as `e2e-local`, for the same reason: it absorbs runner
-    # variance and is not licence for the suite to grow into it.
+    # Its own ceiling, separate from `e2e-local`'s 45 minutes: this lane took under
+    # 7 minutes on 2026-12-25, so 30 absorbs runner variance. It is not licence for
+    # the suite to grow into it.
     timeout-minutes: 30
 
     env:

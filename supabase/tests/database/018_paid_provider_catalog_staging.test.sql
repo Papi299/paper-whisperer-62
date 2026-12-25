@@ -23,11 +23,17 @@
 -- So what this suite now owns is the RETIREMENT: that neither row exists under
 -- any spelling, that each provider's row set is exactly the successors, that
 -- `off` and `none` left the catalog with the rows that carried them, and that
--- the setter treats both retired ids as models that never existed — while the
--- Google rows, the entitlement gate and the client grant posture are untouched.
--- The nine-row final list is owned by 012; the cutover's own mechanics,
--- including the preference mapping, are owned by 029 and by
+-- the setter treats both retired ids as models that never existed — while 001E
+-- and Phase D left the Google rows, the entitlement gate and the client grant
+-- posture untouched. The eleven-row final list is owned by 012; the cutover's
+-- own mechanics, including the preference mapping, are owned by 029 and by
 -- `runCatalogCutoverLane` in `scripts/e2e-local.mjs`.
+--
+-- GEMINI-MODEL-UPGRADE-001A (staging 20261224230609, cutover 20261224231518)
+-- has since retired the four Gemini Flash rows in place behind Gemini Helium
+-- and Gemini Hydrogen (suite 039). It wrote no paid row. Section 3 asserts the
+-- Flash rows as that cutover left them, and section 5's control saves Gemini
+-- Hydrogen, an open Google row, instead of a retired one.
 --
 -- ## Why a separate suite, and where the boundary is
 --
@@ -68,9 +74,10 @@
 -- `reasoning_selectable = true` on these two rows and the four Google rows and
 -- granted `set_current_user_ai_reasoning`. The whole-row assertions below
 -- therefore carry `true` for that flag on every live row (the two retired
--- Claude 5.5 rows carry `false`), and everything else about manual
--- reasoning — which rows are open, who may call the setter, and every level of
--- both paid models through the real client path — is owned by suite 019.
+-- Claude 5.5 rows and the four retired Gemini Flash rows carry `false`), and
+-- everything else about manual reasoning — which rows are open, who may call
+-- the setter, and every level of both paid models through the real client
+-- path — is owned by suite 019.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -266,10 +273,10 @@ SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
   0, 'no row''s Automatic policy still names a provider-rejected level');
 
 -- Whole-row identity, so a column cannot drift onto the wrong model while every
--- individual assertion above still lines up. Suite 029 owns the full seven-row
--- form; here it is scoped to the paid rows that replaced this suite's subjects:
--- the three live ones, and the two Claude 5.5 rows as the Claude 5.6 cutover
--- retired them — every flag false, at 150 and 160, all else unchanged.
+-- individual assertion above still lines up. Suite 029 owns the form for all
+-- eleven rows; here it is scoped to the paid rows that replaced this suite's
+-- subjects: the three live ones, and the two Claude 5.5 rows as the Claude 5.6
+-- cutover retired them — every flag false, at 150 and 160, all else unchanged.
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
@@ -288,37 +295,54 @@ SELECT is(
   5, 'each paid row, live or retired, matches its approved metadata as a whole row');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 3. The four Google rows are exactly as they were
+-- 3. The four Google rows 001E found — untouched by it, since retired in place
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- The invariant a careless edit of the 001E migration would break. Asserted
--- positively, as whole rows, rather than by counting what changed. The one
--- field that differs from 001E's own snapshot is `reasoning_selectable`, which
--- AI-MANUAL-REASONING-001 later set to true on every row.
+-- positively, as whole rows, rather than by counting what changed. Neither
+-- 001E migration nor Phase D wrote these rows. AI-MANUAL-REASONING-001 later set
+-- `reasoning_selectable` to true on every row, and the Gemini cutover
+-- (20261224231518) then retired all four in place: `enabled`, `selectable` and
+-- `reasoning_selectable` false, at 110, 120, 130 and 140. So each row now
+-- differs from 001E's own snapshot in `enabled`, `selectable` and `sort_order`
+-- alone; its id, wire model, label and reasoning metadata are exactly what that
+-- snapshot pins.
 
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',true,true,10,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',true,true,20,
-       ARRAY['minimal','low','medium','high'],'minimal','medium',true),
-      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',true,true,30,
-       ARRAY['low','medium','high'],'low','medium',true),
-      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',true,true,40,
-       ARRAY['low','medium','high'],'low','medium',true))),
-  4, 'all four Google rows are unchanged by 001E and by the Phase-D cutover, as whole rows');
+      ('google/gemini-3.5-flash','google','gemini-3.5-flash','Gemini 3.5 Flash',false,false,110,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.6-flash','google','gemini-3.6-flash','Gemini 3.6 Flash',false,false,120,
+       ARRAY['minimal','low','medium','high'],'minimal','medium',false),
+      ('google/gemini-3.7-flash','google','gemini-3.7-flash','Gemini 3.7 Flash',false,false,130,
+       ARRAY['low','medium','high'],'low','medium',false),
+      ('google/gemini-3.8-flash','google','gemini-3.8-flash','Gemini 3.8 Flash',false,false,140,
+       ARRAY['low','medium','high'],'low','medium',false))),
+  4, 'all four Google rows 001E found keep their identity and reasoning metadata, as whole rows, retired in place by the Gemini cutover: every flag false, at 110 to 140');
 
 -- Phase D renumbered the paid rows to 50 / 60 / 70, closing the gap the two
--- deletions left — and it still did not renumber a Google row.
-SELECT is((SELECT array_agg(sort_order ORDER BY sort_order)
+-- deletions left — and it still did not renumber a Google row. The Gemini
+-- cutover did: it moved the four Flash rows, in their old relative order, to
+-- 110 to 140, and opened Gemini Helium and Gemini Hydrogen at the 10 and 20
+-- that Gemini 3.5 and 3.6 Flash had held. Pinned with each row's id, so a swap
+-- between two Google rows fails here too.
+SELECT is((SELECT array_agg(sort_order || ':' || id ORDER BY sort_order, id)
              FROM public.ai_model_catalog WHERE provider = 'google'),
-  ARRAY[10,20,30,40], 'the Google rows kept their original sort positions');
+  ARRAY['10:google/gemini-helium','20:google/gemini-4-hydrogen',
+        '110:google/gemini-3.5-flash','120:google/gemini-3.6-flash',
+        '130:google/gemini-3.7-flash','140:google/gemini-3.8-flash'],
+  'the Google rows sit where the Gemini cutover put them: Helium at 10, Hydrogen at 20, the retired Flash rows at 110 to 140 in their old order');
+-- The live Google rows still come first. The comparison takes only those: the
+-- four retired Flash rows now sort after every live paid row and before the
+-- two retired Claude 5.5 rows — positions the assertion above and section 2's
+-- whole rows pin exactly.
 SELECT ok((SELECT min(sort_order) FROM public.ai_model_catalog WHERE provider <> 'google')
-          > (SELECT max(sort_order) FROM public.ai_model_catalog WHERE provider = 'google'),
-  'every paid model still sorts after every Google model');
+          > (SELECT max(sort_order) FROM public.ai_model_catalog
+              WHERE provider = 'google' AND enabled AND selectable),
+  'every paid model still sorts after every live Google model');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 4. No user preference was created or rewritten
@@ -365,11 +389,13 @@ UPDATE public.user_entitlements
 
 -- Positive control FIRST: this caller really can save a model. Without it, the
 -- acceptances below would be consistent with a fixture that accepts anything.
+-- Gemini Hydrogen, an open Google row, replaces Gemini 3.8 Flash, which the
+-- Gemini cutover retired (the setter now refuses it as `model_disabled`).
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000001'),
-  $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-3.8-flash')$q$),
+  $q$SELECT reason FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'ok', 'control: the entitled caller can save a selectable Google model');
 SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-0000-000000000001'),
-  $q$SELECT saved::text FROM public.set_current_user_ai_model('google/gemini-3.8-flash')$q$),
+  $q$SELECT saved::text FROM public.set_current_user_ai_model('google/gemini-4-hydrogen')$q$),
   'true', 'control: that save reported success');
 
 -- Both retired ids are now refused as `unknown_model` — not `model_disabled`
@@ -391,7 +417,7 @@ SELECT is(pg_temp.scalar_as('authenticated', pg_temp.claims('e8000000-0000-0000-
 -- Four refusals, and the control's save is still exactly where it was.
 SELECT is((SELECT preferred_model_id FROM public.user_ai_preferences
             WHERE user_id = 'e8000000-0000-0000-0000-000000000001'),
-  'google/gemini-3.8-flash', 'the retired-model refusals left the caller''s saved model untouched');
+  'google/gemini-4-hydrogen', 'the retired-model refusals left the caller''s saved model untouched');
 
 -- And each successor IS accepted for the same entitled caller, which is what
 -- makes the refusals above about the retirement rather than about the caller.

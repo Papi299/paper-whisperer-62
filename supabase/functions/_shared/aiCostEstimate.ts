@@ -26,8 +26,15 @@
 //      own was not reported (input, output, cache reads, cache writes), so any
 //      amount would be a guess about how the tokens split between rates.
 //   3. `unpriced` — no verified price record covers this provider model at this
-//      instant, the input is beyond the record's prompt-size tier, or tokens
-//      were reported in a rate class the record does not price.
+//      instant, the input is beyond the record's prompt-size tier, tokens
+//      were reported in a rate class the record does not price, or the
+//      provider does not bill this request's outcome as the usage it reported
+//      (`notBilledAsReported`, see `aiUsage.ts`: a Gemini Helium or Gemini
+//      Hydrogen prompt Google blocked, or a generation it stopped for anything
+//      but STOP, MAX_TOKENS or CONTINUATION). That last cause arrived with
+//      GEMINI-MODEL-UPGRADE-001A and is set only for those two models, which no
+//      stored row predates, so no existing row changes meaning and the
+//      telemetry version stays 1.
 //   4. `estimated` — an exact amount for the reported usage, and nothing is
 //      known to be missing from it.
 //   5. `estimated_lower_bound` — the same exact arithmetic, but PaperLume KNOWS
@@ -181,6 +188,9 @@ export function estimateAiListPriceCost(input: AiCostEstimateInput): AiCostEstim
   // `finalizeReportedUsage` already refuses subsets larger than their parent;
   // this is the same rule restated where the subtraction happens.
   if (uncachedTokens < 0) return noEstimate("usage_unavailable");
+  // The provider does not bill this outcome as reported: any amount computed
+  // from the tokens would overstate it, so none is given.
+  if (usage.notBilledAsReported === true) return noEstimate("unpriced");
 
   const record = findAiListPriceRecord(
     input.provider,

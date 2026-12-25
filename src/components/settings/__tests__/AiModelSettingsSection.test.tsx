@@ -790,6 +790,88 @@ describe("AiModelSettingsSection — changing model with a manual level", () => 
   });
 });
 
+// GEMINI-MODEL-UPGRADE-001A's two rows, exactly as `20261224231518` opens them.
+// Fixture data like every row above: the component still names no model. They
+// are the first Gemini rows to list Extra High, and Hydrogen is the first
+// Gemini row to list it without Minimal.
+const GEMINI_HELIUM = option("google/gemini-helium", "Gemini Helium", {
+  reasoningLevels: ["minimal", "low", "medium", "high", "xhigh"],
+  automaticAnalyzeReasoningLevel: "minimal",
+  automaticSuggestReasoningLevel: "medium",
+});
+const GEMINI_HYDROGEN = option("google/gemini-4-hydrogen", "Gemini Hydrogen", {
+  reasoningLevels: ["low", "medium", "high", "xhigh"],
+  automaticAnalyzeReasoningLevel: "low",
+  automaticSuggestReasoningLevel: "medium",
+});
+
+describe("AiModelSettingsSection — the Gemini Helium and Hydrogen rows", () => {
+  const geminiPair = [GEMINI_HELIUM, GEMINI_HYDROGEN];
+
+  it("offers Helium Automatic plus Minimal through Extra High, and no Max", async () => {
+    renderSection({ model: namedModel(GEMINI_HELIUM) });
+    const listbox = await openReasoningSelect();
+    expect(within(listbox).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Automatic (Recommended)",
+      "Minimal",
+      "Low",
+      "Medium",
+      "High",
+      "Extra High",
+    ]);
+  });
+
+  it("offers Hydrogen no Minimal and no Max — not even disabled", async () => {
+    renderSection({ model: namedModel(GEMINI_HYDROGEN) });
+    const listbox = await openReasoningSelect();
+    const labels = within(listbox).getAllByRole("option").map((o) => o.textContent);
+    expect(labels).toEqual(["Automatic (Recommended)", "Low", "Medium", "High", "Extra High"]);
+    expect(labels).not.toContain("Minimal");
+    expect(labels).not.toContain("Max");
+  });
+
+  it.each([
+    ["Gemini Helium", GEMINI_HELIUM, "Analyze: Minimal · Organization suggestions: Medium"],
+    ["Gemini Hydrogen", GEMINI_HYDROGEN, "Analyze: Low · Organization suggestions: Medium"],
+  ] as const)("states the exact Automatic policy for %s from its row", (_name, row, summary) => {
+    renderSection({ model: namedModel(row) });
+    expect(reasoningDescription()).toContain(summary);
+  });
+
+  it("saves Extra High on a Gemini row as the canonical xhigh", async () => {
+    renderSection({ model: namedModel(GEMINI_HYDROGEN) });
+    const listbox = await openReasoningSelect();
+    fireEvent.click(within(listbox).getByRole("option", { name: "Extra High" }));
+    await waitFor(() => expect(saveReasoning).toHaveBeenCalledWith("xhigh"));
+    expect(saveModel).not.toHaveBeenCalled();
+  });
+
+  it("leaves the Helium Minimal to Hydrogen reset to the server", async () => {
+    const view = renderSection({
+      model: {
+        ...namedModel(GEMINI_HELIUM, { status: "manual", level: "minimal" }),
+        options: geminiPair,
+      },
+    });
+    const listbox = await openSelect();
+    fireEvent.click(within(listbox).getByRole("option", { name: "Gemini Hydrogen" }));
+    await waitFor(() => expect(saveModel).toHaveBeenCalledWith("google/gemini-4-hydrogen"));
+    // One call. The browser neither clears Minimal first nor sends it on:
+    // `set_current_user_ai_model` resets it in the same transaction.
+    expect(saveReasoning).not.toHaveBeenCalled();
+    expect(clearReasoning).not.toHaveBeenCalled();
+
+    mockUseAiModelSettings.mockReturnValue(
+      modelState({ ...namedModel(GEMINI_HYDROGEN, { status: "automatic" }), options: geminiPair }),
+    );
+    view.rerender(<AiModelSettingsSection userId="user-1" open={true} />);
+    expect(screen.getByRole("combobox", { name: "Reasoning level" })).toHaveTextContent(
+      "Automatic (Recommended)",
+    );
+    expect(reasoningDescription()).toContain("Analyze: Low · Organization suggestions: Medium");
+  });
+});
+
 describe("AiModelSettingsSection — manual reasoning explanations", () => {
   it.each([
     ["medium", /Medium applies to both Analyze and organization suggestions/, /balanced trade-off between quality, speed, and cost/],
