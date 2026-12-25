@@ -29,22 +29,35 @@
 // resolveGeminiModel(); Node/Vitest can import and test resolveGeminiModel
 // directly without a Deno runtime.
 //
-// ## The fallback — GEMINI-MODEL-UPGRADE-001A
+// ## The fallback — GEMINI-MODEL-UPGRADE-001A, GEMINI-HYDROGEN-ONLY-001D
 //
 // DEFAULT_GEMINI_MODEL is what every caller uses when GEMINI_MODEL is unset or
 // blank. Until 001A it was `gemini-flash-latest`, a floating alias: Google can
 // point it at a different model without notice, so the fallback was a model
 // nobody here had chosen, priced or reviewed (the price book cannot price an
-// alias at all). It is now `gemini-helium`, the explicit, stable model id that
-// 001A reviewed as PaperLume's system default.
+// alias at all). 001A made it `gemini-helium`, an explicit, stable model id.
+//
+// It is now `gemini-4-hydrogen` (001D). The 001B and 001C canaries found Gemini
+// Helium's Suggest too slow to serve: it hit the 90-second timeout at Automatic
+// `medium` and again at `low`, while Gemini Hydrogen answered the same request
+// quickly. The owner decided to roll out Gemini Hydrogen alone and abandon
+// Helium, so no fallback, default or implicit path may resolve to Helium.
+// `gemini-helium` stays in the protocol table below only so that its history —
+// telemetry and price records written by the canaries — keeps its meaning.
+// Nothing in the code names it as a default. Its catalog row stays staged (no
+// signed-in user can choose it) until the Hydrogen-only cutover, migration
+// 20261224231518, retires it; after that a stale saved Helium preference falls
+// back to the system default instead of reaching Google.
 //
 // The value Production actually sets is deployment state, not a source fact,
 // and is recorded in docs/deployment.md rather than asserted here. Whatever it
 // is, it reaches a provider only as the system default — the catalog decides
-// which models a user may choose, never which model is the default (C34).
+// which models a user may choose, never which model is the default (C34). An
+// explicit value is used as written, so `gemini-3.5-flash` keeps working until
+// the operator moves GEMINI_MODEL to `gemini-4-hydrogen`.
 
 /** The system-default Gemini model when GEMINI_MODEL is unset or blank. Behavioral fallback. */
-export const DEFAULT_GEMINI_MODEL = "gemini-helium";
+export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
 
 /**
  * Resolve the configured Gemini model from an optional env value, trimming

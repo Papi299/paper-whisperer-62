@@ -241,6 +241,72 @@ const CLAUDE_56_CUTOVER_NINE = [
   { ...CLAUDE_OPUS_55, ...RETIRED, sort_order: 160 },
 ];
 
+/**
+ * The catalog `20261224230609` leaves (GEMINI-MODEL-UPGRADE-001A): the nine rows
+ * `20261224120807` left, unchanged, and Gemini Helium and Gemini Hydrogen staged
+ * at 80 and 90 — enabled, so an operator-written preference is honoured, but
+ * not selectable and not open to manual reasoning.
+ */
+const GEMINI_HELIUM = {
+  id: "google/gemini-helium",
+  provider: "google",
+  display_name: "Gemini Helium",
+  enabled: true,
+  selectable: false,
+  sort_order: 80,
+  reasoning_levels: ["minimal", "low", "medium", "high", "xhigh"],
+  auto_analyze_reasoning_level: "minimal",
+  auto_suggest_reasoning_level: "medium",
+  reasoning_selectable: false,
+};
+const GEMINI_HYDROGEN = {
+  id: "google/gemini-4-hydrogen",
+  provider: "google",
+  display_name: "Gemini Hydrogen",
+  enabled: true,
+  selectable: false,
+  sort_order: 90,
+  reasoning_levels: ["low", "medium", "high", "xhigh"],
+  auto_analyze_reasoning_level: "low",
+  auto_suggest_reasoning_level: "medium",
+  reasoning_selectable: false,
+};
+const GEMINI_STAGED_ELEVEN = [
+  GEMINI_35,
+  GEMINI_36,
+  GEMINI_37,
+  GEMINI_38,
+  CLAUDE_SONNET_56_OPENED,
+  CLAUDE_OPUS_56_OPENED,
+  GPT_62_SOL_OPENED,
+  GEMINI_HELIUM,
+  GEMINI_HYDROGEN,
+  { ...CLAUDE_SONNET_55, ...RETIRED, sort_order: 150 },
+  { ...CLAUDE_OPUS_55, ...RETIRED, sort_order: 160 },
+];
+
+/**
+ * The catalog the cutover `20261224231518` leaves (GEMINI-HYDROGEN-ONLY-001D,
+ * which replaced 001A's two-model cutover under the same version): Gemini
+ * Hydrogen opened at 10, where Gemini 3.5 Flash stood; the four Flash rows
+ * retired in place at 110 to 140, and Gemini Helium at 170. Listed in the
+ * server's order: the stub does not sort.
+ */
+const GEMINI_HYDROGEN_OPENED = { ...GEMINI_HYDROGEN, ...OPENED, sort_order: 10 };
+const GEMINI_HYDROGEN_CUTOVER_ELEVEN = [
+  GEMINI_HYDROGEN_OPENED,
+  CLAUDE_SONNET_56_OPENED,
+  CLAUDE_OPUS_56_OPENED,
+  GPT_62_SOL_OPENED,
+  { ...GEMINI_35, ...RETIRED, sort_order: 110 },
+  { ...GEMINI_36, ...RETIRED, sort_order: 120 },
+  { ...GEMINI_37, ...RETIRED, sort_order: 130 },
+  { ...GEMINI_38, ...RETIRED, sort_order: 140 },
+  { ...CLAUDE_SONNET_55, ...RETIRED, sort_order: 150 },
+  { ...CLAUDE_OPUS_55, ...RETIRED, sort_order: 160 },
+  { ...GEMINI_HELIUM, ...RETIRED, sort_order: 170 },
+];
+
 type Result = { data: unknown; error: unknown };
 
 /** `.select().order().order()` — thenable at the end of the chain. */
@@ -1771,5 +1837,139 @@ describe("useAiModelSettings — after the Claude 5.6 cutover", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.catalog(USER) });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.aiModelSettings.preference(USER) });
     expect(JSON.stringify(mockToast.mock.calls)).not.toContain("SENTINEL");
+  });
+});
+
+// ── GEMINI-HYDROGEN-ONLY-001D: the Gemini Hydrogen cutover ─────────────────
+
+describe("useAiModelSettings — after the Gemini Hydrogen cutover", () => {
+  const BEFORE_CUTOVER = [
+    "Gemini 3.5 Flash",
+    "Gemini 3.6 Flash",
+    "Gemini 3.7 Flash",
+    "Gemini 3.8 Flash",
+    "Claude Sonnet 5.6",
+    "Claude Opus 5.6",
+    "GPT-6.2 Sol",
+  ];
+  const AFTER_CUTOVER = ["Gemini Hydrogen", "Claude Sonnet 5.6", "Claude Opus 5.6", "GPT-6.2 Sol"];
+
+  it("offers exactly the seven live models while Gemini Helium and Gemini Hydrogen are staged", async () => {
+    // The staging migration shipped no frontend change: this is the Settings
+    // code users already run, reading the catalog that migration leaves.
+    mockTables(rows(...GEMINI_STAGED_ELEVEN), prefRow(GEMINI_35.id, "minimal"));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual(BEFORE_CUTOVER);
+    for (const staged of [GEMINI_HELIUM, GEMINI_HYDROGEN]) {
+      expect(result.current.options.some((o) => o.id === staged.id)).toBe(false);
+    }
+    // A Flash choice is still an ordinary saved one, its manual level intact.
+    expect(result.current.saved).toMatchObject({
+      status: "active",
+      modelId: GEMINI_35.id,
+      displayName: "Gemini 3.5 Flash",
+      selectable: true,
+    });
+    expect(result.current.savedReasoning).toEqual({ status: "manual", level: "minimal" });
+  });
+
+  it("offers exactly Gemini Hydrogen and the three paid models after the cutover", async () => {
+    mockTables(rows(...GEMINI_HYDROGEN_CUTOVER_ELEVEN), prefRow(GEMINI_HYDROGEN.id));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER);
+    // Hydrogen's row as the hook projects it: four levels, no Minimal and no
+    // Max, open to manual choice, Automatic at Low for Analyze and Medium for
+    // organization suggestions.
+    expect(result.current.options[0]).toEqual({
+      id: "google/gemini-4-hydrogen",
+      provider: "google",
+      displayName: "Gemini Hydrogen",
+      enabled: true,
+      selectable: true,
+      reasoningLevels: ["low", "medium", "high", "xhigh"],
+      automaticAnalyzeReasoningLevel: "low",
+      automaticSuggestReasoningLevel: "medium",
+      reasoningSelectable: true,
+    });
+    // No model a user can choose lists Minimal any more.
+    expect(result.current.options.filter((o) => o.reasoningLevels.includes("minimal"))).toEqual([]);
+    expect(result.current.saved).toEqual({
+      status: "active",
+      modelId: GEMINI_HYDROGEN.id,
+      displayName: "Gemini Hydrogen",
+      selectable: true,
+      option: optionOf(GEMINI_HYDROGEN_OPENED),
+    });
+    expect(result.current.savedReasoning).toEqual({ status: "automatic" });
+  });
+
+  it.each([GEMINI_35, GEMINI_36, GEMINI_37, GEMINI_38, GEMINI_HELIUM])(
+    "shows a leftover $display_name preference as unavailable, never as in force",
+    async (retired) => {
+      // The cutover refuses to run while a preference names a model it
+      // retires, so no such row should survive it. If one did, the runtime
+      // routes around it, and so must the description of it.
+      mockTables(rows(...GEMINI_HYDROGEN_CUTOVER_ELEVEN), prefRow(retired.id, retired.reasoning_levels[0]));
+      const { result } = await renderLoaded();
+      expect(result.current.saved).toEqual({
+        status: "unavailable",
+        modelId: retired.id,
+        displayName: retired.display_name,
+      });
+      expect(result.current.savedReasoning).toEqual({ status: "automatic" });
+      expect(result.current.options.map((o) => o.id)).not.toContain(retired.id);
+    },
+  );
+
+  it("re-reads the catalog when Settings reopens, so a cutover in between is shown", async () => {
+    // The canary state first: an operator-written Hydrogen preference on the
+    // staged row is in force, but not offered as a choice.
+    const client = makeClient();
+    mockTables(rows(...GEMINI_STAGED_ELEVEN), prefRow(GEMINI_HYDROGEN.id));
+    const first = await renderLoaded(client);
+    expect(first.result.current.options.map((o) => o.displayName)).toEqual(BEFORE_CUTOVER);
+    expect(first.result.current.saved).toEqual({
+      status: "active",
+      modelId: GEMINI_HYDROGEN.id,
+      displayName: "Gemini Hydrogen",
+      selectable: false,
+      option: optionOf(GEMINI_HYDROGEN),
+    });
+    expect(first.result.current.savedReasoning).toEqual({ status: "automatic" });
+    first.unmount();
+
+    // The cutover commits while Settings is closed; the same row is now an
+    // ordinary choice among the four open models.
+    const after = mockTables(rows(...GEMINI_HYDROGEN_CUTOVER_ELEVEN), prefRow(GEMINI_HYDROGEN.id));
+    const second = renderHook(() => useAiModelSettings(USER), { wrapper: wrapper(client) });
+    await waitFor(() =>
+      expect(second.result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER),
+    );
+    expect(after.catalog.select).toHaveBeenCalledTimes(1);
+    expect(second.result.current.saved).toMatchObject({
+      status: "active",
+      modelId: GEMINI_HYDROGEN.id,
+      selectable: true,
+    });
+  });
+
+  it("recovers an open dialog when a stale pick of a retired Flash model is refused", async () => {
+    mockTables(rows(...GEMINI_STAGED_ELEVEN), prefRow(null));
+    const { result } = await renderLoaded();
+    expect(result.current.options.map((o) => o.displayName)).toEqual(BEFORE_CUTOVER);
+
+    mockTables(rows(...GEMINI_HYDROGEN_CUTOVER_ELEVEN), prefRow(null));
+    mockRpc.mockResolvedValue({ data: [{ saved: false, reason: "model_disabled" }], error: null });
+    await act(async () => {
+      result.current.saveModel(GEMINI_36.id);
+    });
+
+    await waitFor(() => expect(result.current.options.map((o) => o.displayName)).toEqual(AFTER_CUTOVER));
+    expect(result.current.saved).toEqual({ status: "none" });
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Model unchanged",
+      description: "That model is no longer available for selection. Refresh and choose another model.",
+      variant: "destructive",
+    });
   });
 });

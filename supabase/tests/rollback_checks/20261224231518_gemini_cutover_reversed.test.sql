@@ -1,15 +1,19 @@
--- GEMINI-MODEL-UPGRADE-001A: the state the reviewed reversal leaves.
+-- GEMINI-HYDROGEN-ONLY-001D: the state the reviewed reversal leaves.
 --
 -- Not a suite of supabase/tests/database/: the full replay ends cut over, so
 -- this file would fail there. The populated lane in `scripts/e2e-local.mjs`
 -- (`runGeminiCutoverLane`) runs it once, right after it applies
--- supabase/rollbacks/20261224231518_reverse_gemini_helium_hydrogen_catalog_cutover.sql
+-- supabase/rollbacks/20261224231518_reverse_gemini_hydrogen_only_catalog_cutover.sql
 -- to a populated, cut-over database. Nothing here may assume an empty table.
 --
--- What it pins: the eleven rows exactly as 20261224230609 staged them, the
--- guard still in place exactly as 20261224120807 created it, the cutover still
--- in the ledger, and what the setters and the guard do on the reversed catalog —
--- including the operator canary path to the re-staged rows (C43).
+-- What it pins: the eleven rows as the reversal leaves them — the seven
+-- 20261224230609 offered, Gemini Hydrogen staged at 90 as 20261224230609 staged
+-- it, and Gemini Helium still retired at 170, because the owner abandoned it
+-- and the reversal never re-opens it; the guard still in place exactly as
+-- 20261224120807 created it; the cutover still in the ledger; and what the
+-- setters and the guard do on the reversed catalog — including the operator
+-- canary path to the re-staged Hydrogen row (C43), and no path at all to
+-- Helium.
 --
 -- Deterministic UUIDs; explicit fixtures; no remote calls; no Production data;
 -- no real credentials. pgTAP is created inside the transaction and rolled back
@@ -57,6 +61,12 @@ LANGUAGE sql AS $hlp$
     format('SELECT reason FROM public.set_current_user_ai_reasoning(%L)', p_level));
 $hlp$;
 
+CREATE FUNCTION pg_temp.clear_model(p_uid text) RETURNS text
+LANGUAGE sql AS $hlp$
+  SELECT pg_temp.scalar_as('authenticated', pg_temp.claims(p_uid),
+    'SELECT cleared::text || '':'' || reason FROM public.clear_current_user_ai_model()');
+$hlp$;
+
 CREATE FUNCTION pg_temp.resolved_as(p_uid text) RETURNS text
 LANGUAGE sql AS $hlp$
   SELECT pg_temp.scalar_as('authenticated', pg_temp.claims(p_uid),
@@ -87,10 +97,10 @@ BEGIN
 END;
 $hlp$;
 
-SELECT plan(30);
+SELECT plan(35);
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 1. The catalog, exactly as 20261224230609 staged it
+-- 1. The catalog: the pre-cutover offer, Hydrogen staged, Helium retired
 -- ════════════════════════════════════════════════════════════════════════════
 
 SELECT is(
@@ -112,26 +122,26 @@ SELECT is(
        true, true, 60, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', true),
       ('openai/gpt-6.2-sol', 'openai', 'gpt-6.2-sol', 'GPT-6.2 Sol',
        true, true, 70, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', true),
-      ('google/gemini-helium', 'google', 'gemini-helium', 'Gemini Helium',
-       true, false, 80, ARRAY['minimal','low','medium','high','xhigh'], 'minimal', 'medium', false),
       ('google/gemini-4-hydrogen', 'google', 'gemini-4-hydrogen', 'Gemini Hydrogen',
        true, false, 90, ARRAY['low','medium','high','xhigh'], 'low', 'medium', false),
       ('anthropic/claude-sonnet-5-5', 'anthropic', 'claude-sonnet-5-5', 'Claude Sonnet 5.5',
        false, false, 150, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false),
       ('anthropic/claude-opus-5-5', 'anthropic', 'claude-opus-5-5', 'Claude Opus 5.5',
-       false, false, 160, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false))),
-  11, 'all eleven rows are exactly the staged catalog, field by field');
+       false, false, 160, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false),
+      ('google/gemini-helium', 'google', 'gemini-helium', 'Gemini Helium',
+       false, false, 170, ARRAY['minimal','low','medium','high','xhigh'], 'minimal', 'medium', false))),
+  11, 'all eleven rows are exactly the reversed catalog, field by field');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 11, 'and there is no twelfth row');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol',
-        'google/gemini-helium','google/gemini-4-hydrogen',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'catalog order is the staged one: the Flash rows first, Helium and Hydrogen after the paid rows');
+        'google/gemini-4-hydrogen',
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','google/gemini-helium'],
+  'catalog order: the Flash rows first, Hydrogen after the paid rows, the retired rows last');
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10, 20, 30, 40, 50, 60, 70, 80, 90, 150, 160], 'positions run 10 through 90, then 150 and 160');
+  ARRAY[10, 20, 30, 40, 50, 60, 70, 90, 150, 160, 170], 'positions run 10 through 70, then 90, 150, 160 and 170');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
@@ -144,8 +154,12 @@ SELECT is(
   'manual reasoning is open on the same seven');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE NOT enabled),
-  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'only the Claude 5.5 rows are disabled, so the re-staged rows stay reachable to an operator');
+  ARRAY['anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','google/gemini-helium'],
+  'only the Claude 5.5 rows and Helium are disabled, so the re-staged Hydrogen stays reachable to an operator');
+SELECT is(
+  (SELECT enabled::text || '|' || selectable::text || '|' || reasoning_selectable::text
+     FROM public.ai_model_catalog WHERE id = 'google/gemini-helium'),
+  'false|false|false', 'the reversal did not re-enable Gemini Helium: it is not the staged row 20261224230609 created');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. What the reversal kept
@@ -203,7 +217,7 @@ SELECT is(
   pg_temp.set_level('e39a0000-0000-0000-0000-000000000001','high'),
   'ok,ok,ok,ok', 'with every level it lists');
 SELECT is(pg_temp.set_level('e39a0000-0000-0000-0000-000000000001','xhigh'),
-  'reasoning_level_not_supported', 'and not xhigh, which only Helium and Hydrogen list');
+  'reasoning_level_not_supported', 'and not xhigh, which no Flash row lists');
 SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000001','google/gemini-3.8-flash'),
   'ok', 'and so can Gemini 3.8 Flash');
 SELECT is(pg_temp.pair('e39a0000-0000-0000-0000-000000000001'::uuid), 'google/gemini-3.8-flash:high',
@@ -211,39 +225,48 @@ SELECT is(pg_temp.pair('e39a0000-0000-0000-0000-000000000001'::uuid), 'google/ge
 SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000001','google/gemini-3.5-flash')
             || ',' || pg_temp.set_model('e39a0000-0000-0000-0000-000000000001','google/gemini-3.7-flash'),
   'ok,ok', 'Gemini 3.5 and 3.7 Flash are open again too');
-SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000001','google/gemini-helium'),
-  'model_not_selectable', 'the re-staged Gemini Helium is refused as model_not_selectable');
 SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000001','google/gemini-4-hydrogen'),
-  'model_not_selectable', 'and so is the re-staged Gemini Hydrogen');
+  'model_not_selectable', 'the re-staged Gemini Hydrogen is refused as model_not_selectable');
+SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000001','google/gemini-helium'),
+  'model_disabled', 'the retired Gemini Helium is still refused as model_disabled');
 SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000001','anthropic/claude-sonnet-5-5'),
   'model_disabled', 'the retired Claude 5.5 rows stay retired');
+SELECT is(pg_temp.write_as('e39a0000-0000-0000-0000-000000000001',
+  $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-4-hydrogen'
+      WHERE user_id = 'e39a0000-0000-0000-0000-000000000001'$q$),
+  '23514: AI model preference was not saved: that model is not open for selection',
+  'a late write on a user''s behalf naming the re-staged Hydrogen fails at the guard');
 SELECT is(pg_temp.write_as('e39a0000-0000-0000-0000-000000000001',
   $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-helium'
       WHERE user_id = 'e39a0000-0000-0000-0000-000000000001'$q$),
   '23514: AI model preference was not saved: that model is not open for selection',
-  'a late write on a user''s behalf naming a re-staged row fails at the guard');
+  'and so does one naming the retired Helium');
 SELECT is(pg_temp.pair('e39a0000-0000-0000-0000-000000000001'::uuid), 'google/gemini-3.7-flash:high',
-  'and leaves the saved Gemini 3.7 Flash pair alone');
+  'and both left the saved Gemini 3.7 Flash pair alone');
 SELECT is(pg_temp.write_as(NULL,
   $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id)
-     VALUES ('e39a0000-0000-0000-0000-000000000002','google/gemini-helium')$q$),
-  'ok', 'an operator can still write a canary preference on a re-staged row');
-SELECT is(pg_temp.resolved_as('e39a0000-0000-0000-0000-000000000002'),
-  'true google/gemini-helium@minimal/medium',
-  'and it routes, on Automatic minimal / medium, because the row is still enabled');
-SELECT is(pg_temp.set_level('e39a0000-0000-0000-0000-000000000002','xhigh'),
-  'reasoning_not_selectable', 'but the account cannot pick a manual level on it');
-SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000002','google/gemini-helium'),
-  'model_not_selectable', 'nor re-save the staged model through the setter');
-SELECT is(pg_temp.pair('e39a0000-0000-0000-0000-000000000002'::uuid), 'google/gemini-helium:AUTOMATIC',
-  'and both refusals left the canary preference as the operator wrote it');
-SELECT is(pg_temp.write_as(NULL,
-  $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-4-hydrogen'
-      WHERE user_id = 'e39a0000-0000-0000-0000-000000000002'$q$),
-  'ok', 'an operator can move the canary to the re-staged Gemini Hydrogen');
+     VALUES ('e39a0000-0000-0000-0000-000000000002','google/gemini-4-hydrogen')$q$),
+  'ok', 'an operator can still write a canary preference on the re-staged Hydrogen');
 SELECT is(pg_temp.resolved_as('e39a0000-0000-0000-0000-000000000002'),
   'true google/gemini-4-hydrogen@low/medium',
-  'which routes on Automatic low / medium — never minimal, which Hydrogen does not list');
+  'and it routes, on Automatic low / medium, because the row is still enabled');
+SELECT is(pg_temp.set_level('e39a0000-0000-0000-0000-000000000002','xhigh'),
+  'reasoning_not_selectable', 'but the account cannot pick a manual level on it');
+SELECT is(pg_temp.set_model('e39a0000-0000-0000-0000-000000000002','google/gemini-4-hydrogen'),
+  'model_not_selectable', 'nor re-save the staged model through the setter');
+SELECT is(pg_temp.pair('e39a0000-0000-0000-0000-000000000002'::uuid), 'google/gemini-4-hydrogen:AUTOMATIC',
+  'and both refusals left the canary preference as the operator wrote it');
+SELECT is(pg_temp.write_as(NULL,
+  $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-helium'
+      WHERE user_id = 'e39a0000-0000-0000-0000-000000000002'$q$),
+  'ok', 'an operator write naming Helium is not checked by the guard (C43)');
+SELECT is(pg_temp.resolved_as('e39a0000-0000-0000-0000-000000000002'), 'true NONE',
+  'but it is not routed: Helium is not enabled, so the account gets the system default');
+SELECT is(pg_temp.set_level('e39a0000-0000-0000-0000-000000000002','minimal'),
+  'model_disabled', 'and the reasoning setter refuses a level on it');
+SELECT is(pg_temp.clear_model('e39a0000-0000-0000-0000-000000000002'), 'true:ok',
+  'clearing it is never blocked');
+SELECT is(pg_temp.pair('e39a0000-0000-0000-0000-000000000002'::uuid), 'NO_ROW', 'and removes the row');
 
 SELECT * FROM finish();
 ROLLBACK;

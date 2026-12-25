@@ -790,36 +790,28 @@ describe("AiModelSettingsSection — changing model with a manual level", () => 
   });
 });
 
-// GEMINI-MODEL-UPGRADE-001A's two rows, exactly as `20261224231518` opens them.
-// Fixture data like every row above: the component still names no model. They
-// are the first Gemini rows to list Extra High, and Hydrogen is the first
-// Gemini row to list it without Minimal.
-const GEMINI_HELIUM = option("google/gemini-helium", "Gemini Helium", {
-  reasoningLevels: ["minimal", "low", "medium", "high", "xhigh"],
-  automaticAnalyzeReasoningLevel: "minimal",
-  automaticSuggestReasoningLevel: "medium",
-});
+// GEMINI-HYDROGEN-ONLY-001D: the Gemini Hydrogen row exactly as the cutover
+// `20261224231518` opens it. 001D wrote that cutover in place of
+// GEMINI-MODEL-UPGRADE-001A's two-model one, under the same version, so
+// Hydrogen is the only Gemini row a user can choose and Gemini Helium is
+// retired in place, at 170. Fixture data like every row above: the component
+// still names no model. Hydrogen is the first open Gemini row to list Extra
+// High, and it lists no Minimal.
 const GEMINI_HYDROGEN = option("google/gemini-4-hydrogen", "Gemini Hydrogen", {
   reasoningLevels: ["low", "medium", "high", "xhigh"],
   automaticAnalyzeReasoningLevel: "low",
   automaticSuggestReasoningLevel: "medium",
 });
+// A paid row the same cutover leaves open, with the Max that Hydrogen lacks.
+const CLAUDE_SONNET_56 = option("anthropic/claude-sonnet-5-6", "Claude Sonnet 5.6", {
+  provider: "anthropic",
+  reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+  automaticAnalyzeReasoningLevel: "low",
+  automaticSuggestReasoningLevel: "medium",
+});
 
-describe("AiModelSettingsSection — the Gemini Helium and Hydrogen rows", () => {
-  const geminiPair = [GEMINI_HELIUM, GEMINI_HYDROGEN];
-
-  it("offers Helium Automatic plus Minimal through Extra High, and no Max", async () => {
-    renderSection({ model: namedModel(GEMINI_HELIUM) });
-    const listbox = await openReasoningSelect();
-    expect(within(listbox).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Automatic (Recommended)",
-      "Minimal",
-      "Low",
-      "Medium",
-      "High",
-      "Extra High",
-    ]);
-  });
+describe("AiModelSettingsSection — the Gemini Hydrogen row after the Hydrogen-only cutover", () => {
+  const hydrogenAndSonnet = [GEMINI_HYDROGEN, CLAUDE_SONNET_56];
 
   it("offers Hydrogen no Minimal and no Max — not even disabled", async () => {
     renderSection({ model: namedModel(GEMINI_HYDROGEN) });
@@ -830,12 +822,9 @@ describe("AiModelSettingsSection — the Gemini Helium and Hydrogen rows", () =>
     expect(labels).not.toContain("Max");
   });
 
-  it.each([
-    ["Gemini Helium", GEMINI_HELIUM, "Analyze: Minimal · Organization suggestions: Medium"],
-    ["Gemini Hydrogen", GEMINI_HYDROGEN, "Analyze: Low · Organization suggestions: Medium"],
-  ] as const)("states the exact Automatic policy for %s from its row", (_name, row, summary) => {
-    renderSection({ model: namedModel(row) });
-    expect(reasoningDescription()).toContain(summary);
+  it("states the exact Automatic policy for Gemini Hydrogen from its row", () => {
+    renderSection({ model: namedModel(GEMINI_HYDROGEN) });
+    expect(reasoningDescription()).toContain("Analyze: Low · Organization suggestions: Medium");
   });
 
   it("saves Extra High on a Gemini row as the canonical xhigh", async () => {
@@ -846,25 +835,30 @@ describe("AiModelSettingsSection — the Gemini Helium and Hydrogen rows", () =>
     expect(saveModel).not.toHaveBeenCalled();
   });
 
-  it("leaves the Helium Minimal to Hydrogen reset to the server", async () => {
+  // 001A proved this reset with Helium's Minimal. No open row lists Minimal
+  // now, so the same claim is made with Max, a paid-row level Hydrogen lacks.
+  it("leaves the Claude Sonnet 5.6 Max to Gemini Hydrogen reset to the server", async () => {
     const view = renderSection({
       model: {
-        ...namedModel(GEMINI_HELIUM, { status: "manual", level: "minimal" }),
-        options: geminiPair,
+        ...namedModel(CLAUDE_SONNET_56, { status: "manual", level: "max" }),
+        options: hydrogenAndSonnet,
       },
     });
+    // Read BEFORE opening: Radix hides everything outside an open listbox.
+    expect(screen.getByRole("combobox", { name: "Reasoning level" })).toHaveTextContent("Max");
     const listbox = await openSelect();
     fireEvent.click(within(listbox).getByRole("option", { name: "Gemini Hydrogen" }));
     await waitFor(() => expect(saveModel).toHaveBeenCalledWith("google/gemini-4-hydrogen"));
-    // One call. The browser neither clears Minimal first nor sends it on:
+    // One call. The browser neither clears Max first nor sends it on:
     // `set_current_user_ai_model` resets it in the same transaction.
     expect(saveReasoning).not.toHaveBeenCalled();
     expect(clearReasoning).not.toHaveBeenCalled();
 
     mockUseAiModelSettings.mockReturnValue(
-      modelState({ ...namedModel(GEMINI_HYDROGEN, { status: "automatic" }), options: geminiPair }),
+      modelState({ ...namedModel(GEMINI_HYDROGEN, { status: "automatic" }), options: hydrogenAndSonnet }),
     );
     view.rerender(<AiModelSettingsSection userId="user-1" open={true} />);
+    expect(screen.getByRole("combobox", { name: "AI model" })).toHaveTextContent("Gemini Hydrogen");
     expect(screen.getByRole("combobox", { name: "Reasoning level" })).toHaveTextContent(
       "Automatic (Recommended)",
     );
@@ -996,6 +990,9 @@ describe("AiModelSettingsSection — static guarantees", () => {
 
   it("hard-codes no model id and no GEMINI_MODEL authority", () => {
     expect(code).not.toMatch(/gemini-3\.\d/);
+    // Nor either Gemini 4 model, by id (`gemini-4-hydrogen`, `gemini-helium`)
+    // or by name: the default is the server's, whichever model it is.
+    expect(code).not.toMatch(/hydrogen|helium/i);
     expect(code).not.toMatch(/claude-sonnet|gpt-5/);
     expect(code).not.toMatch(/GEMINI_MODEL/);
     expect(code).not.toMatch(/GEMINI_API_KEY/);

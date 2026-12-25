@@ -12,12 +12,14 @@
 -- 5.6. Those rows are kept, so for them this suite now asserts the retired
 -- state — identity, vocabulary and Automatic policy unchanged, all three flags
 -- false, at 150 and 160; suite 037 owns that retirement.
--- GEMINI-MODEL-UPGRADE-001A (staging 20261224230609, cutover 20261224231518)
--- wrote none of the three rows: it staged and then opened Gemini Helium and
--- Gemini Hydrogen, and retired the four Gemini Flash rows in place. So only the
--- whole-catalog assertions below follow it — the row counts, the closed rows,
--- the offered list, the Flash rows and the order — and suite 039 owns that
--- cutover.
+-- GEMINI-MODEL-UPGRADE-001A staged Gemini Helium and Gemini Hydrogen
+-- (20261224230609). GEMINI-HYDROGEN-ONLY-001D replaced 001A's two-model
+-- cutover, which never ran anywhere persistent, under the same version,
+-- 20261224231518: the cutover opens only Gemini Hydrogen, at 10, and retires
+-- the four Gemini Flash rows in place at 110-140 and Gemini Helium at 170.
+-- Neither migration wrote any of the three rows, so only the whole-catalog
+-- assertions below follow them — the row counts, the closed rows, the offered
+-- list, the Flash rows and the order — and suite 039 owns that cutover.
 --
 -- ## Where the boundary with the older suites is
 --
@@ -28,7 +30,7 @@
 --   * 016 still owns the reasoning VOCABULARY constraints and the setters;
 --   * 018 owns what Claude Sonnet 5 and GPT-5.6 Terra WERE, and their
 --     retirement;
---   * 019 still owns manual-reasoning activation — now on the five open rows;
+--   * 019 still owns manual-reasoning activation — now on the four open rows;
 --   * 029 owns the Phase-D cutover: the final list, the two retirements, the
 --     preference mapping, and the setters' and resolver's final behaviour;
 --   * 034 owns what GPT-6.2 Sol IS, and 035 the 002D cutover that opened it and
@@ -37,8 +39,9 @@
 --     cutover that opened them and retired both Claude 5.5 rows in place;
 --   * the copy of 038 frozen at 20261224230609 (catalog_checkpoints/, run by
 --     the Gemini staging lane in scripts/e2e-local.mjs) owns the two Gemini
---     rows that migration staged, and 039 the cutover that opened them and
---     retired the four Gemini Flash rows in place;
+--     rows that migration staged, and 039 the cutover that opened Gemini
+--     Hydrogen and retired the four Gemini Flash rows and Gemini Helium in
+--     place;
 --   * 028 — this suite — owns what the three replacement rows ARE: their
 --     identity, their reasoning vocabulary and Automatic policy, the
 --     constraints that keep that vocabulary honest, and the fact that staging
@@ -120,26 +123,27 @@ SELECT plan(27);
 -- ANTHROPIC-MODEL-UPGRADE-001B staged Claude Sonnet 5.6 and Claude Opus 5.6
 -- (suite 036), which the Claude 5.6 cutover then opened (suite 037).
 -- GEMINI-MODEL-UPGRADE-001A then staged Gemini Helium and Gemini Hydrogen
--- (20261224230609), which its cutover (20261224231518) opened while retiring
--- the four Gemini Flash rows in place (suite 039). Those five rows are set
--- aside by their exact ids, so the six rows of this refresh that survive — both
--- Claude 5.5 rows and all four Flash rows, each retired but kept — are counted
--- exactly and any OTHER row still fails here.
+-- (20261224230609), and the cutover (20261224231518) opened Hydrogen alone and
+-- retired the four Gemini Flash rows and Helium in place (suite 039). Those
+-- five rows are set aside by their exact ids, so the six rows of this refresh
+-- that survive — both Claude 5.5 rows and all four Flash rows, each retired but
+-- kept — are counted exactly and any OTHER row still fails here.
 
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog
             WHERE id NOT IN ('openai/gpt-6.2-sol',
                              'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6',
                              'google/gemini-helium','google/gemini-4-hydrogen')), 6,
   'the catalog holds exactly the six rows of this refresh that survive the 002D cutover');
-SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE enabled AND selectable), 5,
-  'all five live rows are offered to users');
+SELECT is((SELECT count(*)::int FROM public.ai_model_catalog WHERE enabled AND selectable), 4,
+  'all four live rows are offered to users');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE NOT selectable
       AND id NOT IN ('anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5',
                      'google/gemini-3.5-flash','google/gemini-3.6-flash',
-                     'google/gemini-3.7-flash','google/gemini-3.8-flash')),
-  0, 'no row but the two retired Claude 5.5 rows and the four retired Gemini Flash rows is non-selectable: GPT-6.2 Sol, both Claude 5.6 rows, Gemini Helium and Gemini Hydrogen are open');
+                     'google/gemini-3.7-flash','google/gemini-3.8-flash',
+                     'google/gemini-helium')),
+  0, 'no row but the two retired Claude 5.5 rows, the four retired Gemini Flash rows and the retired Gemini Helium is non-selectable: GPT-6.2 Sol, both Claude 5.6 rows and Gemini Hydrogen are open');
 
 -- ── Each replacement row as a whole row ───────────────────────────────────
 -- One assertion per model, so a failure names the model that drifted. Both
@@ -258,16 +262,16 @@ SELECT is(
   0, 'Claude Sonnet 5 and GPT-5.6 Terra are gone — Phase D retired them');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6',
         'openai/gpt-6.2-sol'],
-  'the offered list is the five final models, in final order');
+  'the offered list is the four final models, in final order');
 -- Phase A appended at 70 / 80 / 90 so nobody was renumbered while a row was
 -- merely staged. Phase D then normalized the three to 50 / 60 / 70, closing the
 -- gap the two deletions left — and still did not move a Google row. The Gemini
--- cutover since moved the four retired Flash rows to 110 to 140, after every
--- live paid row, so the comparison takes the live Google rows: Gemini Helium
--- and Gemini Hydrogen, at 10 and 20.
+-- cutover since moved the four retired Flash rows to 110 to 140 and the retired
+-- Gemini Helium to 170, after every live paid row, so the comparison takes the
+-- live Google rows: Gemini Hydrogen alone, at 10.
 SELECT ok((SELECT min(sort_order) FROM public.ai_model_catalog WHERE provider <> 'google')
           > (SELECT max(sort_order) FROM public.ai_model_catalog
               WHERE provider = 'google' AND enabled AND selectable),
@@ -312,7 +316,7 @@ SELECT is((SELECT count(*)::int FROM public.ai_provider_usage_events), 0,
 -- inverted here — they would become a second copy of what suite 029 now
 -- asserts in its activated form:
 --
---   * the setter accepting all five final models, and refusing both retired
+--   * the setter accepting all four final models, and refusing both retired
 --     ids as `unknown_model`                              → 029 §9
 --   * a saved preference resolving to each model's wire model, including the
 --     shapes the preference migration produces              → 029 §12

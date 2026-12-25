@@ -3,8 +3,8 @@
 // Node, not jsdom: the shipped function uses `Request`, `Response` and
 // `AbortSignal.timeout` exactly as Deno provides them.
 //
-// GEMINI-MODEL-UPGRADE-001A — analyze-paper EXECUTED against Gemini Helium and
-// Gemini Hydrogen, at each step of the rollout.
+// GEMINI-MODEL-UPGRADE-001A, GEMINI-HYDROGEN-ONLY-001D — analyze-paper
+// EXECUTED against Gemini Hydrogen, at each step of the Hydrogen-only rollout.
 //
 // The same arrangement as `claude56MaxCeiling.test.ts`: the one remote import
 // (`createClient`) is replaced with a fake that hands back a caller-scoped
@@ -16,15 +16,18 @@
 //
 // The catalog fixture can be put in either of the two states the migrations
 // produce — STAGED (Flash open, Helium and Hydrogen enabled but not offered)
-// and CUT OVER (Helium and Hydrogen open, Flash retired) — and `GEMINI_MODEL`
+// and CUT OVER (Hydrogen open; Helium and Flash retired) — and `GEMINI_MODEL`
 // can be set per test, because the function reads it per request. So the
 // runbook's order is exercised, not just described:
 //
 //   1. new code deployed, GEMINI_MODEL still `gemini-3.5-flash`, catalog staged:
-//      Flash traffic is sent exactly the bytes it always was;
-//   2. GEMINI_MODEL set to `gemini-helium`: the system default moves, with the
-//      Gemini 4 request and Helium's Automatic level;
-//   3. catalog cut over: a Flash preference nobody moved falls back to Helium.
+//      Flash traffic is sent exactly the bytes it always was, and the canary
+//      reaches staged Hydrogen through an operator-written preference;
+//   2. GEMINI_MODEL set to `gemini-4-hydrogen`: the system default moves, with
+//      the Gemini 4 request and Hydrogen's Automatic level;
+//   3. catalog cut over: a Flash preference nobody moved falls back to Hydrogen,
+//      and so does a preference on the retired Helium row — Helium is never
+//      called (001D abandoned it).
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 const USER_ID = "11111111-2222-4333-8444-555555555555";
@@ -81,10 +84,10 @@ const STAGED: readonly CatalogRow[] = [
   row("gemini-4-hydrogen", false, true, HYDROGEN_LEVELS, "low"),
 ];
 
-/** After the cutover migration: the new rows open, the Flash rows retired in place. */
+/** After the cutover migration: Hydrogen open; Helium and the Flash rows retired in place. */
 const CUT_OVER: readonly CatalogRow[] = [
-  row("gemini-helium", true, true, HELIUM_LEVELS, "minimal"),
   row("gemini-4-hydrogen", true, true, HYDROGEN_LEVELS, "low"),
+  row("gemini-helium", false, false, HELIUM_LEVELS, "minimal"),
   row("gemini-3.5-flash", false, false, FLASH_A, "minimal"),
   row("gemini-3.6-flash", false, false, FLASH_A, "minimal"),
   row("gemini-3.7-flash", false, false, FLASH_B, "low"),
@@ -195,7 +198,7 @@ const ENV: Record<string, string | undefined> = {
   SUPABASE_URL,
   SUPABASE_ANON_KEY: ANON_KEY,
   GEMINI_API_KEY: GEMINI_KEY,
-  GEMINI_MODEL: "gemini-helium",
+  GEMINI_MODEL: "gemini-4-hydrogen",
   SUPABASE_SECRET_KEYS: JSON.stringify({ default: SECRET_KEY }),
 };
 
@@ -241,7 +244,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   state.rec = freshRecorder();
-  ENV.GEMINI_MODEL = "gemini-helium";
+  ENV.GEMINI_MODEL = "gemini-4-hydrogen";
   vi.stubGlobal("fetch", async (url: string | URL | Request, init?: RequestInit) => {
     const raw = String(init?.body ?? "");
     const headers = Object.fromEntries(new Headers(init?.headers ?? {}).entries());
@@ -280,50 +283,62 @@ const noSentinelInLogs = () => {
   }
 };
 
-describe("analyze-paper on the system default Gemini Helium", () => {
-  it("sends Helium its Automatic `minimal` request and parses the joined answer", async () => {
+describe("analyze-paper on the system default Gemini Hydrogen", () => {
+  it("sends Hydrogen its Automatic `low` request and parses the joined answer", async () => {
     const { status, body } = await analyze({ catalog: CUT_OVER, modelId: null, level: null, provider: () => gemini4Answer() });
     expect(status).toBe(200);
     expect(body).toEqual({ tldr: "SENTINEL TLDR", studyType: "RCT", statisticalMethods: "ANOVA" });
 
     expect(state.rec.providerRequests).toHaveLength(1);
     const [request] = state.rec.providerRequests;
-    expect(urlModel(request.url)).toBe("gemini-helium:generateContent");
+    expect(urlModel(request.url)).toBe("gemini-4-hydrogen:generateContent");
     expect(request.headers["x-goog-api-key"]).toBe(GEMINI_KEY);
     expect(request.body.generationConfig).toEqual({
       responseMimeType: "application/json",
       maxOutputTokens: 32768,
-      thinkingConfig: { thinkingLevel: "minimal" },
+      thinkingConfig: { thinkingLevel: "low" },
     });
     expect(request.body.cacheControl).toEqual({ mode: "OFF" });
+    expect(request.raw).not.toContain('"minimal"');
     expect(state.rec.logs).toContain(
-      "analyze-paper reasoning_policy operation=analyze source=automatic level=minimal max_output_tokens=32768",
+      "analyze-paper reasoning_policy operation=analyze source=automatic level=low max_output_tokens=32768",
     );
     expect(state.rec.refundCalls).toEqual([]);
     expect(state.rec.telemetryRows).toHaveLength(1);
     expect(state.rec.telemetryRows[0]).toMatchObject({
       provider: "google",
-      provider_model: "gemini-helium",
+      provider_model: "gemini-4-hydrogen",
       model_selection_source: "system_default",
-      resolved_reasoning_level: "minimal",
+      reasoning_source: "automatic",
+      resolved_reasoning_level: "low",
       provider_outcome: "completed",
+      provider_attempts: 1,
       operation_outcome: "succeeded",
       input_tokens: 520,
       output_tokens: 68,
       reasoning_output_tokens: 8,
-      price_record_id: "google/gemini-helium@2026-12-24",
+      price_record_id: "google/gemini-4-hydrogen@2026-12-24",
     });
     expect(JSON.stringify(body)).not.toContain(THOUGHT);
     for (const line of state.rec.logs) expect(line).not.toContain(THOUGHT);
   });
 
-  it("falls back to Helium when GEMINI_MODEL is unset — not to a floating alias", async () => {
-    ENV.GEMINI_MODEL = undefined;
-    const { status } = await analyze({ catalog: CUT_OVER, modelId: null, level: null, provider: () => gemini4Answer() });
-    expect(status).toBe(200);
-    expect(urlModel(state.rec.providerRequests[0].url)).toBe("gemini-helium:generateContent");
-    expect(state.rec.providerRequests[0].raw).not.toContain("latest");
-  });
+  it.each([[undefined], [""], ["   "]])(
+    "falls back to Hydrogen when GEMINI_MODEL is %j — not to Helium, not to a floating alias",
+    async (unset) => {
+      ENV.GEMINI_MODEL = unset;
+      const { status } = await analyze({ catalog: CUT_OVER, modelId: null, level: null, provider: () => gemini4Answer() });
+      expect(status).toBe(200);
+      expect(state.rec.providerRequests.map((r) => urlModel(r.url))).toEqual(["gemini-4-hydrogen:generateContent"]);
+      expect(state.rec.providerRequests[0].body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: "low" } });
+      expect(state.rec.providerRequests[0].raw).not.toContain("latest");
+      expect(state.rec.providerRequests[0].raw).not.toContain("helium");
+      expect(state.rec.telemetryRows[0]).toMatchObject({
+        provider_model: "gemini-4-hydrogen",
+        model_selection_source: "system_default",
+      });
+    },
+  );
 
   it("fails a generation Google cut off at the ceiling and refunds the unit once", async () => {
     const { status, body } = await analyze({
@@ -341,14 +356,14 @@ describe("analyze-paper on the system default Gemini Helium", () => {
     // Google bills a MAX_TOKENS generation as usual, thinking included, so the
     // estimate is the ordinary one: 520 x $1.50/M + 68 x $7.50/M.
     expect(state.rec.telemetryRows[0]).toMatchObject({
-      provider_model: "gemini-helium",
+      provider_model: "gemini-4-hydrogen",
       provider_outcome: "incomplete_response",
       operation_outcome: "failed",
       input_tokens: 520,
       output_tokens: 68,
       cost_status: "estimated",
       list_price_estimate_usd: "0.001290000000000",
-      price_record_id: "google/gemini-helium@2026-12-24",
+      price_record_id: "google/gemini-4-hydrogen@2026-12-24",
     });
     expect(state.rec.logs).toContain("analyze-paper provider_incomplete_response finish_reason=MAX_TOKENS attempt=1 retry=0");
     expect(state.rec.logs).toContain("analyze-paper provider_failure class=malformed_response reason=provider_incomplete_response");
@@ -381,7 +396,7 @@ describe("analyze-paper on the system default Gemini Helium", () => {
     // count: the count is kept, and no amount is computed from it.
     expect(state.rec.telemetryRows).toHaveLength(1);
     expect(state.rec.telemetryRows[0]).toMatchObject({
-      provider_model: "gemini-helium",
+      provider_model: "gemini-4-hydrogen",
       provider_outcome: "incomplete_response",
       operation_outcome: "failed",
       usage_status: "reported",
@@ -471,30 +486,64 @@ describe("analyze-paper at each step of the rollout", () => {
     });
   });
 
-  it("step 1 — the canary reaches staged Helium through an operator-written preference", async () => {
+  it("step 1 — the canary reaches staged Hydrogen through an operator-written preference, Automatic `low`", async () => {
     ENV.GEMINI_MODEL = "gemini-3.5-flash";
-    const { status } = await analyze({ catalog: STAGED, modelId: "google/gemini-helium", level: null, provider: () => gemini4Answer() });
+    const { status } = await analyze({ catalog: STAGED, modelId: "google/gemini-4-hydrogen", level: null, provider: () => gemini4Answer() });
     expect(status).toBe(200);
-    expect(urlModel(state.rec.providerRequests[0].url)).toBe("gemini-helium:generateContent");
-    expect(state.rec.providerRequests[0].body.generationConfig).toMatchObject({ maxOutputTokens: 32768 });
-  });
-
-  it("step 2 — GEMINI_MODEL set to gemini-helium while still staged: the default moves to Helium", async () => {
-    ENV.GEMINI_MODEL = "gemini-helium";
-    await analyze({ catalog: STAGED, modelId: null, level: null, provider: () => gemini4Answer() });
-    expect(urlModel(state.rec.providerRequests[0].url)).toBe("gemini-helium:generateContent");
+    expect(urlModel(state.rec.providerRequests[0].url)).toBe("gemini-4-hydrogen:generateContent");
     expect(state.rec.providerRequests[0].body.generationConfig).toMatchObject({
       maxOutputTokens: 32768,
-      thinkingConfig: { thinkingLevel: "minimal" },
+      thinkingConfig: { thinkingLevel: "low" },
+    });
+    expect(state.rec.telemetryRows[0]).toMatchObject({
+      provider_model: "gemini-4-hydrogen",
+      model_selection_source: "user_preference",
+      reasoning_source: "automatic",
+      resolved_reasoning_level: "low",
     });
   });
 
-  it("step 3 — after the cutover, a Flash preference nobody moved falls back to Helium", async () => {
+  it("step 1 — the canary's manual `xhigh` on staged Hydrogen is sent with the 65,536 ceiling", async () => {
+    ENV.GEMINI_MODEL = "gemini-3.5-flash";
+    const { status } = await analyze({ catalog: STAGED, modelId: "google/gemini-4-hydrogen", level: "xhigh", provider: () => gemini4Answer() });
+    expect(status).toBe(200);
+    expect(state.rec.providerRequests[0].body.generationConfig).toMatchObject({
+      maxOutputTokens: 65536,
+      thinkingConfig: { thinkingLevel: "xhigh" },
+    });
+  });
+
+  it("step 2 — GEMINI_MODEL set to gemini-4-hydrogen while still staged: the default moves to Hydrogen at `low`", async () => {
+    ENV.GEMINI_MODEL = "gemini-4-hydrogen";
+    await analyze({ catalog: STAGED, modelId: null, level: null, provider: () => gemini4Answer() });
+    expect(urlModel(state.rec.providerRequests[0].url)).toBe("gemini-4-hydrogen:generateContent");
+    expect(state.rec.providerRequests[0].body.generationConfig).toMatchObject({
+      maxOutputTokens: 32768,
+      thinkingConfig: { thinkingLevel: "low" },
+    });
+    expect(state.rec.telemetryRows[0]).toMatchObject({ model_selection_source: "system_default", resolved_reasoning_level: "low" });
+  });
+
+  it("step 3 — after the cutover, a Flash preference nobody moved falls back to Hydrogen", async () => {
     const { status } = await analyze({ catalog: CUT_OVER, modelId: "google/gemini-3.8-flash", level: "high", provider: () => gemini4Answer() });
     expect(status).toBe(200);
-    expect(state.rec.providerRequests.map((r) => urlModel(r.url))).toEqual(["gemini-helium:generateContent"]);
+    expect(state.rec.providerRequests.map((r) => urlModel(r.url))).toEqual(["gemini-4-hydrogen:generateContent"]);
     expect(state.rec.logs).toContain("analyze-paper model_selection_fallback reason=model_disabled");
     // The fallback runs the system default's own Automatic policy, not the stale level.
-    expect(state.rec.providerRequests[0].body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: "minimal" } });
+    expect(state.rec.providerRequests[0].body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: "low" } });
+  });
+
+  it("step 3 — after the cutover, a preference on the retired Helium row falls back to Hydrogen; Helium is never called", async () => {
+    const { status } = await analyze({ catalog: CUT_OVER, modelId: "google/gemini-helium", level: "minimal", provider: () => gemini4Answer() });
+    expect(status).toBe(200);
+    expect(state.rec.providerRequests.map((r) => urlModel(r.url))).toEqual(["gemini-4-hydrogen:generateContent"]);
+    expect(state.rec.providerRequests[0].raw).not.toContain("helium");
+    expect(state.rec.providerRequests[0].raw).not.toContain('"minimal"');
+    expect(state.rec.logs).toContain("analyze-paper model_selection_fallback reason=model_disabled");
+    expect(state.rec.telemetryRows[0]).toMatchObject({
+      provider_model: "gemini-4-hydrogen",
+      model_selection_source: "system_default",
+      resolved_reasoning_level: "low",
+    });
   });
 });

@@ -156,10 +156,32 @@ describe("the system default", () => {
     });
   });
 
-  it("falls back to the historical default model when GEMINI_MODEL is unset", () => {
+  it("falls back to the shared default model when GEMINI_MODEL is unset", () => {
     expect(resolveSystemDefaultAiModel(undefined)).toEqual({
       provider: "google",
       providerModel: DEFAULT_GEMINI_MODEL,
+    });
+  });
+
+  // GEMINI-HYDROGEN-ONLY-001D: the fallback written out rather than read from
+  // DEFAULT_GEMINI_MODEL, so changing the shared constant fails here too.
+  it.each<[string, string | undefined]>([
+    ["unset", undefined],
+    ["empty", ""],
+    ["whitespace only", "   "],
+  ])("is Gemini Hydrogen when GEMINI_MODEL is %s", (_case, envValue) => {
+    expect(resolveSystemDefaultAiModel(envValue)).toEqual({
+      provider: "google",
+      providerModel: "gemini-4-hydrogen",
+    });
+  });
+
+  it("uses an explicit GEMINI_MODEL exactly as written", () => {
+    // The resolver never reads the catalog, so a model whose catalog row the
+    // cutover retired is still returned exactly as configured.
+    expect(resolveSystemDefaultAiModel("gemini-3.5-flash")).toEqual({
+      provider: "google",
+      providerModel: "gemini-3.5-flash",
     });
   });
 

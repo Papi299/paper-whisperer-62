@@ -1,16 +1,22 @@
--- GEMINI-MODEL-UPGRADE-001A suite 039: Gemini Helium and Gemini Hydrogen, and
--- the retired Gemini Flash rows.
+-- GEMINI-HYDROGEN-ONLY-001D suite 039: Gemini Hydrogen, the only Google model
+-- a user can choose, and the retired Gemini Helium and Gemini Flash rows.
 --
 -- Owns what 20261224230609 (staging) and 20261224231518 (cutover) left: the
--- eleven-row catalog with Gemini Helium open at 10 and Gemini Hydrogen at 20,
--- the four Gemini Flash rows retired in place at 110 to 140, and what the
--- preference RPCs and the preference guard (C62) do with the new and the
--- retired Google models. The guard itself — its posture and binding — stays
--- suite 037's subject; this suite checks only that the cutover left it as
--- 20261224120807 created it. The older catalog suites keep their own subjects,
--- rewritten for this catalog: 012 the catalog as a list, 016 the reasoning
--- policy, 018 the paid-provider family, 019 manual reasoning, 028/029/034/035/
--- 036/037 what each earlier refresh left.
+-- eleven-row catalog with Gemini Hydrogen open at 10, the four Gemini Flash
+-- rows retired in place at 110 to 140, Gemini Helium retired in place at 170,
+-- and what the preference RPCs and the preference guard (C62) do with the new
+-- and the retired Google models. The guard itself — its posture and binding —
+-- stays suite 037's subject; this suite checks only that the cutover left it
+-- as 20261224120807 created it. The older catalog suites keep their own
+-- subjects, rewritten for this catalog: 012 the catalog as a list, 016 the
+-- reasoning policy, 018 the paid-provider family, 019 manual reasoning,
+-- 028/029/034/035/036/037 what each earlier refresh left.
+--
+-- GEMINI-MODEL-UPGRADE-001A shipped 20261224231518 as a two-model cutover that
+-- opened Gemini Helium too. It never ran anywhere persistent; 001D replaced it
+-- after the canaries found Helium's Suggest too slow and the owner abandoned
+-- Helium. The first property below is therefore that a fresh replay never
+-- ends with Helium enabled, selectable or open to manual reasoning.
 --
 -- ## Why there is no live staging suite
 --
@@ -23,25 +29,29 @@
 --
 -- ## The properties this suite exists to defend
 --
---   * Helium lists minimal, low, medium, high and xhigh; Hydrogen the same less
---     minimal. No path accepts max, off or none for either, and no path accepts
---     minimal for Hydrogen. Switching to a model that does not list the saved
---     level resets it to Automatic and says so (`reasoning_reset`); it is never
---     mapped to another level.
---   * No signed-in user can come to hold a preference on a retired Flash model:
---     the setter refuses one as `model_disabled` before it writes, and a write
---     that validated earlier and lands later fails at the guard with
---     `check_violation`. An operator write, which carries no end-user identity,
---     is not checked — and the resolver still routes nothing to a retired row.
+--   * Gemini Hydrogen is the only Google row that is enabled, and the only one
+--     a user can choose. Gemini Helium is retired: no setter accepts it, the
+--     guard refuses a write naming it on a user's behalf, and the resolver does
+--     not route a preference an operator wrote on it.
+--   * Hydrogen lists low, medium, high and xhigh. No path accepts minimal, max,
+--     off or none for it. Switching to it from a model whose saved level it
+--     does not list resets the level to Automatic and says so
+--     (`reasoning_reset`); the level is never mapped to another one.
+--   * No signed-in user can come to hold a preference on a retired Flash model
+--     or on Helium: the setter refuses one as `model_disabled` before it
+--     writes, and a write that validated earlier and lands later fails at the
+--     guard with `check_violation`. An operator write, which carries no
+--     end-user identity, is not checked — and the resolver still routes
+--     nothing to a retired row.
 --   * History stays readable: a retired model keeps its row, and usage events
 --     keep naming it under its own price record.
 --
 -- What needs a populated database or two sessions — that no preference moved,
--- that a Flash preference makes the cutover refuse, that drift is refused
--- before any write, that a failure rolls back atomically, that concurrent
--- callers of every preference RPC end on an open model, and the reviewed
--- reversal — is proved by the Gemini lanes in `scripts/e2e-local.mjs`, which
--- run this same file on their populated database after the raced apply.
+-- that a Flash or Helium preference makes the cutover refuse, that drift is
+-- refused before any write, that a failure rolls back atomically, that
+-- concurrent callers of every preference RPC end on an open model, and the
+-- reviewed reversal — is proved by the Gemini lanes in `scripts/e2e-local.mjs`,
+-- which run this same file on their populated database after the raced apply.
 -- Nothing here may therefore assume an empty table: every fixture below uses
 -- its own deterministic ids.
 --
@@ -149,7 +159,7 @@ BEGIN
 END;
 $hlp$;
 
-SELECT plan(58);
+SELECT plan(64);
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 1. The catalog the cutover left, exactly
@@ -160,10 +170,8 @@ SELECT is(
     WHERE (id, provider, provider_model, display_name, enabled, selectable, sort_order,
            reasoning_levels, auto_analyze_reasoning_level, auto_suggest_reasoning_level,
            reasoning_selectable) IN (
-      ('google/gemini-helium', 'google', 'gemini-helium', 'Gemini Helium',
-       true, true, 10, ARRAY['minimal','low','medium','high','xhigh'], 'minimal', 'medium', true),
       ('google/gemini-4-hydrogen', 'google', 'gemini-4-hydrogen', 'Gemini Hydrogen',
-       true, true, 20, ARRAY['low','medium','high','xhigh'], 'low', 'medium', true),
+       true, true, 10, ARRAY['low','medium','high','xhigh'], 'low', 'medium', true),
       ('anthropic/claude-sonnet-5-6', 'anthropic', 'claude-sonnet-5-6', 'Claude Sonnet 5.6',
        true, true, 50, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', true),
       ('anthropic/claude-opus-5-6', 'anthropic', 'claude-opus-5-6', 'Claude Opus 5.6',
@@ -181,43 +189,54 @@ SELECT is(
       ('anthropic/claude-sonnet-5-5', 'anthropic', 'claude-sonnet-5-5', 'Claude Sonnet 5.5',
        false, false, 150, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false),
       ('anthropic/claude-opus-5-5', 'anthropic', 'claude-opus-5-5', 'Claude Opus 5.5',
-       false, false, 160, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false))),
+       false, false, 160, ARRAY['low','medium','high','xhigh','max'], 'low', 'medium', false),
+      ('google/gemini-helium', 'google', 'gemini-helium', 'Gemini Helium',
+       false, false, 170, ARRAY['minimal','low','medium','high','xhigh'], 'minimal', 'medium', false))),
   11, 'all eleven rows are exactly as the cutover approved them, field by field');
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog), 11,
   'and there is no twelfth row');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol',
         'google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'catalog order: Helium, Hydrogen, Sonnet 5.6, Opus 5.6, GPT-6.2 Sol, then the four retired Flash rows and the two retired Claude 5.5 rows');
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','google/gemini-helium'],
+  'catalog order: Hydrogen, Sonnet 5.6, Opus 5.6, GPT-6.2 Sol, then the four retired Flash rows, the two retired Claude 5.5 rows and the retired Helium');
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10, 20, 50, 60, 70, 110, 120, 130, 140, 150, 160],
-  'positions: 10 and 20 for the new Gemini rows, 50 to 70 unchanged, 110 to 140 for the retired Flash rows, 150 and 160 unchanged');
+  ARRAY[10, 50, 60, 70, 110, 120, 130, 140, 150, 160, 170],
+  'positions: 10 for Hydrogen, 50 to 70 unchanged, 110 to 140 for the retired Flash rows, 150 and 160 unchanged, 170 for Helium');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'the models offered are exactly the five: Helium and Hydrogen at 10 and 20, where Gemini 3.5 and 3.6 Flash stood');
+  'the models offered are exactly the four: Hydrogen at 10, where Gemini 3.5 Flash stood, and the three paid models');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE reasoning_selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'manual reasoning is open on exactly the same five');
+  'manual reasoning is open on exactly the same four');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE NOT enabled),
   ARRAY['google/gemini-3.5-flash','google/gemini-3.6-flash','google/gemini-3.7-flash','google/gemini-3.8-flash',
-        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5'],
-  'the rows not enabled are the four Flash rows and the two Claude 5.5 rows, so nothing routes to them');
+        'anthropic/claude-sonnet-5-5','anthropic/claude-opus-5-5','google/gemini-helium'],
+  'the rows not enabled are the four Flash rows, the two Claude 5.5 rows and Helium, so nothing routes to them');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog WHERE enabled AND NOT selectable),
   0, 'no row is staged: every enabled row is open to users');
 SELECT is(
+  (SELECT string_agg(id, ',' ORDER BY id) FROM public.ai_model_catalog WHERE provider = 'google' AND (enabled OR selectable OR reasoning_selectable)),
+  'google/gemini-4-hydrogen',
+  'Gemini Hydrogen is the only Google row enabled, offered or open to manual reasoning');
+SELECT is(
+  (SELECT enabled::text || '|' || selectable::text || '|' || reasoning_selectable::text
+     FROM public.ai_model_catalog WHERE id = 'google/gemini-helium'),
+  'false|false|false',
+  'a fresh replay never ends with Gemini Helium enabled, selectable or open to manual reasoning (001D abandoned it)');
+SELECT is(
   (SELECT string_agg(provider_model, ',' ORDER BY provider_model) FROM public.ai_model_catalog WHERE provider = 'google'),
   'gemini-3.5-flash,gemini-3.6-flash,gemini-3.7-flash,gemini-3.8-flash,gemini-4-hydrogen,gemini-helium',
-  'exactly six Google rows: the four retired Flash models and their two replacements');
+  'exactly six Google rows: the four retired Flash models, the retired Helium and Hydrogen');
 SELECT is(
   (SELECT count(*)::int FROM public.ai_model_catalog
     WHERE id = 'google/gemini-4-helium' OR provider_model = 'gemini-4-helium'),
@@ -227,10 +246,10 @@ SELECT is(
     WHERE provider = 'google' AND reasoning_levels && ARRAY['max','off','none']),
   0, 'no Google row lists max, off or none');
 SELECT is(
-  (SELECT string_agg(version, ',' ORDER BY version) FROM supabase_migrations.schema_migrations
+  (SELECT string_agg(version || ':' || name, ',' ORDER BY version) FROM supabase_migrations.schema_migrations
     WHERE version IN ('20261224230609', '20261224231518')),
-  '20261224230609,20261224231518',
-  'the staging and the cutover are both recorded in the migration ledger');
+  '20261224230609:stage_gemini_helium_hydrogen_catalog_models,20261224231518:cutover_gemini_hydrogen_only_catalog_models',
+  'the staging and the Hydrogen-only cutover are both recorded in the migration ledger, under their own names');
 -- Retiring a row in place leaves everything that names it by string alone:
 -- telemetry and price records carry provider and model text, not a key.
 SELECT is(
@@ -255,16 +274,16 @@ SELECT is(
   'the preference guard the cutover relies on is the one 20261224120807 created, still bound and enabled');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 2. The setters with Gemini Helium and Gemini Hydrogen
+-- 2. The setters with Gemini Hydrogen, and with the retired Helium
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- Six accounts: three entitled callers, an entitled account whose preferences
--- an operator writes in §4, an entitled account with no preference, and an
+-- an operator writes in §3, an entitled account with no preference, and an
 -- unentitled one.
 
 INSERT INTO auth.users (id, email) VALUES
-  ('e3900000-0000-0000-0000-000000000001','suite039-helium@paperlume.test'),
-  ('e3900000-0000-0000-0000-000000000002','suite039-hydrogen@paperlume.test'),
+  ('e3900000-0000-0000-0000-000000000001','suite039-hydrogen@paperlume.test'),
+  ('e3900000-0000-0000-0000-000000000002','suite039-switch@paperlume.test'),
   ('e3900000-0000-0000-0000-000000000003','suite039-direct@paperlume.test'),
   ('e3900000-0000-0000-0000-000000000004','suite039-operator@paperlume.test'),
   ('e3900000-0000-0000-0000-000000000005','suite039-no-row@paperlume.test'),
@@ -275,30 +294,11 @@ UPDATE public.user_entitlements
                    'e3900000-0000-0000-0000-000000000003','e3900000-0000-0000-0000-000000000004',
                    'e3900000-0000-0000-0000-000000000005');
 
-SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000001','google/gemini-helium'),
-  'ok', 'an entitled caller can choose Gemini Helium');
+SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000001','google/gemini-4-hydrogen'),
+  'ok', 'an entitled caller can choose Gemini Hydrogen');
 SELECT is(pg_temp.resolved_as('e3900000-0000-0000-0000-000000000001'),
-  'true google/gemini-helium@minimal/medium',
-  'saved on Automatic, it resolves to gemini-helium at Analyze minimal / Suggest medium');
-SELECT is(
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','minimal') || ',' ||
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','low') || ',' ||
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','medium') || ',' ||
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','high') || ',' ||
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','xhigh'),
-  'ok,ok,ok,ok,ok', 'Gemini Helium accepts minimal, low, medium, high and xhigh');
-SELECT is(
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','max') || ',' ||
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','off') || ',' ||
-  pg_temp.set_level('e3900000-0000-0000-0000-000000000001','none'),
-  'reasoning_level_not_supported,reasoning_level_not_supported,reasoning_level_not_supported',
-  'and refuses max, off and none as unsupported');
-SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000001'::uuid), 'google/gemini-helium:xhigh',
-  'the refusals kept xhigh');
-SELECT is(pg_temp.set_model_full('e3900000-0000-0000-0000-000000000001','google/gemini-4-hydrogen'),
-  'true:ok:false', 'switching to Gemini Hydrogen is saved without resetting the level');
-SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000001'::uuid), 'google/gemini-4-hydrogen:xhigh',
-  'and keeps xhigh, which both Gemini rows list');
+  'true google/gemini-4-hydrogen@low/medium',
+  'saved on Automatic, it resolves to gemini-4-hydrogen at Analyze low / Suggest medium');
 SELECT is(
   pg_temp.set_level('e3900000-0000-0000-0000-000000000001','low') || ',' ||
   pg_temp.set_level('e3900000-0000-0000-0000-000000000001','medium') || ',' ||
@@ -318,17 +318,28 @@ SELECT is(pg_temp.clear_level('e3900000-0000-0000-0000-000000000001'), 'true:ok'
   'returning Gemini Hydrogen to Automatic is saved');
 SELECT is(pg_temp.resolved_as('e3900000-0000-0000-0000-000000000001'),
   'true google/gemini-4-hydrogen@low/medium',
-  'and resolves to gemini-4-hydrogen at Analyze low / Suggest medium');
+  'and resolves to gemini-4-hydrogen at Analyze low / Suggest medium again');
+SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000001','google/gemini-helium'),
+  'model_disabled', 'the setter refuses the retired Gemini Helium as model_disabled');
+SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000001'::uuid), 'google/gemini-4-hydrogen:AUTOMATIC',
+  'and leaves the saved Gemini Hydrogen pair untouched');
 
 -- A level the new model does not list is reset to Automatic, and the setter
--- says so: Hydrogen never inherits minimal.
-SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000002','google/gemini-helium'),
-  'ok', 'a second caller saves Gemini Helium');
-SELECT is(pg_temp.set_level('e3900000-0000-0000-0000-000000000002','minimal'), 'ok', 'at minimal');
+-- says so; a level it lists is kept.
+SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000002','anthropic/claude-sonnet-5-6'),
+  'ok', 'a second caller saves Claude Sonnet 5.6');
+SELECT is(pg_temp.set_level('e3900000-0000-0000-0000-000000000002','max'), 'ok', 'at max');
 SELECT is(pg_temp.set_model_full('e3900000-0000-0000-0000-000000000002','google/gemini-4-hydrogen'),
   'true:ok:true', 'switching it to Gemini Hydrogen is saved and reports that the level was reset');
 SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000002'::uuid), 'google/gemini-4-hydrogen:AUTOMATIC',
-  'the saved level is Automatic, not minimal and not any other level');
+  'the saved level is Automatic, not max and not any other level');
+SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000002','anthropic/claude-opus-5-6')
+            || ',' || pg_temp.set_level('e3900000-0000-0000-0000-000000000002','xhigh'),
+  'ok,ok', 'it moves to Claude Opus 5.6 at xhigh');
+SELECT is(pg_temp.set_model_full('e3900000-0000-0000-0000-000000000002','google/gemini-4-hydrogen'),
+  'true:ok:false', 'and back to Gemini Hydrogen without a reset, because Hydrogen lists xhigh');
+SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000002'::uuid), 'google/gemini-4-hydrogen:xhigh',
+  'keeping xhigh');
 
 -- A retired Flash model is refused by the setter itself, as a result row and
 -- before it writes — the guard below is for a call that validated before the
@@ -340,23 +351,25 @@ SELECT is(
   pg_temp.set_model('e3900000-0000-0000-0000-000000000002','google/gemini-3.8-flash'),
   'model_disabled,model_disabled,model_disabled,model_disabled',
   'the setter refuses each of the four retired Flash models as model_disabled');
-SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000002'::uuid), 'google/gemini-4-hydrogen:AUTOMATIC',
+SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000002'::uuid), 'google/gemini-4-hydrogen:xhigh',
   'all four refusals left the saved Gemini Hydrogen pair untouched');
-SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000005','google/gemini-3.5-flash'),
-  'model_disabled', 'an account with no preference is refused a retired Flash model too');
+SELECT is(
+  pg_temp.set_model('e3900000-0000-0000-0000-000000000005','google/gemini-3.5-flash') || ',' ||
+  pg_temp.set_model('e3900000-0000-0000-0000-000000000005','google/gemini-helium'),
+  'model_disabled,model_disabled', 'an account with no preference is refused a retired Flash model and Helium too');
 SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000005'::uuid), 'NO_ROW',
   'and gains no row');
-SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000006','google/gemini-helium'),
+SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000006','google/gemini-4-hydrogen'),
   'not_entitled', 'an unentitled caller is still refused at the entitlement gate');
 SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000005','google/gemini-4-helium'),
   'unknown_model', 'and gemini-4-helium is refused as an unknown model');
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 3. The guard, at write time, for the retired Flash rows
+-- 3. The guard, at write time, for the retired Flash rows and Helium
 -- ════════════════════════════════════════════════════════════════════════════
 
-SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000003','google/gemini-helium'),
-  'ok', 'setup: the direct-write account holds Gemini Helium');
+SELECT is(pg_temp.set_model('e3900000-0000-0000-0000-000000000003','anthropic/claude-sonnet-5-6'),
+  'ok', 'setup: the direct-write account holds Claude Sonnet 5.6');
 SELECT is(
   pg_temp.write_as('e3900000-0000-0000-0000-000000000003',
     $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-3.5-flash'
@@ -375,19 +388,30 @@ SELECT is(
     || '23514: AI model preference was not saved: that model is not open for selection | '
     || '23514: AI model preference was not saved: that model is not open for selection',
   'a write on a signed-in user''s behalf naming any retired Flash model fails with check_violation');
-SELECT is(pg_temp.write_as('e3900000-0000-0000-0000-000000000005',
-  $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
-     VALUES ('e3900000-0000-0000-0000-000000000005','google/gemini-3.6-flash','minimal')$q$),
+SELECT is(
+  pg_temp.write_as('e3900000-0000-0000-0000-000000000003',
+    $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-helium'
+        WHERE user_id = 'e3900000-0000-0000-0000-000000000003'$q$),
   '23514: AI model preference was not saved: that model is not open for selection',
-  'and so does an INSERT naming one, the path an account with no row takes');
+  'and so does one naming the retired Gemini Helium');
+SELECT is(
+  pg_temp.write_as('e3900000-0000-0000-0000-000000000005',
+    $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
+       VALUES ('e3900000-0000-0000-0000-000000000005','google/gemini-3.6-flash','minimal')$q$) || ' | ' ||
+  pg_temp.write_as('e3900000-0000-0000-0000-000000000005',
+    $q$INSERT INTO public.user_ai_preferences (user_id, preferred_model_id, preferred_reasoning_level)
+       VALUES ('e3900000-0000-0000-0000-000000000005','google/gemini-helium','xhigh')$q$),
+  '23514: AI model preference was not saved: that model is not open for selection | '
+    || '23514: AI model preference was not saved: that model is not open for selection',
+  'and so does an INSERT naming either, the path an account with no row takes');
 SELECT is(
   pg_temp.pair('e3900000-0000-0000-0000-000000000003'::uuid) || ' ' || pg_temp.pair('e3900000-0000-0000-0000-000000000005'::uuid),
-  'google/gemini-helium:AUTOMATIC NO_ROW',
+  'anthropic/claude-sonnet-5-6:AUTOMATIC NO_ROW',
   'every refused write left the row as it was, and created none');
 SELECT is(pg_temp.write_as('e3900000-0000-0000-0000-000000000003',
   $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-4-hydrogen'
       WHERE user_id = 'e3900000-0000-0000-0000-000000000003'$q$),
-  'ok', 'a write on a user''s behalf naming an open Gemini model passes the guard');
+  'ok', 'a write on a user''s behalf naming Gemini Hydrogen passes the guard');
 
 -- An operator write carries no end-user identity and is not checked (C43).
 SELECT is(pg_temp.write_as(NULL,
@@ -416,8 +440,18 @@ SELECT is(pg_temp.set_model_full('e3900000-0000-0000-0000-000000000004','google/
   'true:ok:true', 'moving from Flash at minimal to Gemini Hydrogen resets the level, and says so');
 SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000004'::uuid), 'google/gemini-4-hydrogen:AUTOMATIC',
   'so Gemini Hydrogen is never saved with minimal');
+-- Helium, written by an operator after the cutover, is routed nowhere either.
 SELECT is(pg_temp.write_as(NULL,
-  $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-3.8-flash'
+  $q$UPDATE public.user_ai_preferences
+        SET preferred_model_id = 'google/gemini-helium', preferred_reasoning_level = 'minimal'
+      WHERE user_id = 'e3900000-0000-0000-0000-000000000004'$q$),
+  'ok', 'setup: an operator points it at the retired Gemini Helium at minimal');
+SELECT is(pg_temp.resolved_as('e3900000-0000-0000-0000-000000000004'), 'true NONE',
+  'it is not routed: Helium is not enabled, so the account gets the system default');
+SELECT is(pg_temp.set_level('e3900000-0000-0000-0000-000000000004','xhigh'), 'model_disabled',
+  'the reasoning setter refuses a level for a preference on the retired Helium');
+SELECT is(pg_temp.write_as(NULL,
+  $q$UPDATE public.user_ai_preferences SET preferred_model_id = 'google/gemini-3.8-flash', preferred_reasoning_level = NULL
       WHERE user_id = 'e3900000-0000-0000-0000-000000000004'$q$),
   'ok', 'setup: an operator points it at the retired Gemini 3.8 Flash');
 SELECT is(pg_temp.clear_model('e3900000-0000-0000-0000-000000000004'), 'true:ok',
@@ -430,8 +464,9 @@ SELECT is(pg_temp.pair('e3900000-0000-0000-0000-000000000004'::uuid), 'NO_ROW',
 -- ════════════════════════════════════════════════════════════════════════════
 --
 -- Usage events name their model and price record as text, so a retired Flash
--- model's history stays valid, each new model is priced under its own record,
--- and the record-to-model rule keeps them apart. Amounts are exact:
+-- model's history and the Helium canaries' history stay valid, Hydrogen is
+-- priced under its own record, and the record-to-model rule keeps them apart.
+-- Amounts are exact:
 --   Gemini 3.5 Flash: 1000 x 1.50 + 200 x 9.00 = 3300 -> 0.0033
 --   Gemini Helium / Gemini Hydrogen: 1000 x 1.50 + 200 x 7.50 = 3000 -> 0.0030
 
@@ -449,20 +484,20 @@ SELECT lives_ok(
         'system_default','automatic','minimal','completed',NULL,1,'succeeded',
         'reported',1000,0,NULL,200,0,NULL,false,
         'estimated',0.003300000000000,'google/gemini-3.5-flash@2026-09-13',1.50,0.15,NULL,9.00),
-       ('2026-12-26T12:00:00Z','e3900000-0000-0000-0000-000000000002',1,'analyze','google','gemini-helium',
-        'system_default','automatic','minimal','completed',NULL,1,'succeeded',
+       ('2026-12-25T12:00:00Z','e3900000-0000-0000-0000-000000000002',1,'analyze','google','gemini-helium',
+        'user_preference','automatic','minimal','completed',NULL,1,'succeeded',
         'reported',1000,0,NULL,200,8,NULL,false,
         'estimated',0.003000000000000,'google/gemini-helium@2026-12-24',1.50,0.075,NULL,7.50),
        ('2026-12-26T12:05:00Z','e3900000-0000-0000-0000-000000000002',1,'suggest','google','gemini-4-hydrogen',
-        'user_preference','manual','xhigh','completed',NULL,1,'succeeded',
+        'system_default','automatic','medium','completed',NULL,1,'succeeded',
         'reported',1000,0,NULL,200,150,NULL,false,
         'estimated',0.003000000000000,'google/gemini-4-hydrogen@2026-12-24',1.50,0.075,NULL,7.50)$q$,
-  'events for the retired Gemini 3.5 Flash, Gemini Helium and Gemini Hydrogen are each stored under their own record');
+  'events for the retired Gemini 3.5 Flash, the retired Gemini Helium and Gemini Hydrogen are each stored under their own record');
 SELECT throws_ok(
   $q$UPDATE public.ai_provider_usage_events SET price_record_id = 'google/gemini-3.5-flash@2026-09-13'
-      WHERE user_id = 'e3900000-0000-0000-0000-000000000002' AND provider_model = 'gemini-helium'$q$,
+      WHERE user_id = 'e3900000-0000-0000-0000-000000000002' AND provider_model = 'gemini-4-hydrogen'$q$,
   '23514', 'new row for relation "ai_provider_usage_events" violates check constraint "ai_provider_usage_events_record_matches_model"',
-  'a Gemini Helium event cannot carry a Flash record');
+  'a Gemini Hydrogen event cannot carry a Flash record');
 SELECT throws_ok(
   $q$UPDATE public.ai_provider_usage_events SET price_record_id = 'google/gemini-helium@2026-12-24'
       WHERE user_id = 'e3900000-0000-0000-0000-000000000002' AND provider_model = 'gemini-4-hydrogen'$q$,

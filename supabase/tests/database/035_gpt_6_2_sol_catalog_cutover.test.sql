@@ -41,13 +41,15 @@
 -- that migration.
 --
 -- GEMINI-MODEL-UPGRADE-001A then staged Gemini Helium and Gemini Hydrogen
--- (20261224230609) and cut over to them (20261224231518): it opened Helium at
--- 10 and Hydrogen at 20, where Gemini 3.5 and 3.6 Flash stood, and retired the
--- four Flash rows in place at 110 to 140 (suite 039). §1 sets the two new rows
--- aside by their exact ids where it counts the whole catalog, asserts the Flash
--- rows retired, and names Helium and Hydrogen where its lists and positions now
--- have them. §4's switch to a row that does not list max moved from the retired
--- Gemini 3.7 Flash to Gemini Hydrogen.
+-- (20261224230609). GEMINI-HYDROGEN-ONLY-001D replaced 001A's two-model
+-- cutover, which never ran anywhere persistent, under the same version
+-- 20261224231518. That Gemini cutover opens only Gemini Hydrogen, at 10, where
+-- Gemini 3.5 Flash stood, and retires the four Flash rows in place at 110 to
+-- 140 and Gemini Helium at 170 (suite 039). §1 sets Helium and Hydrogen aside
+-- by their exact ids where it counts the whole catalog, asserts the Flash rows
+-- retired, names Hydrogen first in its lists and ends its positions with
+-- Helium's 170. §4's switch to a row that does not list max moved from the
+-- retired Gemini 3.7 Flash to Gemini Hydrogen.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request of any kind. pgTAP
@@ -206,21 +208,21 @@ SELECT is(
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false),
       ('anthropic/claude-opus-5-5','anthropic','claude-opus-5-5','Claude Opus 5.5',false,false,160,
        ARRAY['low','medium','high','xhigh','max'],'low','medium',false))),
-  6, 'the four Gemini Flash rows are exactly as GEMINI-MODEL-UPGRADE-001A retired them, both Claude 5.5 rows as 001D retired them');
+  6, 'the four Gemini Flash rows are exactly as the Gemini cutover retired them, both Claude 5.5 rows as the Claude 5.6 cutover retired them');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE enabled AND selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'the offered list is the five, GPT-6.2 Sol last where GPT-6.1 Sol was, Claude 5.6 where Claude 5.5 was and Gemini Helium and Hydrogen where Gemini 3.5 and 3.6 Flash were');
+  'the offered list is the four, GPT-6.2 Sol last where GPT-6.1 Sol was, Claude 5.6 where Claude 5.5 was and Gemini Hydrogen where Gemini 3.5 Flash was');
 SELECT is(
   (SELECT array_agg(id ORDER BY sort_order, id) FROM public.ai_model_catalog WHERE reasoning_selectable),
-  ARRAY['google/gemini-helium','google/gemini-4-hydrogen',
+  ARRAY['google/gemini-4-hydrogen',
         'anthropic/claude-sonnet-5-6','anthropic/claude-opus-5-6','openai/gpt-6.2-sol'],
-  'manual reasoning is open on the same five');
+  'manual reasoning is open on the same four');
 SELECT is(
   (SELECT array_agg(sort_order ORDER BY sort_order, id) FROM public.ai_model_catalog),
-  ARRAY[10,20,50,60,70,110,120,130,140,150,160],
-  'positions are 10 and 20, then 50 through 70, then the retired Gemini Flash rows at 110 through 140 and the retired Claude 5.5 pair at 150 and 160');
+  ARRAY[10,50,60,70,110,120,130,140,150,160,170],
+  'positions are 10, then 50 through 70, then the retired Gemini Flash rows at 110 through 140, the retired Claude 5.5 pair at 150 and 160 and the retired Gemini Helium at 170');
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- 2. No saved choice names the retired model, and none can
