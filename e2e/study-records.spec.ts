@@ -555,9 +555,11 @@ test.describe("Study records — the pilot owner", () => {
 
     // The held paper is suggested as the keeper; discarding it is blocked.
     const held = dialog.getByTestId("duplicate-group").filter({ hasText: TITLES.duplicateHeld });
-    await expect(held.getByRole("radio", { name: new RegExp(TITLES.duplicateHeld.replace(/[()]/g, "\\$&")) })).toBeChecked();
+    // A radio's accessible name is its whole row, from the title to the
+    // badges, so each title is matched as literal text inside that name.
+    await expect(held.getByRole("radio", { name: TITLES.duplicateHeld })).toBeChecked();
     await expect(held.getByText("Study record", { exact: true })).toBeVisible();
-    await held.getByRole("radio", { name: new RegExp(TITLES.duplicateKept.replace(/[()]/g, "\\$&")) }).click();
+    await held.getByRole("radio", { name: TITLES.duplicateKept }).click();
     await expect(held.getByTestId("duplicate-group-block")).toContainText(`‘${TITLES.duplicateHeld}’ has a study record.`);
     const merge = dialog.getByRole("button", { name: /^Merge All/ });
     await expect(merge).toHaveText("Merge All (1 group)");
