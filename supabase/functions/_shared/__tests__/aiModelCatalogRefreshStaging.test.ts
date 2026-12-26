@@ -605,7 +605,16 @@ describe("staging grants nobody a model", () => {
           reasoningPreference: null,
         });
         expect(decision.source).toBe("automatic");
-        expect(urls.every((u) => u.includes("generativelanguage.googleapis.com"))).toBe(true);
+        // Every request went to Google's endpoint, and there was at least one.
+        // Each URL is parsed and its scheme, host and port are compared exactly,
+        // so a URL that only mentions the host somewhere else cannot pass.
+        expect(urls.length).toBeGreaterThan(0);
+        for (const url of urls) {
+          const { protocol, hostname, port } = new URL(url);
+          expect(protocol).toBe("https:");
+          expect(hostname).toBe("generativelanguage.googleapis.com");
+          expect(port).toBe(""); // none given: the scheme's default
+        }
         expect(event).toMatchObject({ provider: "google", model_selection_source: "system_default" });
       }
     },

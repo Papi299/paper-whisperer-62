@@ -34,7 +34,7 @@ describe("deriveSourceState", () => {
   });
 
   it("keeps the saved copy by default for a typography-only change", () => {
-    const retyped = ABSTRACT.replace(" were ", `${cp(0x00a0)}were${cp(0x2009)}`).replace("(n = 120)", "(n = 120)");
+    const retyped = ABSTRACT.replace(" were ", `${cp(0x00a0)}were${cp(0x2009)}`);
     expect(deriveSourceState(ABSTRACT, retyped)).toEqual({ kind: "typography_only_change", defaultAction: "keep_saved_copy", capture: "allowed" });
     expect(deriveSourceState("12-14 weeks", `12${cp(0x2013)}14 weeks`).kind).toBe("typography_only_change");
   });
