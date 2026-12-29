@@ -148,6 +148,11 @@ SET enable_memoize = off
 -- Every table is read through an index. Where many links were deleted, PostgreSQL
 -- could take one read of all of them for cheaper, and do it for each paper found.
 SET enable_seqscan = off
+-- Every call is planned for its own request. From the sixth call of a session on,
+-- PostgreSQL could use one plan for all requests, and that one compares each stored
+-- keyword with each keyword asked for. With 200 asked for, most of them long, a
+-- search took 5.8 seconds instead of 1.2.
+SET plan_cache_mode = force_custom_plan
 AS $function$
 DECLARE
   -- Bounds: LIBRARY_SEARCH_LIMITS in contract.ts.
@@ -933,7 +938,7 @@ BEGIN
     INTO v_text FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('can_use_assistant_pilot', 'search_library_structured');
   IF v_text IS DISTINCT FROM
        'public.can_use_assistant_pilot()|boolean|f|s|postgres|{"search_path=public, pg_temp"}|{postgres=X/postgres,authenticated=X/postgres}' || E'\n'
-    || 'public.search_library_structured(jsonb)|jsonb|f|s|postgres|{"search_path=public, pg_temp",enable_memoize=off,enable_seqscan=off}|{postgres=X/postgres,authenticated=X/postgres}' THEN
+    || 'public.search_library_structured(jsonb)|jsonb|f|s|postgres|{"search_path=public, pg_temp",enable_memoize=off,enable_seqscan=off,plan_cache_mode=force_custom_plan}|{postgres=X/postgres,authenticated=X/postgres}' THEN
     RAISE EXCEPTION E'assistant_pilot: the functions are not the reviewed two:\n%', v_text;
   END IF;
 END

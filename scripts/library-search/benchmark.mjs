@@ -111,8 +111,8 @@ const childOnly = (p) => has(p, ["Child", "Adolescent"]) && !has(p, ["Adult", "M
 const anyDesign = (p) => (p.types ?? []).some((type) => type !== "Journal Article") || /randomized/i.test(`${p.title} ${p.abstract ?? ""}`);
 
 let ref = 0;
-const concept = (terms, role = "require", relation = "literal") =>
-  ({ ref: `c${(ref += 1)}`, role, alternatives: terms.map((text) => ({ ref: `a${(ref += 1)}`, text, match: "words", relation })) });
+const concept = (terms, role = "require") =>
+  ({ ref: `c${(ref += 1)}`, role, alternatives: terms.map((text) => ({ ref: `a${(ref += 1)}`, text, match: "words", relation: "literal" })) });
 const request = (concepts, { limits = {}, size = 25, facets = false, ids = 0 } = {}) =>
   ({ version: 1, scope: { kind: "library" }, concepts, limits, page: { limit: size, offset: 0 }, include: { facets, ordered_ids: ids } });
 const DRUG = ["semaglutide", "Ozempic", "Wegovy"];
@@ -122,30 +122,33 @@ const project = (n) => `be0000b0-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const everyProject = Array.from({ length: 40 }, (_, i) => project(i + 1));
 const DESIGNS = ["randomized_controlled_trial", "clinical_trial", "observational_study", "systematic_review", "meta_analysis", "review", "case_report", "practice_guideline"];
 /** Six parts and forty terms: the most the contract admits. */
-const forty = (term, sizes = [7, 7, 7, 7, 6, 6]) => sizes.map((size, i) => concept(Array.from({ length: size }, (_, k) => term(i, k, size))));
+const forty = (term) => [7, 7, 7, 7, 6, 6].map((size, i) => concept(Array.from({ length: size }, (_, k) => term(i, k))));
 const frequent = (i, k) => FREQUENT[(i * 2 + k) % 12];
 const holdsFrequent = (p) => [7, 7, 7, 7, 6, 6].every((size, i) => holds(p, Array.from({ length: size }, (_, k) => frequent(i, k))));
 const LONG = [...COMMON, ...VOCABULARY].filter((w) => w.length > 5).slice(0, 12);
 /**
- * Letters that stand in no text: with the characters of LONG and "study" as many
+ * Letters that stand in no text: with the characters of LONG and the comma as many
  * different ones as a request may use. Cherokee capitals, because letters with two
  * cases above U+07FF take longest.
  */
-const RARE = Array.from({ length: 100 - new Set([...LONG, "study ,"].join("")).size }, (_, i) => String.fromCodePoint(0x13a0 + i));
-/** Terms that begin like many texts and are never found: 34 of them, with six times "study" the 1,000 characters a request may use. */
-let [left, room, used] = [34, 970, 0];
-const never = () => {
-  const length = Math.ceil(room / left), start = LONG[left % 12], rest = length - start.length;
-  left -= 1; room -= length;
-  return start + Array.from({ length: rest }, (_, i) => (i === 0 ? " " : i % 4 === 0 && i < rest - 1 ? "," : RARE[(used += 1) % RARE.length])).join("");
-};
+const RARE = Array.from({ length: 100 - new Set([...LONG, ","].join("")).size }, (_, i) => String.fromCodePoint(0x13a0 + i));
 /**
- * The slowest permitted terms found. No paper is decided early: each term but the
- * last of its part begins like many texts and is never found, and that last one,
- * looked for after the others, stands in nearly every text.
+ * The slowest permitted terms found: 40 of 25 characters. Each begins with a word
+ * that most papers contain, goes on with single letters behind commas and is never
+ * found, so every text is read to its end once for each part. All parts are
+ * excluded, so every paper that meets the limits is also counted.
  */
-const SLOWEST = forty((i, k, size) => (k === size - 1 ? "study" : never()), [12, 12, 12, 2, 1, 1]);
-for (const part of SLOWEST) part.alternatives.at(-1).relation = "related";
+let used = 0;
+const never = (start) => {
+  const rest = 25 - start.length;
+  return start + Array.from({ length: rest }, (_, i) => (i % 2 === 0 && i < rest - 1 ? "," : RARE[(used += 1) % RARE.length])).join("");
+};
+const SLOWEST = [12, 12, 12, 4].map((size) => concept(LONG.slice(0, size).map(never), "exclude"));
+/** 100 stored keywords to have and 100 not to have. Most are as long as they may be and in no paper. */
+const nowhere = (from, count) => Array.from({ length: count }, (_, i) => `${from + i} `.padEnd(300, "nowhere "));
+const KNOWN = [...new Set([...HEADINGS, ...SUBSTANCES])];
+const KEYWORDS = { include: [...KNOWN, ...nowhere(100, 100 - KNOWN.length)], match: "any", exclude: nowhere(0, 100) };
+const holdsKnown = (p) => [...p.keywords, ...p.mesh, ...p.substances].some((entry) => KNOWN.some((keyword) => keyword.toLowerCase() === entry.toLowerCase()));
 
 const QUERIES = [
   { name: "no match", ask: request([concept(["zzzquux"])]), want: () => false },
@@ -170,15 +173,15 @@ const QUERIES = [
       size: 100, facets: true, ids: 500 }),
     want: (p) => holdsFrequent(p) && p.year !== null && !childOnly(p) && anyDesign(p) },
   { name: "largest: the same 40 terms, no limit, 100 cards, counts, 500 ids", heavy: true, ask: request(forty(frequent), { size: 100, facets: true, ids: 500 }), want: holdsFrequent },
-  { name: "slowest found: 40 terms with 1,000 characters, 100 of them different, 6 limits, 100 cards, counts, 500 ids", heavy: true,
+  { name: "slowest found: 40 terms with 1,000 characters, 100 of them different, 6 limits with 200 stored keywords, 100 cards, counts, 500 ids", heavy: true,
     ask: request(SLOWEST, {
       limits: {
         years: { from: 1000, to: 2100 }, indexed_age: { rule: "exclude_child_only" }, notes: { present: false },
         study_design: { designs: DESIGNS, include_unconfirmed: true },
-        keywords: { include: [], match: "any", exclude: Array.from({ length: 100 }, (_, i) => `${i} `.padEnd(300, "nowhere ")) },
+        keywords: KEYWORDS,
         projects: { include: everyProject, match: "any", exclude: [] } },
       size: 100, facets: true, ids: 500 }),
-    want: (p) => holds(p, ["study"]) && p.year !== null && !childOnly(p) && anyDesign(p) },
+    want: (p) => holdsKnown(p) && p.year !== null && !childOnly(p) && anyDesign(p) },
 ];
 
 // ── Run ────────────────────────────────────────────────────────────────────
