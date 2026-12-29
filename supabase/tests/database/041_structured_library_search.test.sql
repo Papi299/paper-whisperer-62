@@ -71,7 +71,7 @@ $hlp$;
 INSERT INTO auth.users (id, email) VALUES ('41000000-0000-0000-0000-0000000000a1', 'search-tester@paperlume.test');
 INSERT INTO public.assistant_pilot_members (user_id) VALUES ('41000000-0000-0000-0000-0000000000a1');
 
-SELECT plan(253);
+SELECT plan(270);
 
 -- ══ 1. Terms ════════════════════════════════════════════════════════════════
 -- Each text is the title of one paper. A term must find exactly the texts in
@@ -85,19 +85,32 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('GLP-1RA',  ARRAY['GLP-1RA therapy', 'GLP-1 RA therapy', 'GLP1RA therapy', 'GLP-1RAs compared'], ARRAY['GLP-1 agonists', 'GLP-1R agonism']),
   ('ＧＬＰ－１', ARRAY['GLP-1 agonists'], ARRAY['GLP-2 agonists']),
   ('semaglutide', ARRAY['Oral SEMAGLUTIDE', 'semaglutide-treated mice'], ARRAY['Liraglutide', 'semaglutidelike peptide']),
-  ('food intake', ARRAY['Food intake in rats', 'food-intake control', 'FOOD   intakes'], ARRAY['intake of food', 'seafood intake', 'food and intake', 'Foods intake']),
+  ('food intake', ARRAY['Food intake in rats', 'food-intake control', 'FOOD   intakes', 'ʼFood intakeʼ', 'ʹFood intakeʹ'], ARRAY['intake of food', 'seafood intake', 'food and intake', 'Foods intake']),
   ('5-HT2C',   ARRAY['5-HT2C receptors', '5HT2C receptors', '5-HT 2C receptors'], ARRAY['5-HT2A receptors', '15-HT2C']),
   -- Older abstracts in PubMed write a lowered or raised part in brackets.
   ('5-HT2C receptor', ARRAY['5-HT2C receptors', '5-HT(2C) receptors'], ARRAY['5-HT(2A) receptors', '5-HT2A receptors']),
   ('5-HT(2C) receptor', ARRAY['5-HT2C receptors', '5-HT(2C) receptors'], ARRAY['5-HT(2A) receptors', '5-HT2A receptors']),
   ('PYY3-36',  ARRAY['PYY3-36 infusion', 'PYY(3-36) infusion', 'PYY 3–36 infusion', 'PYY (3-36) infusion', 'PYY[3-36] infusion'], ARRAY['PYY(1-36) infusion', 'PYY infusion']),
   ('[18F]FDG', ARRAY['18F-FDG uptake', '[18F]FDG uptake', '(18)F-FDG uptake'], ARRAY['FDG uptake']),
-  ('CD4+ T cells | K(+) channels', ARRAY['CD4(+) T cells', 'CD4[+] T cells', 'CD4+ T cells', 'K(+) channels', 'K+ channels'], ARRAY['CD4 and T cells', 'K(+)-dependent channels']),
-  -- A bracket behind a blank holds something else: a duration, a count, a remark.
+  ('CD4+ T cells | CD4(+) T cells | K(+) channels', ARRAY['CD4(+) T cells', 'CD4[+] T cells', 'CD4+ T cells', 'K(+) channels', 'K+ channels'], ARRAY['CD4 and T cells', 'CD4+ / T cells', 'K(+)-dependent channels']),
+  -- A bracket behind a blank holds something else, a duration, a count or a remark, unless two parts that stand together follow.
   ('phase 3 | IL-1a', ARRAY['A phase 3 trial', 'Phase(3) data', 'IL-1(a) fell'], ARRAY['A phase (3 months)', 'IL-1 (a cytokine)']),
-  -- People type an x for the multiplication sign.
+  ('vitamin D3 trials | phase 3 trials', ARRAY['Vitamin D3 trials', 'Vitamin D(3) trials', 'Phase 3 trials'], ARRAY['Vitamin D (3 trials)', 'Phase (3 trials)']),
+  ('PNPLA3 I148M | 5-HT2C | 25-OH-D', ARRAY['PNPLA3 (I148M)', '5-HT (2C) receptors', 'Serum 25 (OH) D'], ARRAY['PNPLA3 (148M)', '5-HT, 2C', '5-HT (2A) receptors']),
+  ('neuropeptide Y 3-36', ARRAY['Neuropeptide Y (3-36)', 'Neuropeptide Y 3-36', 'Neuropeptide Y3-36'], ARRAY['Neuropeptide Y (13-36)', 'Neuropeptide Y, 3-36']),
+  -- What the term itself has there is always accepted, so a term copied from a paper finds it.
+  ('glucagon-like peptide-1 (GLP-1)', ARRAY['Glucagon-like peptide-1 (GLP-1)', 'Glucagon-like peptide 1 [GLP-1]'], ARRAY['Glucagon-like peptide-1', 'Glucagon-like peptide-1, GLP-1']),
+  ('25(OH)D',  ARRAY['Serum 25(OH)D', 'Serum 25 (OH) D', 'Serum 25-OH-D'], ARRAY['Vitamin D at 25', 'Serum 25, OH, D']),
+  ('vitamin D(3) | =CYP3 [A]', ARRAY['Vitamin D (3)', 'Vitamin D3', 'CYP3 (A)', 'CYP3A'], ARRAY['Vitamin D, 3 times', 'CYP3 As a Target']),
+  ('BMI (>= 30)', ARRAY['BMI (>= 30)', 'BMI >= 30', 'BMI 30'], ARRAY['BMI -- <=> 30', 'BMI of 30']),
+  ('SGLT(2)is | GLP-(1)s', ARRAY['SGLT(2)is', 'GLP-(1)s'], ARRAY['SGLT2i', 'GLP-1']),
+  -- People type an x for the multiplication sign, which needs no blanks.
+  ('G×E | gene x environment | sex X age', ARRAY['G×E', 'G × E', 'GxE', 'Gene×environment', 'Gene × environment', 'Sex×age'], ARRAY['Gene environment', 'Gene-environment', 'Se××age']),
+  ('S × T | A×A | A×N', ARRAY['S × T interaction', 'SxT interaction', 'A x A mice', 'An A × N design'], ARRAY['S and T cells', 'S T interaction', 'An apple']),
   ('4x4 min',  ARRAY['4 × 4 min', '4×4 min', '4 x 4 min', '4X4 min'], ARRAY['4 by 4 min', '4 4 min']),
-  ('4 × 4 min', ARRAY['4 × 4 min', '4×4 min', '4 x 4 min', '4X4 min'], ARRAY['4 by 4 min', '4 4 min']),
+  ('4 × 4 min | 2×2×2×2×2×2 | 10 × (3-5)', ARRAY['4 × 4 min', '4×4 min', '4 x 4 min', '4X4 min', 'A 2 × 2 × 2 × 2 × 2 × 2 trial', 'Sets of 10×3-5'], ARRAY['4 by 4 min', '4 4 min', '10 3-5']),
+  -- At either end of a term an x keeps its blank, and the sign says nothing.
+  ('Gen X | X chromosome | ×10⁶ cells | magnification 100×', ARRAY['Gen X adults', 'The X chromosome', '2×10⁶ cells', 'Magnification 100-fold'], ARRAY['GenX in drinking water', 'An Xchromosome', '2×10⁵ cells']),
   ('omega-3',  ARRAY['omega-3 fatty acids', 'Omega 3 index', 'omega-3s and mood'], ARRAY['omega-6 fatty acids', 'omega-31', 'omega-6s and mood']),
   ('SGLT2',    ARRAY['An SGLT2 inhibitor', 'SGLT-2 inhibitors', 'SGLT2s in practice'], ARRAY['SGLT1', 'SGLT2i']),
   ('diet',     ARRAY['A diet', 'Two diets'], ARRAY['Dietary fibre', 'Diethyl ether']),
@@ -140,7 +153,7 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('Ms',       ARRAY['MS and mood'], ARRAY['Protein M']),
   ('icus',     ARRAY['One ICU', 'Two ICUs'], ARRAY['ICUX']),
   -- A small s after a number or a last part of one or two letters, on either side.
-  ('GLP-1s',   ARRAY['GLP-1 agonists', 'GLP1 agonists', 'GLP-1s compared', 'GLP-1S subunit'], ARRAY['GLP-2 agonists', 'GLP-1RA therapy', 'The GLP-1st dose']),
+  ('GLP-1s',   ARRAY['GLP-1 agonists', 'GLP1 agonists', 'GLP-1s compared', 'GLP-1S subunit'], ARRAY['GLP-2 agonists', 'GLP-1RA therapy', 'The GLP-1st dose', 'GLP (1 pmol/kg/min)']),
   ('=GLP-1s',  ARRAY['GLP-1 agonists', 'GLP-1s compared'], ARRAY['glp-1 signalling', 'GLP-1S subunit']),
   ('GLP-1S',   ARRAY['GLP-1S subunit', 'GLP-1s compared'], ARRAY['GLP-1 agonists']),
   ('GLP-1R',   ARRAY['GLP-1R agonism', 'Two GLP-1Rs'], ARRAY['GLP-1RA therapy', 'GLP-1RS']),
@@ -159,6 +172,7 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('Alzheimer''s disease', ARRAY['Alzheimer''s disease', 'Alzheimer’s disease', 'Alzheimer´s disease', 'Alzheimer`s disease', 'Alzheimerʼs disease', 'Alzheimers disease'], ARRAY['Alzheimer disease']),
   ('Alzheimer´s disease',  ARRAY['Alzheimer''s disease', 'Alzheimer’s disease', 'Alzheimer´s disease', 'Alzheimer`s disease', 'Alzheimerʼs disease', 'Alzheimers disease'], ARRAY['Alzheimer disease']),
   ('Alzheimerʼs disease',  ARRAY['Alzheimer''s disease', 'Alzheimer’s disease', 'Alzheimer´s disease', 'Alzheimer`s disease', 'Alzheimerʼs disease', 'Alzheimers disease'], ARRAY['Alzheimer disease']),
+  ('patients, adult', ARRAY['Patients, adult', 'Patientsʼ, adult', 'Patients (ʹadultʹ)'], ARRAY['Patients and adult', 'Patients ... adult']),
   ('patients', ARRAY['Patients'' views', 'Patientsʼ views', 'A patientʼs view', 'A PATIENTʼS VIEW'], ARRAY['Inpatientsʼ views', 'An outpatientʼs view']),
   ('Sjögren',  ARRAY['SJÖGREN syndrome'], ARRAY['Sjogren syndrome']),
   ('ΝΟΣΟΣ',    ARRAY['ΝΟΣΟΣ', 'νοσος'], ARRAY['νοσου']),
@@ -169,14 +183,17 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('VO[2]max', ARRAY['VO₂max in runners', 'VO2max in runners', 'VO(2)max in runners'], ARRAY['VO max', 'VO₃max']),
   ('HbA1c',    ARRAY['HbA1c fell', 'HbA₁c fell'], ARRAY['HbA fell', 'HbA₁₂c fell']),
   ('kg/m2',    ARRAY['28 kg/m2', '28 kg/m²', '28 kg⁄m²'], ARRAY['28 kg', '28 kg/m³']),
+  ('kg-1',     ARRAY['5 mL kg-1', '5 mL kg−1', '5 mL kg⁻¹'], ARRAY['5 mL kg', '5 mL kg⁻²']),
   ('HbA',      ARRAY['HbA fell'], ARRAY['HbA₁c fell', 'HbA1c fell']),
   ('PM2.5',    ARRAY['PM2.5 exposure', 'PM₂.₅ exposure'], ARRAY['PM₂₅ exposure', 'PM10 exposure']),
-  ('=CO₂',     ARRAY['CO2 in a room', 'CO₂ in a room'], ARRAY['CO in a room', 'co2 in lower case']),
+  ('=CO₂ | =A×B', ARRAY['CO2 in a room', 'CO₂ in a room', 'An A×B design', 'An AxB design'], ARRAY['CO in a room', 'co2 in lower case', 'An AXB design']),
   (chr(181) || '-opioid receptor', ARRAY[chr(181) || '-opioid receptors', chr(956) || '-opioid receptor'], ARRAY['opioid receptor']),
   ('Ozempic™', ARRAY['Ozempic™ in practice', 'Ozempic in practice'], ARRAY['OzempicTM in practice']),
+  ('Ozempic™ pen', ARRAY['Ozempic™ pen', 'Ozempic® pen', 'Ozempic pen'], ARRAY['OzempicTM pen']),
   -- A prime, a mark that cannot be seen, and any number of blanks.
   ('5' || chr(8242) || '-UTR', ARRAY['5' || chr(8242) || '-UTR', '5''-UTR', '5ʹ-UTR', '5-UTR'], ARRAY['5.UTR', '50-UTR']),
   ('5ʹ-UTR',   ARRAY['5' || chr(8242) || '-UTR', '5''-UTR', '5ʹ-UTR', '5-UTR'], ARRAY['5.UTR', '50-UTR']),
+  ('=UTR | Alzheimer', ARRAY['The 3ʹUTR', 'La maladie dʼAlzheimer'], ARRAY['UTRX', 'Alzheimerlike']),
   ('insulin resistance', ARRAY['insulin' || chr(8207) || ' resistance', 'insulin' || chr(173) || '-resistance', 'insulin' || repeat(' ', 9) || 'resistance',
                                  'insulin' || chr(1564) || ' resistance', 'insulin' || chr(65112) || 'resistance', 'insulin' || chr(65123) || 'resistance', 'insulin' || chr(65293) || 'resistance'], ARRAY['insulin, resistance', 'insulinresistance']),
   ('food addiction', ARRAY['"Food" addiction', '“Food” addiction', '‘Food addiction’ scale', '«Food» addiction', '‹Food› addiction', '„Food‟ addiction', '‚Food‛ addiction', '`Food´ addiction', 'Food`addiction'],
@@ -191,7 +208,7 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('2-5',      ARRAY['Aged 2-5', 'Aged 2–5', 'Aged 2.5'], ARRAY['Aged 25', 'Aged 2 to 5']),
   ('=AN',      ARRAY['AN patients', 'Patients with (AN)'], ARRAY['An approach', 'an approach', 'ANOVA']),
   ('=RCT',     ARRAY['An RCT', 'Three RCTs'], ARRAY['rct in lower case', 'RCTX', 'RCTS']),
-  ('=T2D',     ARRAY['T2D and appetite', 'T2D-associated'], ARRAY['t2d in lower case', 'T2DM']),
+  ('=T2D | =T-2D', ARRAY['T2D and appetite', 'T2D-associated'], ARRAY['t2d in lower case', 'T2DM', '3 T (2D images)']),
   -- Signs that are wildcards or operators in LIKE, in regular expressions or in full-text queries.
   ('sema%',        ARRAY['sema'], ARRAY['semaglutide-treated mice', 'Oral SEMAGLUTIDE']),
   ('sema.*tide',   ARRAY['sema - tide'], ARRAY['semaglutide-treated mice']),
@@ -221,7 +238,7 @@ FROM terms t ORDER BY t.n;
 -- letters.
 SELECT is(pg_temp.ask(pg_temp.request(pg_temp.concepts('semaglutide', 'obesity | ' || bad)))::text,
   '{"terms": ["a202"], "status": "unsearchable_terms", "version": 1}', 'nothing to look for in "' || bad || '": the term is named and nothing is searched')
-FROM unnest(ARRAY['%%%', 'x', 'of the', 'SAM-e', '=an', '=Hb', '=25', 'a1 b2 c3 d4 e5 f', repeat('㌖', 14)]) WITH ORDINALITY AS b(bad, n) ORDER BY n;
+FROM unnest(ARRAY['%%%', 'x', 'of the', 'at ×', 'SAM-e', '=an', '=Hb', '=25', 'a1 b2 c3 d4 e5 f', repeat('㌖', 14)]) WITH ORDINALITY AS b(bad, n) ORDER BY n;
 
 DELETE FROM public.papers WHERE user_id = '41000000-0000-0000-0000-0000000000a1';
 
@@ -251,6 +268,8 @@ SELECT pg_temp.paper(key, more::jsonb) FROM (VALUES
   ('assigned',   '{"assigned": "Obesity cohort", "raw": "Obesity registry", "types": ["Obesity"]}'),
   ('apart',      '{"title": "Food", "abstract": "intake", "keywords": ["food", "intake"], "mesh": ["Food"], "substances": ["intake"]}'),
   ('escaped',    '{"keywords": ["food\tintake", "a \"quoted\" word", "back\\slash"]}'),
+  ('signs',      '{"title": "Mc4r(+/-) mice"}'),
+  ('signs-apart','{"title": "Mice without Mc4r", "abstract": "Mice ran.", "keywords": ["Age", "65 years"]}'),
   ('odd',        '{"keywords": "obesity as a bare string", "mesh": {"k": "v"}, "substances": 7, "authors": "Someone"}'),
   ('odd-apart',  '{"keywords": "food", "mesh": "intake"}'),
   ('nothing',    '{"keywords": null, "mesh": null, "substances": null, "authors": null}')) AS p(key, more);
@@ -269,6 +288,7 @@ SELECT is(
     CROSS JOIN LATERAL pg_temp.ask(pg_temp.request('[]', '{"authors": {"names": ["someone", "null"]}}', s.v)) a),
   ' found; of 3 papers 3 without authors and 3 without headings', 'a value that is no list is not searched and counts as missing');
 SELECT is(pg_temp.found_set(pg_temp.request(pg_temp.concepts('food intake'))), 'escaped', 'a phrase never spans two fields or two keywords, and a tab inside a keyword is a blank');
+SELECT is(pg_temp.found_set(pg_temp.request(pg_temp.concepts('Mc4r(+/-) mice | age (≥ 65 years)'))), 'signs', 'nor does a term that holds many signs in a row');
 SELECT is(pg_temp.found_set(pg_temp.request(pg_temp.concepts('quoted word'))) || '+' || pg_temp.found_set(pg_temp.request(pg_temp.concepts('back\slash'))), 'escaped+escaped', 'quotation marks and backslashes inside a keyword are read as stored, not as JSON escapes');
 SELECT is(
   (SELECT string_agg(DISTINCT f, ',' ORDER BY f) FROM jsonb_array_elements(pg_temp.ask(pg_temp.request('[]', '{"notes": {"present": true}}')) -> 'papers') AS p(v), jsonb_object_keys(p.v) AS f),
@@ -367,13 +387,13 @@ SELECT is(pg_temp.found_set(pg_temp.request('[]', '{"keywords": {"include": ["oz
 SELECT is(pg_temp.ask(pg_temp.request('[]', '{"keywords": {"include": ["Semaglutide"], "match": "any", "exclude": []}}')) #> '{constraints,0}', '{"kind": "keywords", "alone": 2, "without": 12, "unrecorded": 2}'::jsonb,
   'two of the twelve papers have no keyword, no heading and no substance, so the limit cannot judge them');
 -- Imports store the given name first, with or without a middle initial.
-SELECT pg_temp.paper(key, more::jsonb) FROM (VALUES ('n1', '{"authors": ["Ola Nordmann", "Ingrid Larsen"]}'), ('n2', '{"authors": ["Ingrid M. Larsen", "Kate OBrien"]}'), ('n3', '{"authors": ["Bo Larsens"]}'),
+SELECT pg_temp.paper(key, more::jsonb) FROM (VALUES ('n1', '{"authors": ["Ola Nordmann", "Ingrid Larsen", "Ma X", "Trial (Europe)", "Study Group"]}'), ('n2', '{"authors": ["Ingrid M. Larsen", "Kate OBrien"]}'), ('n3', '{"authors": ["Bo Larsens", "Max Planck", "Max P", "DʼAngelo M"]}'),
   -- PubMed's own files put the family name first, a CSV file of PubMed gives two authors as one, and a BibTeX file breaks lines.
-  ('n4', '{"authors": ["Doe J, Smith A", "Roe K; Miller B", "Poe JAM, Hill C"]}'),
-  ('n5', '{"authors": ["Smith, John", "Ada\n            Lee", "Li, Jun", "Grant Jr., T.", "Macdonald, K."]}')) AS p(key, more);
-SELECT is((SELECT string_agg(n || ' = ' || pg_temp.found_set(pg_temp.request('[]', jsonb_build_object('authors', jsonb_build_object('names', jsonb_build_array(n))))), '; ' ORDER BY i) FROM unnest(ARRAY['Larsen', 'Ingrid Larsen', 'M Larsen', 'O''Brien', 'Larsen I', 'Nordmann Ingrid', 'Smith A', 'J Smith', 'j. smith', 'K Miller', 'JAM Hill', 'Smith John', 'Ada Lee', 'Li Jun', 'Grant Jr T', 'Mac Donald']) WITH ORDINALITY AS v(n, i)),
-  'Larsen = n1 n2; Ingrid Larsen = n1; M Larsen = n2; O''Brien = n2; Larsen I = ; Nordmann Ingrid = ; Smith A = n4; J Smith = ; j. smith = ; K Miller = ; JAM Hill = ; Smith John = n5; Ada Lee = n5; Li Jun = n5; Grant Jr T = n5; Mac Donald = ',
-  'the parts of a name are looked for side by side as they are stored, whatever sign stands between them, and never across two authors');
+  ('n4', '{"authors": ["Doe J, Smith A", "Roe K; Miller B", "Poe JAM, Hill C", "ABC -- (Study Group)", "Trial (Europe) -- (Study Group)"]}'),
+  ('n5', '{"authors": ["Smith, John", "Ada\n            Lee", "Li, Jun", "MA, L.", "Grant Jr., T.", "Macdonald, K.", "Kovalʹ, Olena"]}')) AS p(key, more);
+SELECT is((SELECT string_agg(n || ' = ' || pg_temp.found_set(pg_temp.request('[]', jsonb_build_object('authors', jsonb_build_object('names', jsonb_build_array(n))))), '; ' ORDER BY i) FROM unnest(ARRAY['Larsen', 'Ingrid Larsen', 'M Larsen', 'O''Brien', 'Larsen I', 'Nordmann Ingrid', 'Smith A', 'J Smith', 'j. smith', 'K Miller', 'JAM Hill', 'Smith John', 'Ada Lee', 'Li Jun', 'Grant Jr T', 'Mac Donald', 'LI Jun', 'MA, L', 'Doe J, Smith A', 'Roe K; Miller B', 'ABC -- (Study Group)', 'Trial (Europe) -- (Study Group)', 'Kovalʹ, Olena', 'Angelo', 'Ma X', 'Ma X P']) WITH ORDINALITY AS v(n, i)),
+  'Larsen = n1 n2; Ingrid Larsen = n1; M Larsen = n2; O''Brien = n2; Larsen I = ; Nordmann Ingrid = ; Smith A = n4; J Smith = ; j. smith = ; K Miller = ; JAM Hill = ; Smith John = n5; Ada Lee = n5; Li Jun = n5; Grant Jr T = n5; Mac Donald = ; LI Jun = n5; MA, L = n5; Doe J, Smith A = n4; Roe K; Miller B = n4; ABC -- (Study Group) = n4; Trial (Europe) -- (Study Group) = n4; Kovalʹ, Olena = n5; Angelo = n3; Ma X = n1; Ma X P = ',
+  'the parts of a name are looked for side by side as they are stored, whatever sign stands between them, and never across two authors unless the name has their comma');
 CREATE TEMP TABLE journals (key text, name text);
 INSERT INTO journals VALUES ('n6', 'Journal of applied physiology (Bethesda, Md. : 1985)'), ('n7', 'Journal of Clinical Endocrinology {&} Metabolism'), ('n8', 'Nutrition, metabolism, and cardiovascular diseases : NMCD'), ('n9', 'F1000Research');
 SELECT pg_temp.paper(key, jsonb_build_object('journal', name)) FROM journals;
@@ -628,7 +648,8 @@ SELECT pg_temp.paper(key, more::jsonb) FROM (VALUES
   ('uneven', '{"title": "Semaglutide", "keywords": ["semaglutide"], "abstract": "Appetite was a secondary outcome."}'),
   ('even',   '{"keywords": ["semaglutide", "appetite"]}'),
   ('both',   '{"title": "Semaglutide and appetite"}')) AS p(key, more);
-SELECT is(pg_temp.found(pg_temp.request(pg_temp.concepts('semaglutide', 'appetite'))), 'both even uneven', 'the weakest concept decides first: a paper about both comes before one that mentions the second in passing');
+SELECT is(concat_ws(' | ', pg_temp.found(pg_temp.request(pg_temp.concepts('semaglutide', 'appetite'))), pg_temp.found(pg_temp.request(pg_temp.concepts('semaglutide', 'appetite', '!sleep')))), 'both even uneven | both even uneven',
+  'the weakest concept decides first: a paper about both comes before one that mentions the second in passing; an exclusion does not change the order');
 
 SELECT pg_temp.clear();
 SELECT pg_temp.paper(key, more::jsonb) FROM (VALUES

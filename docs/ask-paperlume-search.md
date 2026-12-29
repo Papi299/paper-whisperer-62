@@ -90,15 +90,15 @@ The search is `SECURITY INVOKER`. The caller's own grants and row-level security
 
 **Where it looks:** title, abstract, keywords, MeSH headings and substances. It never looks in the journal name, the authors, the TL;DR or a private note. A paper in the journal *Obesity* is not about obesity for that reason alone.
 
-**How it compares.** A term is split into runs of letters and runs of digits, which must follow each other in the text.
+**How it compares.** A term is split into runs of letters and runs of digits, which must follow each other in the text. The signs that the term itself has between them are always accepted, so a term copied from a paper finds that paper (§12 names the kinds of characters for which this is not so).
 
 | Rule | Example |
 |---|---|
 | Between two parts, the text may have any number of blanks, of the usual hyphens, dashes, slashes, apostrophes, primes, accents and quotation marks, and of marks that cannot be seen | "food intake" finds "food-intake" and "“food” intake" |
 | It needs none of them where letters meet digits, or where the term itself has one other than a blank or a slash | "GLP-1", "GLP 1" and "GLP1" are one term. "meta-analysis" also finds "metaanalysis", and "meta analysis" does not |
-| Where the term has other punctuation, or a sign between two numbers, any one to three signs will do, not counting brackets in front of them | "Diabetes Mellitus, Type 2" also finds "Diabetes Mellitus Type 2", "2.5" also finds "2-5", and "CD4+ T cells" finds "CD4(+) T cells" |
+| Where the term has other punctuation, or a sign between two numbers, any one to three signs will do, or as many as the term has there, not counting brackets in front of them | "Diabetes Mellitus, Type 2" also finds "Diabetes Mellitus Type 2", "2.5" also finds "2-5", and "CD4+ T cells" finds "CD4(+) T cells" |
 | In a term with letters and digits, brackets count as blanks: PubMed's older abstracts put lowered and raised parts in them | "5-HT2C receptor" and "5-HT(2C) receptor" find each other, and so do "VO2max" and "VO(2)max" |
-| Where letters meet digits, a bracket behind a blank holds something else and does not count, except before two numbers in a row | "phase 3" does not find "phase (3 months)", but "PYY 3-36" finds "PYY (3-36)" |
+| Where letters meet digits, a bracket behind a blank holds something else and does not count, unless the term has one there too, or its next two parts stand together. The s of a plural is no such part, nor is what a term writes without a blank behind a single letter | "phase 3" does not find "phase (3 months)", and "T2D" does not find "3 T (2D images)". But "25(OH)D" finds "25 (OH) D", "PNPLA3 I148M" finds "PNPLA3 (I148M)", and "neuropeptide Y 3-36" finds "neuropeptide Y (3-36)" |
 | Only whole words count, and a hyphen ends a word | "GLP-1" does not find "GLP-1RA" or "GLP-10"; "diet" does not find "dietary". But "glucagon" finds "glucagon-like peptide", and excluding "alcoholic fatty liver" also removes "non-alcoholic fatty liver" |
 | `words` ignores letter case and a regular plural of the last word | "diseases" finds "Disease", and "biopsy" finds "Biopsies". "mice" does not find "mouse" |
 | `acronym` keeps letter case. It needs two capitals or digits, a capital among them | "AN" (anorexia nervosa) does not find the word "an". "Hb" and "p53" can only be `words` |
@@ -106,7 +106,7 @@ The search is `SECURITY INVOKER`. The caller's own grants and row-level security
 | An ending does not count where it makes a common word, or leaves one | "vitamin A" does not find "vitamin as", "SGLT2i" does not find "SGLT2 is", and "cans" does not find "can". Behind a hyphen it is no word of its own: "cut-offs" finds "cut-off" |
 | Capitals in the term tell a plural from an abbreviation that ends in S | "SSRIs" and "EDs" find "SSRI" and "ED", but "AIDS" does not find "aid", and "MetS" does not find "met" |
 | Without such capitals, a word of up to three letters that ends in s is left as it is, and so are "bias", "news", "iris", "lens" and "caries" | "gas" does not find "Ga". So "ads" does not find "ad", while "ad" finds "ads": the singular is the safe input |
-| A raised or lowered digit counts as the digit, and an x that stands alone as the multiplication sign | "HbA₁c" and "HbA1c" are one term, and so are "4x4 min" and "4 × 4 min" |
+| A raised or lowered digit counts as the digit, and an x between two other parts as the multiplication sign | "HbA₁c" and "HbA1c" find each other, and so do "4x4 min" and "4 × 4 min", and "G×E" and "G x E". "Gen X" does not find "GenX" |
 | `%`, `_`, `*` and similar signs are plain punctuation | "sema%" does not find "semaglutide" |
 
 **An abbreviation should be an `acronym`.** As `words`, its letters count in any case, with a plural, and apart from its number: "GA" also finds "gas", "CRP" finds "CRPS", and "AT1" finds "at 1 year". A name whose letters spell a common word when they are written together, such as "SAM-e", can only be an acronym.
@@ -125,7 +125,7 @@ A term needs at least two letters or digits. With fewer, with more than ten part
 | `study_design` | The publication types PubMed recorded | See below |
 | `indexed_age` | MeSH age headings | See below |
 | `notes` | Whether the paper has a private note | The text is never read out |
-| `authors` | The parts of a stored name, side by side and in the stored order, whatever sign stands between them, except a comma after initials: "J Smith" does not find "Doe J, Smith A". Several names are an "or" | Look-ups in PubMed and Crossref store the given name first, while files such as .nbib, .ris and CSV usually hold the family name first. "Larsen" finds "Ingrid Larsen" and "Ingrid M. Larsen"; "Ingrid Larsen" misses the second, and "Larsen I" finds neither. The family name alone is the safe input |
+| `authors` | The parts of a stored name, side by side and in the stored order, whatever sign stands between them. Only a comma or a semicolon after initials counts, because it begins the next author: "J Smith" does not find "Doe J, Smith A". Initials are one to three capitals or one small letter, so "jh smith", or initials in Hebrew, can still join two authors of one list. Several names are an "or" | Look-ups in PubMed and Crossref store the given name first, while files such as .nbib, .ris and CSV usually hold the family name first. "Larsen" finds "Ingrid Larsen" and "Ingrid M. Larsen"; "Ingrid Larsen" misses the second, and "Larsen I" finds neither. The family name alone is the safe input |
 | `journals` | The words of the stored name, compared in the same way. Several names are an "or" | "Obesity" also finds *International Journal of Obesity*, and "Nature Reviews Endocrinology" finds *Nature reviews. Endocrinology*. An abbreviation is found only if it is stored, and "and" does not find "&" |
 | `projects`, `tags` | The user's own, with any, all or excluded | Set only inside PaperLume |
 | `keywords` | Stored keywords, exactly as the dashboard's keyword filter reads them | Also any of several, or excluded. Set only inside PaperLume |
@@ -310,10 +310,11 @@ Nearly all of it comes from the alternatives a plan lists. With one term for eac
 ## 12. Known limitations
 
 - **Names are compared as they are written.** Accents count ("Sjögren" is not "Sjogren"), and so does a possessive ("Crohn's disease" is not "Crohn disease"). GLP-1 does not find GLP-1RA. The proposer has to list such variants.
-- **Stored text is read as it was stored.** A term does not find a word written with a ligature ("ﬁbre"), with full-width letters, with an accent stored as a character of its own, or with an invisible mark in the middle.
+- **Stored text is read as it was stored.** A term does not find a text that holds a ligature ("ﬁbre"), full-width letters, digits or brackets, one sign for several ("½", "℃", "№", "Ⅱ"), a raised or lowered letter ("NOₓ", "⁹⁹ᵐTc"), a variant of a letter ("ϵ" for "ε", the signs for ångström and ohm), an accent stored as a character of its own, or an invisible mark inside a word.
 - **Hebrew:** a prefix letter makes another word ("התיאבון" is not "תיאבון"), and vowel points split a word. The same happens in other scripts that write vowels as signs. In scripts without blanks between words, such as Chinese, a term is found only where it stands alone.
-- **Phrases:** a comma inside a phrase breaks it, and so does a bracket, unless the term has letters and digits (§4). Where the term has a comma itself, the text may have at most three signs there.
+- **Phrases:** a comma inside a phrase breaks it, and so does a bracket, unless the term has letters and digits (§4). Where the term has a comma itself, the text may have at most three signs there, or as many as the term has.
 - **Numbers:** a term that begins with one also finds the end of a longer number. "5 mg" finds "2.5 mg", and "500 kcal" finds "1,500 kcal".
+- **A lone x:** where it begins or ends a term, or stands in a name, it also finds the multiplication sign. "factor X" finds "factor × time".
 - **An exclusion is broad.** It removes every paper that mentions the term, even in passing.
 - **What a plan cannot say:** "as many of these topics as possible", or "by these two authors together". There is also no limit that reads the headings alone, except for age. "In animals only" or "in adolescents" can be asked as topics, because headings are searched too, but the words then also match running text.
 - **Twelve terms can be few** for a topic with many names, above all in Hebrew, where every prefix needs a term of its own.

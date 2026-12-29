@@ -75,9 +75,10 @@ export const LIBRARY_SEARCH_LIMITS = Object.freeze({
 /**
  * How a term is compared with stored text.
  *
- *  * `words` ignores letter case, the punctuation between parts and a regular
- *    final plural: "GLP-1", "GLP 1" and "GLP1" are the same term. Capitals tell
- *    a plural (SSRIs) from an abbreviation that ends in S (AIDS).
+ *  * `words` ignores letter case, the hyphen, slash, quotation mark or blank
+ *    between parts, and a regular final plural: "GLP-1", "GLP 1" and "GLP1" are
+ *    the same term. Capitals tell a plural (SSRIs) from an abbreviation that ends
+ *    in S (AIDS).
  *  * `acronym` keeps letter case, so "AN" never matches the word "an". It needs
  *    two capitals or digits, a capital among them: "Hb" and "p53" are `words`.
  */
@@ -389,11 +390,10 @@ export function jsonBytes(value: unknown, indent = 0): number {
 /**
  * A term as the database reads it. NFKC would make the letters TM of a trademark
  * sign, and a blank of an accent typed as an apostrophe. U+02B9 and U+02BC are
- * letters to Unicode and stand for a prime and an apostrophe. People type an x
- * for the multiplication sign U+00D7.
+ * letters to Unicode and stand for a prime and an apostrophe.
  */
 const plainTerm = (text: string) =>
-  text.replace(/[\u2122\u2120]/g, " ").replace(/\u00d7/g, "x").replace(/[\u00b4\u02b9\u02bc]/g, "'").replace(/[\u2044\u2215]/g, "/").normalize("NFKC");
+  text.replace(/[\u2122\u2120]/g, "\u00ae").replace(/[\u00b4\u02b9\u02bc]/g, "'").replace(/[\u2044\u2215]/g, "/").normalize("NFKC");
 
 /**
  * The runs of letters and of digits in a term, as the database splits it. The two
@@ -423,7 +423,7 @@ export function isSearchableTerm(text: string, match: TermMatch): boolean {
 
 /** The signs that may be exchanged between two parts of a term: `c_soft` in the database function. */
 export const SOFT_SIGNS =
-  "-\\p{White_Space}\\u2010-\\u2015\\u2212\\u2e3a\\u2e3b\\ufe58\\ufe63\\uff0d\\u05be/\\u2044\\u2215\\uff0f'\\uff07\\u02bc`\\u00b4\"\\uff02" +
+  "-\\p{White_Space}\\u2010-\\u2015\\u2212\\u207b\\u208b\\u2e3a\\u2e3b\\ufe58\\ufe63\\uff0d\\u05be/\\u2044\\u2215\\uff0f'\\uff07\\u02bc`\\u00b4\"\\uff02" +
   "\\u00ab\\u00bb\\u2018-\\u201f\\u2039\\u203a\\u02b9\\u2032-\\u2034\\u05f3\\u05f4" +
   // Marks that cannot be seen: a soft hyphen, zero-width signs, the writing direction.
   "\\u00ad\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff";
@@ -441,28 +441,39 @@ const everyCase = (letter: string) => {
  * parts belongs to the key as far as it matters to the database: "Diabetes
  * Mellitus, Type 2" needs its comma, and "meta-analysis" also finds
  * "metaanalysis", which "meta analysis" does not. Brackets are blanks in a term
- * with letters and digits: "HbA(1c)" is "HbA1c". The case of a final s matters:
- * a capital one is no plural ("AIDS", "MetS"), a small one after a capital or on a
+ * with letters and digits, and where letters meet digits they open the text to
+ * brackets behind a blank, as two parts that stand together do: "PNPLA3 I148M"
+ * finds "PNPLA3 (I148M)". Behind a single letter they do so only after a blank,
+ * so "T2D" does not. Between two parts, the multiplication sign U+00D7 is a part
+ * of its own, and people type an x for it. The case of a final s matters: a
+ * capital one is no plural ("AIDS", "MetS"), a small one after a capital or on a
  * number is ("SSRIs", "GLP-1s", "SGLT2is"), and "aids" can be either.
  */
 export function termKey(term: ProposedTerm): string {
   const text = plainTerm(term.text);
-  const mixed = /\p{L}/u.test(text) && /\p{Nd}/u.test(text);
+  const mixed = /[\p{L}\u00d7]/u.test(text) && /\p{Nd}/u.test(text);
+  const inner = text.replace(/^[^\p{L}\p{Nd}]+|[^\p{L}\p{Nd}]+$/gu, "");
+  const parts = Array.from(inner.matchAll(/([^\p{L}\p{Nd}\u00d7]*)(\p{L}+|\p{Nd}+|\u00d7)/gu), ([, signs, part]) => ({ signs, part, digits: /^\p{Nd}/u.test(part) }));
+  const times = (i: number) => i > 0 && i < parts.length - 1 && /^[x\u00d7]$/i.test(parts[i].part);
   let key = "";
-  let previous = "";
-  let end = "";
-  for (const [, signs, part] of text.matchAll(/([^\p{L}\p{Nd}]*)(\p{L}+|\p{Nd}+)/gu)) {
-    const gap = mixed ? signs.replace(/[()[\]]/g, "") : signs;
-    const digits = /^\p{Nd}/u.test(part);
-    const afterDigits = /^\p{Nd}/u.test(previous);
-    if (previous !== "") {
-      if (!SOFT_ONLY.test(gap) || (gap !== "" && digits && afterDigits)) key += ",";
-      else key += digits !== afterDigits || /[^\p{White_Space}/]/u.test(gap) ? "-" : " ";
+  parts.forEach(({ signs, part, digits }, i) => {
+    const before = parts[i - 1];
+    if (before) {
+      const next = parts[i + 1];
+      const gap = mixed ? signs.replace(/[()[\]]/g, "") : signs;
+      // More than three signs in a row are accepted only for a term that has them, not counting brackets in front.
+      if (!SOFT_ONLY.test(gap) || (gap !== "" && digits && before.digits)) key += ",".repeat(Math.max(1, codePoints(signs.replace(/^[()[\]]+/, "")) - 2));
+      else if (digits !== before.digits) {
+        const plural = i + 2 === parts.length && next.signs + next.part === "s";
+        const together = next && !/\p{White_Space}/u.test(next.signs) && !plural && (!/^\p{L}$/u.test(before.part) || /\p{White_Space}/u.test(signs));
+        key += /[()[\]]/.test(signs) || together ? "(" : "-";
+      } else key += /[^\p{White_Space}/]/u.test(gap) || times(i) || times(i - 1) ? "-" : " ";
     }
-    key += term.match === "words" ? Array.from(part, everyCase).join("") : part;
-    previous = part;
-    end = gap + part;
-  }
+    const written = part === "\u00d7" ? "x" : part;
+    key += term.match === "words" ? Array.from(written, everyCase).join("") : written;
+  });
+  const last = parts.at(-1);
+  const end = last ? last.signs + last.part : "";
   const finalS = /^[AaIi]?s$/.test(end) ? "attached" : (/[A-Z]s$|S$/.exec(end)?.[0].slice(-1) ?? "");
   return `${term.match}:${key}:${finalS}`;
 }

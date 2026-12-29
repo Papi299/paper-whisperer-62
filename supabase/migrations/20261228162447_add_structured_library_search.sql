@@ -142,8 +142,8 @@ STABLE
 SECURITY INVOKER
 SET search_path = public, pg_temp
 -- Each paper is read once, but PostgreSQL would remember what it worked out for
--- it, with the paper's whole text as the key. An ordinary search would then take
--- 1.2 to 1.6 times as long.
+-- it, with the paper's whole text as the key. Ordinary searches would then take
+-- 1.2 to 1.8 times as long.
 SET enable_memoize = off
 AS $function$
 DECLARE
@@ -178,36 +178,37 @@ DECLARE
   c_assigned constant int := 32768;
 
   c_control constant text := '[\u0001-\u001f\u007f-\u009f]';
-  -- Joins the fields of a paper. Longer than any gap a pattern may cross.
-  c_gap constant text := E'\n||||\n';
+  -- Stands between the fields of a paper and between the entries of a list. No
+  -- term can hold it and no pattern accepts it, so nothing is found across it.
+  c_gap constant text := E'\u0001';
   -- What may stand between the parts of a term: blanks, hyphens and dashes, a
   -- slash, apostrophes, primes and quotation marks, the Hebrew signs included,
   -- and marks that cannot be seen, such as one for the writing direction.
-  c_soft constant text := '[-[:space:]\u2010-\u2015\u2212\u2e3a\u2e3b\ufe58\ufe63\uff0d\u05be/\u2044\u2215\uff0f''\uff07\u02bc`\u00b4"\uff02\u00ab\u00bb\u2018-\u201f\u2039\u203a\u02b9\u2032-\u2034\u05f3\u05f4\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]';
+  c_soft constant text := '[-[:space:]\u2010-\u2015\u2212\u207b\u208b\u2e3a\u2e3b\ufe58\ufe63\uff0d\u05be/\u2044\u2215\uff0f''\uff07\u02bc`\u00b4"\uff02\u00ab\u00bb\u2018-\u201f\u2039\u203a\u02b9\u2032-\u2034\u05f3\u05f4\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]';
   -- Replaced in a term before Unicode's normal form, which would make letters of a
   -- trademark sign and a blank of an accent typed as an apostrophe. The two after
   -- them are letters to Unicode and stand for a prime and an apostrophe in print.
-  -- The last is what people type an x for: 4 × 4.
-  c_from constant text := '™℠´ʹʼ⁄∕×';
-  c_to   constant text := '  ''''''//x';
+  c_from constant text := '™℠´ʹʼ⁄∕';
+  c_to   constant text := '®®''''''//';
   -- A raised or lowered digit counts as the digit: VO₂max is VO2max.
   c_digits  constant text := '0123456789';
   c_raised  constant text := '⁰¹²³⁴⁵⁶⁷⁸⁹';
   c_lowered constant text := '₀₁₂₃₄₅₆₇₈₉';
   c_word    constant text := '[:alnum:]' || c_raised || c_lowered;   -- what a word is made of, inside brackets
-  c_sign    constant text := '[^' || c_word || ']';
+  c_sign    constant text := '(?:[^' || c_word || c_gap || ']|[ʹʼ])';
   -- PubMed's older abstracts put what is lowered or raised in brackets: 5-HT(2C),
   -- VO(2)max, CD4(+) T cells. So brackets are not counted before other signs, and
   -- in a term with letters and digits they are blanks. Where letters meet digits,
-  -- none may open after a blank: phase 3 is not "phase (3 months)".
-  c_signs   constant text := '[][()]*' || c_sign || '{1,3}';
+  -- one behind a blank may hold something else: phase 3 is not "phase (3 months)".
+  c_signs   constant text := '[][()]*' || c_sign;
   c_loose   constant text := replace(c_soft, '[-', '[-()\[\]');
   c_touch   constant text := replace(c_loose, '[:space:]', '') || '*' || c_soft || '*';
-  -- Only whole words count, and childrenʼs holds the word children, although that
-  -- apostrophe is a letter. One pair for all terms of a concept: PostgreSQL
-  -- compiles each of these at a cost that grows with the characters in use.
-  c_start   constant text := '(?<![' || c_word || '])(?:';
-  c_end     constant text := ')(?:ʼ[sS]?)?(?![' || c_word || '])';
+  -- Only whole words count, and childrenʼs and 3ʹUTR hold the words children and
+  -- UTR, although both marks are letters to Unicode. Two checks side by side: with
+  -- both in one, PostgreSQL needs about ten times as long. One pair for all terms of
+  -- a concept: each is compiled at a cost that grows with the characters in use.
+  c_start   constant text := '(?:(?<![' || c_word || '])|(?<=[ʹʼ]))(?:';
+  c_end     constant text := ')(?:(?![' || c_word || '])|(?=[ʹʼ]))';
 
   -- Says that a design was not used, or names another method. It is taken out of
   -- a text before the text counts as a mention. A lookbehind would do the same
@@ -382,40 +383,45 @@ BEGIN
   -- a pattern accepts the soft characters above: none are needed where letters
   -- meet digits or where the term itself has one other than a blank or a slash
   -- (so GLP-1, GLP 1 and GLP1 are one term), at least one is needed between two
-  -- words, and other punctuation stands for any one to three signs. `words`
-  -- ignores letter case and a regular English plural; `acronym` keeps letter
-  -- case. After an acronym, a number and a last part of one or two letters, only
-  -- a small s is a plural (EDs, but not EDS). A term may itself have it: GLP-1s
-  -- and SSRIs find GLP-1 and SSRI. No ending may make a common word, or vitamin A
-  -- would find "vitamin as". `name` ignores letter case and which signs stand
-  -- between its parts: J Smith is also J. Smith. It is not "Doe J, Smith A", one
-  -- author to a CSV file from PubMed. Three signs do not reach the next author of
-  -- a list; a journal has no next one.
+  -- words, and other punctuation stands for any one to three signs. What the
+  -- term itself has there is always accepted, so that it finds a text it was
+  -- copied from. `words` ignores letter case and a regular English plural;
+  -- `acronym` keeps letter case. After an acronym, a number and a last part of
+  -- one or two letters, only a small s is a plural (EDs, but not EDS). A term may
+  -- itself have it: GLP-1s and SSRIs find GLP-1 and SSRI. No ending may make a
+  -- common word, or vitamin A would find "vitamin as". `name` ignores letter case
+  -- and which signs stand between its parts: J Smith is also J. Smith. It is not
+  -- "Doe J, Smith A", one author to a CSV file from PubMed.
   IF v_bad IS NULL THEN
-    WITH terms AS (
-      SELECT 'concept' AS source, c.n AS item, a.n AS position, c.v ->> 'ref' AS concept, a.v ->> 'ref' AS ref,
-             normalize(translate(a.v ->> 'text', c_from, c_to), NFKC) AS term, a.v ->> 'match' AS match
+    WITH given AS (
+      SELECT 'concept' AS source, c.n AS item, a.n AS position, c.v ->> 'ref' AS concept, a.v ->> 'ref' AS ref, a.v ->> 'text' AS text, a.v ->> 'match' AS match
         FROM jsonb_array_elements(p_request -> 'concepts') WITH ORDINALITY AS c(v, n)
        CROSS JOIN LATERAL jsonb_array_elements(c.v -> 'alternatives') WITH ORDINALITY AS a(v, n)
       UNION ALL
-      SELECT k.kind, 0, a.n, NULL, NULL, normalize(translate(a.v, c_from, c_to), NFKC), 'name'
+      SELECT k.kind, 0, a.n, NULL, NULL, a.v, 'name'
         FROM unnest(ARRAY['authors', 'journals']) AS k(kind)
        CROSS JOIN LATERAL jsonb_array_elements_text(v_limits #> ARRAY[k.kind, 'names']) WITH ORDINALITY AS a(v, n)
+    ), terms AS (
+      SELECT g.*, n.term, regexp_replace(n.term, '^[^[:alnum:]]+|[^[:alnum:]]+$', '', 'g') AS inside
+        FROM given g CROSS JOIN LATERAL (SELECT normalize(translate(g.text, c_from, c_to), NFKC) AS term) n
     ), parts AS (
       SELECT t.source, t.item, t.position, t.match, x.mixed, p.n, p.m[2] AS part, p.m[2] ~ '^[[:digit:]]' AS digits,
-             CASE WHEN x.mixed THEN translate(p.m[1], '()[]', '') ELSE p.m[1] END AS gap,
-             lag(p.m[2]) OVER w AS previous, lead(p.m[2]) OVER w AS next
+             p.m[1] AS own, CASE WHEN x.mixed THEN translate(p.m[1], '()[]', '') ELSE p.m[1] END AS gap,
+             lag(p.m[2]) OVER w AS previous, lead(p.m[2]) OVER w AS next, lead(p.m[1]) OVER w AS next_own
         FROM terms t
-       CROSS JOIN LATERAL (SELECT t.term ~ '[[:alpha:]]' AND t.term ~ '[[:digit:]]' AS mixed) x
-       CROSS JOIN LATERAL regexp_matches(t.term, '([^[:alnum:]]*)([[:alpha:]]+|[[:digit:]]+)', 'g') WITH ORDINALITY AS p(m, n)
+       CROSS JOIN LATERAL (SELECT t.term ~ '[[:alpha:]×]' AND t.term ~ '[[:digit:]]' AS mixed) x
+       CROSS JOIN LATERAL regexp_matches(t.inside, '([^[:alnum:]×]*)([[:alpha:]]+|[[:digit:]]+|×)', 'g') WITH ORDINALITY AS p(m, n)
       WINDOW w AS (PARTITION BY t.source, t.item, t.position ORDER BY p.n)
     ), links AS (
-      -- What stands before a part: other punctuation or a sign between two numbers, a change between letters and
-      -- digits, a hyphen or the like, or a blank or a slash.
+      -- What stands before a part: other punctuation or a sign between two numbers, a change between letters and digits,
+      -- a hyphen or the like, or a blank or a slash. A multiplication sign needs no blanks, G×E, and people type an x for
+      -- it between two other parts, but not in a name: Ma X is not Max.
       SELECT p.*, CASE WHEN previous IS NULL THEN 'none'
                        WHEN gap !~ ('^' || c_soft || '*$') OR (gap <> '' AND digits AND previous ~ '^[[:digit:]]') THEN 'signs'
                        WHEN digits <> (previous ~ '^[[:digit:]]') THEN 'touch'
-                       WHEN gap ~ '[^[:space:]/]' THEN 'hyphen' ELSE 'blank' END AS link
+                       WHEN gap ~ '[^[:space:]/]' OR '×' IN (part, previous)
+                         OR match <> 'name' AND (lower(part) = 'x' AND next IS NOT NULL OR lower(previous) = 'x' AND n > 2) THEN 'hyphen' ELSE 'blank' END AS link,
+             CASE source WHEN 'journals' THEN '+' ELSE '{1,' || greatest(3, length(CASE match WHEN 'name' THEN own ELSE ltrim(own, '()[]') END)) || '}' END AS most
         FROM parts p
     ), stems AS (
       SELECT l.*,
@@ -424,8 +430,8 @@ BEGIN
              -- and news | studies and calories | study | boxes, diseases and analyses, but not cases, doses and aches | uses
              -- | analysis | class | diets | box and hero | diet, and rat, which must not find rates
              CASE WHEN next IS NOT NULL OR match = 'name' THEN 'whole'
-                  WHEN part = 's' AND gap = '' AND n > 2 THEN 'own s'
-                  WHEN link = 'touch' AND (part ~ '^[AaIi]$' OR gap = '' AND part ~ '^[AaIi]s$') THEN 'attached s'
+                  WHEN part = 's' AND own = '' AND n > 2 THEN 'own s'
+                  WHEN link = 'touch' AND (part ~ '^[AaIi]$' OR own = '' AND part ~ '^[AaIi]s$') THEN 'attached s'
                   -- As an acronym, HA finds HAs, which nobody reads as "has".
                   WHEN (match = 'words' OR part !~ '[A-Z]{2}')
                        AND (to_tsvector('english', part || 's') = '' OR part ~* '^[vm]$'
@@ -447,13 +453,15 @@ BEGIN
     ), shaped AS (
       SELECT s.source, s.item, s.position, s.n, s.match,
              CASE WHEN link = 'none' OR ending = 'own s' THEN ''
-                  -- After initials, a comma begins the next author.
-                  WHEN match = 'name' THEN '(?:' || CASE WHEN source = 'authors' AND previous ~ '^([[:lower:]]|[[:upper:]]{1,3})$' THEN replace(c_sign, '[^', '[^,;') ELSE c_sign END
-                       || CASE source WHEN 'authors' THEN '{1,3}' ELSE '+' END || '|' || c_soft || '+)' || CASE WHEN link IN ('touch', 'hyphen') THEN '?' ELSE '' END
-                  WHEN link = 'signs' THEN c_signs
-                  -- Two numbers in brackets are a piece of a peptide: PYY (3-36).
-                  WHEN link = 'touch' AND digits AND next ~ '^[[:digit:]]' THEN c_loose || '*'
-                  WHEN link = 'touch' THEN CASE ending WHEN 'attached s' THEN '(?:' ELSE '' END || c_touch
+                  -- After initials, a comma or a semicolon begins the next author. LI J may be stored as Li, J.
+                  WHEN match = 'name' THEN '(?:' || CASE WHEN source = 'authors' AND own !~ '[,;]' AND previous ~ '^([[:lower:]]|[[:upper:]]{1,3})$'
+                                                         THEN replace(c_sign, '[^', '[^,;') || most || '|(?<![[:upper:]])' ELSE '' END
+                       || c_sign || most || '|' || c_soft || '+)' || CASE WHEN link IN ('touch', 'hyphen') THEN '?' ELSE '' END
+                  WHEN link = 'signs' THEN c_signs || most
+                  -- A bracket behind a blank counts if the term has one there too, 25(OH)D, or if its next two parts stand together:
+                  -- PYY (3-36). The s of a plural is no such part, nor is what a term writes without a blank behind a single letter: T2D is not "3 T (2D images)".
+                  WHEN link = 'touch' THEN CASE ending WHEN 'attached s' THEN '(?:' ELSE '' END
+                       || CASE WHEN own ~ '[][()]' OR next_own !~ '[[:space:]]' AND lead(ending) OVER w <> 'own s' AND (previous !~ '^[[:alpha:]]$' OR own ~ '[[:space:]]') THEN c_loose || '*' ELSE c_touch END
                   ELSE CASE WHEN mixed THEN c_loose ELSE c_soft END || CASE link WHEN 'hyphen' THEN '*' ELSE '+' END END AS joint,
              left(part, CASE ending WHEN 'ies' THEN -3 WHEN 'es' THEN -2 WHEN 'short es' THEN -2 WHEN 'is' THEN -2 WHEN 'y' THEN -1 WHEN 's' THEN -1 WHEN 'only s' THEN -1
                                     WHEN 'attached s' THEN 1 ELSE length(part) END) AS stem,
@@ -465,11 +473,12 @@ BEGIN
                          WHEN 'attached s' THEN '|' || CASE match WHEN 'acronym' THEN left(part, 1) ELSE '[' || lower(left(part, 1)) || upper(left(part, 1)) || ']' END || 's)'
                          ELSE '' END AS suffix
         FROM stems s
+      WINDOW w AS (PARTITION BY source, item, position ORDER BY n)
     ), compiled AS (
       SELECT source, item, position,
              string_agg(joint || (
                -- Every character with its equals: the other case, a raised and a lowered digit, the micro sign for mu,
-               -- and the multiplication sign for an x that stands alone.
+               -- and the multiplication sign for an x that stands alone, and the reverse.
                SELECT string_agg(CASE WHEN length(v.same) > 1 THEN '[' || v.same || ']' ELSE v.same END, '' ORDER BY q.i)
                  FROM regexp_split_to_table(stem, '') WITH ORDINALITY AS q(ch, i)
                 CROSS JOIN LATERAL (SELECT CASE WHEN match = 'acronym' THEN ch
@@ -477,9 +486,10 @@ BEGIN
                                                 WHEN lower(ch) <> upper(ch) AND length(lower(ch)) = 1 AND length(upper(ch)) = 1 THEN lower(ch) || upper(ch)
                                                 ELSE ch END) AS c(cased)
                 CROSS JOIN LATERAL (SELECT c.cased || substr(c_raised, strpos(c_digits, ch), 1) || substr(c_lowered, strpos(c_digits, ch), 1)
-                                             || CASE WHEN strpos(c.cased, 'μ') > 0 THEN 'µ' WHEN stem IN ('x', 'X') THEN '×' ELSE '' END) AS v(same)
+                                             || CASE WHEN strpos(c.cased, 'μ') > 0 THEN 'µ' WHEN stem IN ('x', 'X') THEN '×'
+                                                     WHEN ch = '×' THEN CASE match WHEN 'acronym' THEN 'x' ELSE 'xX' END ELSE '' END) AS v(same)
              ) || suffix, '' ORDER BY n) AS pattern,
-             count(*) AS parts
+             count(*) FILTER (WHERE stem <> '×') AS parts
         FROM shaped GROUP BY source, item, position
     ), judged_terms AS (
       -- Nothing to search for: no letters or digits, a single one, too many
@@ -488,8 +498,8 @@ BEGIN
       -- stand for several, so the length is checked once more.
       SELECT t.*, c.pattern,
              c.pattern IS NULL OR c.parts > c_max_term_parts OR length(t.term) > c_max_term_length OR t.term !~ '[[:alnum:]].*[[:alnum:]]'
-               OR (t.match = 'words' AND (to_tsvector('english', regexp_replace(t.term, '[^[:alnum:]]+', ' ', 'g')) = ''
-                                       OR to_tsvector('english', regexp_replace(t.term, '[^[:alnum:]]+', '', 'g')) = ''))
+               OR (t.match = 'words' AND (to_tsvector('english', regexp_replace(replace(t.inside, '×', 'x'), '[^[:alnum:]]+', ' ', 'g')) = ''
+                                       OR to_tsvector('english', regexp_replace(replace(t.inside, '×', 'x'), '[^[:alnum:]]+', '', 'g')) = ''))
                OR (t.match = 'acronym' AND (t.term !~ '[[:upper:]]' OR t.term !~ '[[:upper:][:digit:]].*[[:upper:][:digit:]]')) AS unsearchable
         FROM terms t LEFT JOIN compiled c USING (source, item, position)
     )
@@ -692,7 +702,7 @@ BEGIN
                     CASE jsonb_typeof(p.substances) WHEN 'array' THEN p.substances END AS substances, CASE jsonb_typeof(p.authors) WHEN 'array' THEN p.authors END AS authors OFFSET 0) l
      CROSS JOIN LATERAL (   -- copied once, so a compressed abstract is unpacked once
              SELECT p.title || '' AS title, coalesce(p.abstract, '') || '' AS abstract, coalesce(p.abstract, '') !~ '[^[:space:]]' AS no_abstract,
-                    concat_ws(c_gap, l.keywords, l.mesh_terms, l.substances) AS raw_lists OFFSET 0) r
+                    replace(concat_ws(c_gap, l.keywords, l.mesh_terms, l.substances), '", "', c_gap) AS raw_lists OFFSET 0) r
      CROSS JOIN LATERAL (   -- JSON text is good enough to search until it holds an escape, such as \n for a line break
              SELECT r.title, r.abstract, r.no_abstract,
                     CASE WHEN strpos(r.raw_lists, '\') = 0 THEN r.raw_lists
@@ -733,7 +743,7 @@ BEGIN
                       | CASE WHEN g.age = ANY (v_age_classes) IS NOT FALSE THEN 0 ELSE c_age END
                       | CASE WHEN v_limits ? 'notes' AND coalesce(p.notes ~ '[^[:space:]]', false) <> (v_limits #>> '{notes,present}')::boolean THEN c_notes ELSE 0 END
                       | CASE WHEN v_author_pattern IS NOT NULL
-                                  AND (CASE WHEN strpos(l.authors::text, '\') = 0 THEN l.authors::text
+                                  AND (CASE WHEN strpos(l.authors::text, '\') = 0 THEN replace(l.authors::text, '", "', c_gap)
                                             ELSE (SELECT string_agg(e, c_gap) FROM jsonb_array_elements_text(l.authors) e) END ~ v_author_pattern) IS NOT TRUE THEN c_authors ELSE 0 END
                       | CASE WHEN v_journal_pattern IS NOT NULL AND (p.journal ~ v_journal_pattern) IS NOT TRUE THEN c_journals ELSE 0 END
                       -- A paper without any of the links meets a limit that only excludes.

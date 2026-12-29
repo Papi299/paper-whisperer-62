@@ -49,8 +49,8 @@ describe("the search function and the TypeScript contract", () => {
   it("replace the same signs in a term", () => {
     const signs = (name: string) => Array.from(between(`  ${name} constant text := '`, "';\n").replace(/''/g, "'"));
     const [from, to] = [signs("c_from"), signs("c_to  ")];
-    expect(from).toHaveLength(8);
-    expect(to).toHaveLength(8);
+    expect(from).toHaveLength(7);
+    expect(to).toHaveLength(7);
     const key = (sign: string) => termKey({ text: `one${sign}two`, match: "words", relation: "literal" });
     expect(from.map(key)).toEqual(to.map(key));
   });

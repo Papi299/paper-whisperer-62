@@ -180,12 +180,25 @@ describe("terms", () => {
       expect(key("10 X 30s", match)).not.toBe(key("10 X 30 s", match));
       expect(key("SGLT2is", match)).not.toBe(key("SGLT2 is", match));
     }
-    expect(key("SGLT2i")).toBe(key("SGLT-2 i"));
+    expect(key("SGLT2i")).toBe(key("SGLT-2i"));
     // Brackets are blanks in a term with letters and digits, and signs in any other.
-    expect(new Set(["5-HT2C receptor", "5-HT(2C) receptor", "5-HT (2C) receptor", "5-HT[2C] receptor"].map((text) => key(text))).size).toBe(1);
+    expect(new Set(["5-HT2C receptor", "5-HT(2C) receptor", "5-HT[2C] receptor"].map((text) => key(text))).size).toBe(1);
+    expect(key("PYY(3-36)")).toBe(key("PYY 3-36"));
     expect(key("food (intake)")).not.toBe(key("food intake"));
-    // People type an x for the multiplication sign.
-    expect(new Set(["4x4 min", "4 x 4 min", "4\u00d74 min", "4 \u00d7 4 min"].map((text) => key(text))).size).toBe(1);
+    // Only a term that has a bracket there, or goes on without a blank, finds one behind a blank. Only a term with more than three signs in a row finds as many.
+    expect(key("vitamin D(3) status")).not.toBe(key("vitamin D3 status"));
+    expect(key("PNPLA3 I148M")).not.toBe(key("PNPLA3 I 148 M"));
+    expect(key("ILC3s")).not.toBe(key("ILC(3s)"));
+    expect(key("T2D")).not.toBe(key("T(2D)"));
+    expect(key("neuropeptide Y 3-36")).toBe(key("neuropeptide Y (3-36)"));
+    expect(key("CD4(+) T cells")).toBe(key("CD4+ T cells"));
+    expect(key("BMI >= 30")).not.toBe(key("BMI > 30"));
+    // People type an x for the multiplication sign, which needs no blanks. At either end of a term it is a letter.
+    for (const spellings of [["4x4 min", "4\u00d74 min"], ["4 x 4 min", "4 \u00d7 4 min"], ["G\u00d7E", "G \u00d7 E", "G x E", "G-x-E"], ["10 \u00d7 (3-5)", "10 x (3-5)"]]) {
+      expect(new Set(spellings.map((text) => key(text))).size).toBe(1);
+    }
+    for (const [one, other] of [["Gen X", "Gen-X"], ["X chromosome", "X-chromosome"]]) expect(key(one)).not.toBe(key(other));
+    expect(key("\u00d710\u2076 cells")).toBe(key("10\u2076 cells"));
   });
 });
 
