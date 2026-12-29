@@ -214,7 +214,7 @@ DECLARE
   -- Only whole words count, and childrenʼs and 3ʹUTR hold the words children and
   -- UTR, although both marks are letters to Unicode. Two checks side by side: with
   -- both in one, PostgreSQL needs about ten times as long. One pair for all terms of
-  -- a concept: each is compiled at a cost that grows with the characters in use.
+  -- a pattern: each is compiled at a cost that grows with the characters in use.
   c_start   constant text := '(?:(?<![' || c_word || '])|(?<=[ʹʼ]))(?:';
   c_end     constant text := ')(?:(?![' || c_word || '])|(?=[ʹʼ]))';
 

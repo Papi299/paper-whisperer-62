@@ -203,8 +203,8 @@ TypeScript and the database enforce the same numbers, and `contract.sql.test.ts`
 
 The 001A proposal had no bound on all terms together, which would have allowed 72 terms of 80 characters each. Three totals are added, because they limit the work of one search:
 
-- **40 terms.** Every paper is compared with every term.
-- **1,000 characters, 100 of them different.** PostgreSQL looks for all terms of a part at once. For one text, that takes longer the more characters these terms have, and somewhat longer the more different ones. The slowest kind of request found took 5.5 seconds on 10,000 papers with these totals, and 7.6 with 2,000 characters. With Chinese characters, which are a little faster, it took 5.1 seconds, and 6.3 with 200 different ones. These are medians of six calls, with the bounds removed for the larger requests. A statement may run for 8 seconds.
+- **40 terms.** Every paper is compared with them. A part's `related` terms are looked for only where none of its other terms stands.
+- **1,000 characters, 100 of them different.** PostgreSQL looks for a part's terms in one pass over a text, and for its `related` terms in a second. A pass takes longer the more characters its terms have, and somewhat longer the more different ones. The slowest kind of request found took 5.5 seconds on 10,000 papers with these totals, and 7.6 with 2,000 characters. With Chinese characters, which are a little faster, it took 5.1 seconds, and 6.3 with 200 different ones. These are medians of six calls, with the bounds removed for the larger requests. A statement may run for 8 seconds.
 
 A letter counts once for both its cases, and once more if an `acronym` has it, because the case matters there. English and Hebrew letters and digits together are 63, and 89 if acronyms hold every English letter. The evaluation's plans stay below all three totals: at most 36 terms, 423 characters and 47 different ones.
 
@@ -338,7 +338,7 @@ PostgreSQL plans a search by its statistics, which do not know an account's pape
 
 The last two are not part of CI. They need Node 22.18 or later and a local Supabase database with every migration applied, and they talk only to this repository's local container. The evaluation undoes everything it inserts. The benchmark refuses a database that holds an account, and deletes its own accounts at the end.
 
-**Migration lanes.** The two Gemini lanes of `scripts/e2e-local.mjs` replay a historical rollout, and used to rely on the Hydrogen-only cutover being the newest migration. They now push from a tree that ends at that version, built by `scripts/build-migration-push-tree.mjs`. The dry run and the real push read the same tree, and the lane checks that it holds exactly the expected files, byte for byte. Every check of an exact list stayed exact. As a control, each lane also shows that a push from the full repository folder would have listed the later migration.
+**Migration lanes.** The two Gemini lanes of `scripts/e2e-local.mjs` replay a historical rollout, and used to rely on the Hydrogen-only cutover being the newest migration. Where they read the whole repository folder, they now read a tree that ends at that version, built by `scripts/build-migration-push-tree.mjs`. The dry run and the real push read the same tree, and the lane checks that it holds exactly the expected files, byte for byte. Every check of an exact list stayed exact. As a control, each lane also shows that a push from the full repository folder would have listed the later migration.
 
 A third lane upgrades a populated database from the Hydrogen-only state to this migration. It checks that the dry run lists this one file, that only the expected objects appear, that the search works for the owner and an enrolled tester and for nobody else, and that the result equals a clean replay.
 
