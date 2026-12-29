@@ -279,6 +279,9 @@ describe("account export category registry", () => {
     expect([...ACCOUNT_EXPORT_EXCLUDED_TABLES].sort()).toEqual(
       [
         "internal_user_access",
+        // PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65). Permission to use a pilot,
+        // written by an operator: authorization metadata, like the line above.
+        "assistant_pilot_members",
         "subscriptions",
         "subscription_events",
         "usage_counters",
