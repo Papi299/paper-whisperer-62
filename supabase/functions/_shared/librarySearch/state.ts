@@ -17,8 +17,8 @@
  * by its kind or with a reset, and a warning says so.
  */
 import {
+  countCharacters,
   deepFreeze,
-  differentCharacters,
   jsonBytes,
   LIBRARY_SEARCH_LIMITS as L,
   LIBRARY_SEARCH_VERSION,
@@ -121,10 +121,11 @@ function checkBounds(state: SearchState): Rejected | null {
   const excluded = new Set(concepts.flatMap((concept) => (concept.role === "exclude" ? concept.alternatives.map(termKey) : [])));
   const contradiction = concepts.find((concept) => concept.role === "require" && concept.alternatives.every((term) => excluded.has(termKey(term))));
   if (contradiction) return rejected(`plan.concepts.${contradiction.ref}`, "conflicting_edit");
-  const terms = concepts.flatMap((concept) => concept.alternatives.map((term) => term.text));
+  const terms = concepts.flatMap((concept) => concept.alternatives);
   if (terms.length > L.maxAlternativesTotal) return rejected("plan.concepts", "too_many");
   const names = limits.flatMap((limit) => ("names" in limit ? limit.names : []));
-  if (differentCharacters([...terms, ...names]) > L.maxCharacters) return rejected("plan.concepts", "too_large");
+  const characters = countCharacters([...terms, ...names.map((text) => ({ text }))]);
+  if (characters.total > L.maxCharactersTotal || characters.different > L.maxDifferentCharacters) return rejected("plan.concepts", "too_large");
   if (limits.length + state.local.length > L.maxLimits) return rejected("plan.limits", "too_many");
   if (not_applied.length > L.maxNotApplied) return rejected("plan.not_applied", "too_many");
   return state.next_ref > MAX_REF + 1 ? rejected("plan", "too_large") : null;

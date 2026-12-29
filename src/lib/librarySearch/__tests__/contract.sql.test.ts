@@ -28,6 +28,7 @@ describe("the search function and the TypeScript contract", () => {
     // These bound the proposal and the conversation, which the database never sees.
     const local = ["maxEditBytes", "maxOperations", "maxNotApplied", "maxQuestions", "maxWordsLength"];
     const shared = Object.entries(LIBRARY_SEARCH_LIMITS).filter(([key]) => !local.includes(key));
+    expect(local.map((key) => LIBRARY_SEARCH_LIMITS[key as keyof typeof LIBRARY_SEARCH_LIMITS])).toEqual([16_384, 12, 6, 3, 200]);
     expect(shared.length).toBeGreaterThan(12);
     for (const [key, value] of shared) expect([key, constants.get(snake(key))]).toEqual([key, value]);
   });
@@ -43,7 +44,11 @@ describe("the search function and the TypeScript contract", () => {
   });
 
   it("exchange the same signs between the parts of a term", () => {
-    expect(between("c_soft constant text := '[", "]';").replace(/''/g, "'").replace("[:space:]", "\\p{White_Space}")).toBe(SOFT_SIGNS);
+    expect(`-\\p{White_Space}${between("c_soft constant text := '[-' || c_blank || '", "]';").replace(/''/g, "'")}`).toBe(SOFT_SIGNS);
+    // The database writes the blanks out. Its own class of them also holds four control characters, which no term can hold.
+    const blank = new RegExp(`[${between("c_blank constant text := '", "';")}]`, "u");
+    const differ = Array.from({ length: 0x10000 }, (_, code) => code).filter((code) => blank.test(String.fromCharCode(code)) !== /\p{White_Space}/u.test(String.fromCharCode(code)));
+    expect(differ).toEqual([0x1c, 0x1d, 0x1e, 0x1f]);
   });
 
   it("replace the same signs in a term", () => {

@@ -71,7 +71,7 @@ $hlp$;
 INSERT INTO auth.users (id, email) VALUES ('41000000-0000-0000-0000-0000000000a1', 'search-tester@paperlume.test');
 INSERT INTO public.assistant_pilot_members (user_id) VALUES ('41000000-0000-0000-0000-0000000000a1');
 
-SELECT plan(270);
+SELECT plan(274);
 
 -- ══ 1. Terms ════════════════════════════════════════════════════════════════
 -- Each text is the title of one paper. A term must find exactly the texts in
@@ -85,7 +85,7 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('GLP-1RA',  ARRAY['GLP-1RA therapy', 'GLP-1 RA therapy', 'GLP1RA therapy', 'GLP-1RAs compared'], ARRAY['GLP-1 agonists', 'GLP-1R agonism']),
   ('ＧＬＰ－１', ARRAY['GLP-1 agonists'], ARRAY['GLP-2 agonists']),
   ('semaglutide', ARRAY['Oral SEMAGLUTIDE', 'semaglutide-treated mice'], ARRAY['Liraglutide', 'semaglutidelike peptide']),
-  ('food intake', ARRAY['Food intake in rats', 'food-intake control', 'FOOD   intakes', 'ʼFood intakeʼ', 'ʹFood intakeʹ'], ARRAY['intake of food', 'seafood intake', 'food and intake', 'Foods intake']),
+  ('food intake', ARRAY['Food intake in rats', 'food-intake control', 'FOOD   intakes', 'Food' || chr(160) || 'intake', 'Food' || chr(8201) || 'intake', 'Food' || chr(12288) || 'intake', 'ʼFood intakeʼ', 'ʹFood intakeʹ'], ARRAY['intake of food', 'seafood intake', 'food and intake', 'Foods intake']),
   ('5-HT2C',   ARRAY['5-HT2C receptors', '5HT2C receptors', '5-HT 2C receptors'], ARRAY['5-HT2A receptors', '15-HT2C']),
   -- Older abstracts in PubMed write a lowered or raised part in brackets.
   ('5-HT2C receptor', ARRAY['5-HT2C receptors', '5-HT(2C) receptors'], ARRAY['5-HT(2A) receptors', '5-HT2A receptors']),
@@ -725,10 +725,22 @@ BEGIN
   RETURN jsonb_set(v, '{limits,assigned_study_types}', jsonb_build_object('values', (SELECT jsonb_agg(rpad(i::text || ' ', 10 + v_rest / 30 + (i <= v_rest % 30)::int, 'k')) FROM generate_series(1, 30) i)));
 END $hlp$;
 
--- Three concepts whose terms hold p_count different characters between them.
+-- Two concepts whose terms hold p_count different characters between them.
 CREATE FUNCTION pg_temp.characters(p_count int) RETURNS jsonb LANGUAGE sql AS $hlp$
   SELECT jsonb_agg(jsonb_set(pg_temp.one_term(w.t) -> 0, '{ref}', to_jsonb('c' || w.n)) || jsonb_build_object('alternatives', jsonb_build_array(jsonb_build_object('ref', 'a' || w.n, 'text', w.t, 'match', 'words', 'relation', 'literal'))))
     FROM (SELECT i / 80 + 1 AS n, string_agg(chr(19968 + i), '' ORDER BY i) AS t FROM generate_series(0, p_count - 1) i GROUP BY i / 80) w
+$hlp$;
+
+-- A concept with letters in both cases, some of them in acronyms.
+CREATE FUNCTION pg_temp.cased() RETURNS jsonb LANGUAGE sql AS $hlp$
+  SELECT '[{"ref": "c3", "role": "require", "alternatives": [{"ref": "a3", "text": "bBcC", "match": "words", "relation": "literal"}, {"ref": "a4", "text": "B7", "match": "acronym", "relation": "literal"}, {"ref": "a5", "text": "BB", "match": "acronym", "relation": "literal"}]}]'::jsonb
+$hlp$;
+
+-- Thirteen terms with p_count characters in all.
+CREATE FUNCTION pg_temp.long(p_count int) RETURNS jsonb LANGUAGE sql AS $hlp$
+  SELECT jsonb_agg(jsonb_build_object('ref', 'c' || t.c, 'role', 'require', 'alternatives', t.v))
+    FROM (SELECT (i + 11) / 12 AS c, jsonb_agg(jsonb_build_object('ref', 'a' || i, 'text', rpad('word' || i, CASE i WHEN 13 THEN p_count - 960 ELSE 80 END, 'xy'), 'match', 'words', 'relation', 'literal')) AS v
+            FROM generate_series(1, 13) i GROUP BY 1) t
 $hlp$;
 
 CREATE TEMP TABLE bounds (n int GENERATED ALWAYS AS IDENTITY, label text, within jsonb, place text, beyond jsonb, gives text NOT NULL DEFAULT 'ok');
@@ -736,7 +748,13 @@ INSERT INTO bounds (label, within, place, beyond) VALUES
   ('6 concepts',              pg_temp.request(pg_temp.many_terms(6, 1)), 'concepts', pg_temp.request(pg_temp.many_terms(7, 1))),
   ('12 terms in a concept',   pg_temp.request(pg_temp.many_terms(1, 12)), 'concepts', pg_temp.request(pg_temp.many_terms(1, 13))),
   ('40 terms in all',         pg_temp.request(pg_temp.many_terms(5, 8)), 'concepts', pg_temp.request(pg_temp.many_terms(5, 8) || (pg_temp.many_terms(6, 1) -> 5))),
-  ('200 different characters', pg_temp.request(pg_temp.characters(200)), 'concepts', pg_temp.request(pg_temp.characters(201))),
+  ('1,000 characters in all terms', pg_temp.request(pg_temp.long(1000)), 'concepts', pg_temp.request(pg_temp.long(1001))),
+  -- Names count among them, and as the database reads them: this one sign is six letters.
+  ('1,000 characters with a name', pg_temp.request(pg_temp.long(994), '{"journals": {"names": ["㌖"]}}'), 'concepts', pg_temp.request(pg_temp.long(995), '{"journals": {"names": ["㌖"]}}')),
+  ('100 different characters', pg_temp.request(pg_temp.characters(100)), 'concepts', pg_temp.request(pg_temp.characters(101))),
+  ('100 different characters with a name', pg_temp.request(pg_temp.characters(94), '{"journals": {"names": ["㌖"]}}'), 'concepts', pg_temp.request(pg_temp.characters(95), '{"journals": {"names": ["㌖"]}}')),
+  -- A letter counts once for both its cases, and once more in an acronym, where a digit does not: b, c, 7 and the B of the acronyms are four.
+  ('100 different characters with an acronym', pg_temp.request(pg_temp.characters(96) || pg_temp.cased()), 'concepts', pg_temp.request(pg_temp.characters(97) || pg_temp.cased())),
   ('80 characters in a term', pg_temp.request(pg_temp.one_term(rpad('x', 80, 'y'))), 'concepts', pg_temp.request(pg_temp.one_term(rpad('x', 81, 'y')))),
   ('100 papers on a page',    pg_temp.request(pg_temp.one_term('ghrelin'), '{}', '{"page": {"limit": 100, "offset": 0}}'), 'page.limit', pg_temp.request(pg_temp.one_term('ghrelin'), '{}', '{"page": {"limit": 101, "offset": 0}}')),
   ('at least 1 on a page',    pg_temp.request(pg_temp.one_term('ghrelin'), '{}', '{"page": {"limit": 1, "offset": 0}}'), 'page.limit', pg_temp.request(pg_temp.one_term('ghrelin'), '{}', '{"page": {"limit": 0, "offset": 0}}')),

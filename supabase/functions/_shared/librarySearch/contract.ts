@@ -32,10 +32,11 @@ export const LIBRARY_SEARCH_VERSION = 1 as const;
 
 /**
  * Bounds on one search. Six concepts, twelve alternatives, six limits and 100
- * rows a page come from the 001A assessment. `maxAlternativesTotal` and
- * `maxCharacters` are added here: the work of a search grows with all its terms
- * and with the variety of their characters, so these two are what actually
- * bounds it (docs/ask-paperlume-search.md).
+ * rows a page come from the 001A assessment. `maxAlternativesTotal`,
+ * `maxCharactersTotal` and `maxDifferentCharacters` are added here: the work of a
+ * search grows with the number of its terms, with their length and with the
+ * variety of their characters, so these three are what actually bounds it
+ * (docs/ask-paperlume-search.md).
  */
 export const LIBRARY_SEARCH_LIMITS = Object.freeze({
   maxConcepts: 6,
@@ -45,8 +46,10 @@ export const LIBRARY_SEARCH_LIMITS = Object.freeze({
   maxTermLength: 80,
   /** Runs of letters or digits in one term: "GLP-1RA" has three. */
   maxTermParts: 10,
-  /** Different characters in all terms and names of a search together. */
-  maxCharacters: 200,
+  /** Characters in all terms and names of a search together. */
+  maxCharactersTotal: 1_000,
+  /** Different ones among them, as {@link countCharacters} tells them apart. */
+  maxDifferentCharacters: 100,
   maxLimits: 6,
   /** Papers in an explicit selection. */
   maxSelectedPapers: 500,
@@ -478,8 +481,24 @@ export function termKey(term: ProposedTerm): string {
   return `${term.match}:${key}:${finalS}`;
 }
 
-/** How many different characters the database would have to tell apart. */
-export const differentCharacters = (terms: readonly string[]) => new Set(terms.flatMap((text) => Array.from(plainTerm(text)))).size;
+/**
+ * How many characters the database would have to look for, and how many different
+ * ones it would have to tell apart: a letter once for both its cases, and once
+ * more if an acronym has it, because the case matters there.
+ */
+export function countCharacters(terms: readonly { readonly text: string; readonly match?: TermMatch }[]): { readonly total: number; readonly different: number } {
+  let total = 0;
+  const different = new Set<string>();
+  for (const { text, match } of terms) {
+    for (const character of plainTerm(text)) {
+      const lower = character.toLowerCase();
+      total += 1;
+      different.add(lower);
+      if (match === "acronym" && lower !== character.toUpperCase()) different.add(`${lower} in an acronym`);
+    }
+  }
+  return { total, different: different.size };
+}
 
 /** Collects issues while reading untrusted JSON. A reader returns `null` after reporting. */
 class Reader {

@@ -190,7 +190,7 @@ TypeScript and the database enforce the same numbers, and `contract.sql.test.ts`
 | Bound | Value |
 |---|---|
 | Concepts; terms in a concept; terms in all | 6; 12; 40 |
-| Different characters in all terms and names together | 200 |
+| Characters in all terms and names together; different ones among them | 1,000; 100 |
 | A term | 80 characters, 10 parts, at least 2 letters or digits |
 | Limits, a selection included | 6 |
 | Selected papers; ids returned | 500; 500 |
@@ -201,10 +201,12 @@ TypeScript and the database enforce the same numbers, and `contract.sql.test.ts`
 | A request | 65,536 bytes |
 | An edit | 16,384 bytes, 12 operations, 6 `unsupported` entries, 3 `questions`, 200 characters for each quoted wording |
 
-The 001A proposal had no bound on all terms together, which would have allowed 72. Two totals are added, because they are what limits the work of one search:
+The 001A proposal had no bound on all terms together, which would have allowed 72 terms of 80 characters each. Three totals are added, because they limit the work of one search:
 
 - **40 terms.** Every paper is compared with every term.
-- **200 different characters.** PostgreSQL prepares its patterns before it reads a paper, and that takes longer the more different characters they hold. With this bound removed, preparing forty terms of ten short words each took 0.1 to 0.2 seconds for 200 different characters and 1.1 to 3.1 seconds for 2,800, depending on how the terms are spread over the parts (one paper in the library, first call on a connection). Hebrew and English letters, capitals and digits together are fewer than 100.
+- **1,000 characters, 100 of them different.** PostgreSQL looks for all terms of a part at once. For one text, that takes longer the more characters these terms have, and somewhat longer the more different ones. The slowest kind of request found took 5.5 seconds on 10,000 papers with these totals, and 7.6 with 2,000 characters. With Chinese characters, which are a little faster, it took 5.1 seconds, and 6.3 with 200 different ones. These are medians of six calls, with the bounds removed for the larger requests. A statement may run for 8 seconds.
+
+A letter counts once for both its cases, and once more if an `acronym` has it, because the case matters there. English and Hebrew letters and digits together are 63, and 89 if acronyms hold every English letter. The evaluation's plans stay below all three totals: at most 36 terms, 423 characters and 47 different ones.
 
 ## 8. What it cannot answer
 
@@ -285,26 +287,30 @@ Nearly all of it comes from the alternatives a plan lists. With one term for eac
 
 ## 11. How fast it is
 
-**Setting.** A local PostgreSQL 17.6 in Docker, on an Apple M1 Pro with 10 cores and 16 GB of memory. The caller's library holds 10,000 synthetic papers, with abstracts of 1,729 characters on average and 2,530 at most. Two other accounts hold 13,000 more papers. There are 20,000 Project links and 40,000 Tag links. Every call ran as the role `authenticated` with row-level security active, on one connection: three warm-up calls, then 40 measured ones (20 for the last four rows). Until PostgreSQL's statistics know an account's new papers, it plans a search differently, so each search also ran in that state. "Right after an import" is the slowest of three such calls.
+**Setting.** A local PostgreSQL 17.6 in Docker, on an Apple M1 Pro with 10 cores and 16 GB of memory. The caller's library holds 10,000 synthetic papers, with abstracts of 1,729 characters on average and 2,530 at most. Two other accounts hold 13,000 more papers. There are about 20,000 Project links and 40,000 Tag links. Every call ran as the role `authenticated` with row-level security active, on one connection: three warm-up calls, then 40 measured ones (20 for the last three rows).
+
+PostgreSQL plans a search by its statistics, which do not know an account's papers until some time after an import. Each search therefore also ran in that state, with Project and Tag tables that had just lost nearly all of 50,000 earlier links. "Right after an import" is the slowest of three such calls.
 
 | Search | Papers found | Median | p95 | Slowest | Right after an import | Answer |
 |---|---|---|---|---|---|---|
-| No match | 0 | 179 ms | 188 ms | 194 ms | 186 ms | 0.4 KB |
-| Selective: 2 parts, 7 terms, from 2020 | 296 | 284 ms | 296 ms | 301 ms | 304 ms | 13.0 KB |
-| Broad: 1 part, with Project, Tag and keyword counts | 6,272 | 609 ms | 625 ms | 631 ms | 583 ms | 14.0 KB |
-| Complex: 3 parts and an exclusion, 3 limits, counts, 500 ids | 384 | 616 ms | 633 ms | 645 ms | 715 ms | 34.0 KB |
-| A stored keyword only | 5,576 | 231 ms | 251 ms | 266 ms | 230 ms | 9.7 KB |
-| Largest: 40 terms (12 different frequent ones), 5 limits, 100 papers a page, counts, 500 ids | 3,596 | 1659 ms | 1696 ms | 1701 ms | 1766 ms | 126.0 KB |
-| Largest: the same terms without a limit | 7,057 | 1410 ms | 1454 ms | 1484 ms | 1399 ms | 125.5 KB |
-| Awkward: 40 terms of nine common words and one that occurs nowhere | 0 | 1370 ms | 1404 ms | 1404 ms | 1393 ms | 0.9 KB |
-| Awkward: 200 different characters, 4 limits, 100 papers a page, counts, 500 ids | 2,367 | 2463 ms | 2548 ms | 2552 ms | 2485 ms | 111.3 KB |
+| No match | 0 | 182 ms | 190 ms | 198 ms | 348 ms | 0.4 KB |
+| Selective: 2 parts, 7 terms, from 2020 | 296 | 287 ms | 308 ms | 321 ms | 348 ms | 13.1 KB |
+| Broad: 1 part, with Project, Tag and keyword counts | 6,272 | 736 ms | 820 ms | 921 ms | 718 ms | 14.0 KB |
+| Complex: 3 parts and an exclusion, 3 limits, counts, 500 ids | 384 | 645 ms | 672 ms | 692 ms | 692 ms | 34.0 KB |
+| A stored keyword only | 5,576 | 248 ms | 260 ms | 262 ms | 327 ms | 9.7 KB |
+| Largest: 40 terms (12 different frequent ones), 5 limits, 100 papers a page, counts, 500 ids | 3,596 | 1762 ms | 1860 ms | 1922 ms | 1825 ms | 127.9 KB |
+| Largest: the same terms without a limit | 7,057 | 1535 ms | 1635 ms | 1657 ms | 1589 ms | 127.6 KB |
+| Slowest found: 40 terms with 1,000 characters, 100 of them different, 6 limits, 100 papers a page, counts, 500 ids | 4,410 | 5571 ms | 6082 ms | 6831 ms | 5073 ms | 90.1 KB |
 
-- **The target was 1.5 seconds at p95 for ordinary searches.** The first five rows stand for those, and all of them meet it. The last four are among the most demanding requests the bounds allow. Two of them take longer than 1.5 seconds at p95. The slowest measured call took 2.6 seconds.
-- **Totals.** No call failed. Each total was counted a second time without the search and agrees, except in the first "Largest" row, where there was no second count.
-- **Where the time goes.** In the recorded query plan of the selective search (299 ms), finding the 10,000 rows takes 10 ms, preparing each paper's text about 100 ms and comparing it about 160 ms. In the plan of the broad search (723 ms), judging every paper takes 212 ms, and counting the Projects, Tags and keywords of the 6,272 papers found about 490 ms.
-- **One planner step is switched off** in the function (`enable_memoize`). PostgreSQL would otherwise keep every paper's text as the key to a result it never needs again. The five ordinary searches took 1.2 to 1.6 times as long with it.
+- **The target was 1.5 seconds at p95 for ordinary searches.** The first five rows stand for those, and all of them meet it. The three rows with forty terms take longer: at p95 they need 1.6 to 6.1 seconds.
+- **The slowest permitted request found takes 5.6 seconds**, 6.8 at worst. It was built to be slow: its terms begin like many texts and are never found, except for one common word in each part. It is the slowest of many shapes that were tried, which does not prove that none is slower. A statement may run for 8 seconds, so on a slower database or with a larger library such a request can end with an error.
+- **Totals.** No call failed. Each total was counted a second time without the search, and agrees.
+- **Where the time goes.** In the recorded query plan of the selective search (350 ms), finding the 10,000 rows takes about 10 ms, preparing each paper's text 105 ms and comparing it 160 ms. In the plan of the broad search (921 ms), judging every paper takes about 235 ms, and counting the Projects, Tags and keywords of the 6,272 papers found about 620 ms.
+- **Two planner settings are changed** inside the function:
+  - `enable_memoize` is off. PostgreSQL would otherwise keep every paper's text as the key to a result it never needs again, and ordinary searches took 1.2 to 1.8 times as long.
+  - `enable_seqscan` is off, so every table is read through an index. When many links had been deleted and an import followed, PostgreSQL otherwise read a whole link table for each paper it had found. Broad searches with counts then took longer than the 8 seconds a statement may run.
 - **No index was added.** The answer states how many papers match each part, which needs a verdict on every paper, so an index on the text would not spare the comparison. A stored column with each paper's prepared text would shorten the preparation. It was left out because ordinary searches meet the target without it. It is the first thing to try if they no longer do.
-- **Limits.** Time grows with the library. The role may run a statement for 8 seconds; a search that reaches this ends with the error `57014`, never with part of an answer.
+- **Limits.** Time grows with the library. A search that reaches the 8 seconds ends with the error `57014`, never with part of an answer.
 - **Not measured:** the hosted database, several searches at the same time, and a cold cache.
 
 ## 12. Known limitations

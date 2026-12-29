@@ -8,7 +8,8 @@
  * searches as PostgREST would: role `authenticated`, its own token, row-level
  * security on. Every total is compared with a count made here from the
  * generated records, without the search. Each search also runs before
- * PostgreSQL's statistics know the caller's papers, as right after an import.
+ * PostgreSQL's statistics know the caller's papers, as right after an import,
+ * and with statistics of link tables that had just lost nearly all their rows.
  *
  * Needs an EMPTY local Supabase database with every migration applied. It
  * refuses a database that holds an account, commits its rows so that they can
@@ -28,7 +29,8 @@ const SAMPLES = Number(option("--samples", "20"));
 const WARM_UP = 3;
 const AFTER_IMPORT = 3;
 const OWNERS = [["be000000-0000-4000-8000-000000000001", 10_000], ["be000000-0000-4000-8000-000000000002", 10_000], ["be000000-0000-4000-8000-000000000003", 3_000]];
-const SEARCHER = OWNERS[0][0];
+const [SEARCHER, OTHER] = OWNERS.map(([id]) => id);
+const OTHERS_PROJECT = "be0000d0-0000-4000-8000-000000000000";
 
 // ── A repeatable library ───────────────────────────────────────────────────
 let seed = 20261228;
@@ -105,6 +107,8 @@ const finds = (term) => new RegExp(`(?<![\\p{L}\\p{N}])${term.split(/[ -]/).join
 const holds = (p, terms) => terms.some((term) => [p.title, p.abstract ?? "", ...p.keywords, ...p.mesh, ...p.substances].some((text) => finds(term).test(text)));
 const has = (p, headings) => headings.some((heading) => p.mesh.includes(heading));
 const childOnly = (p) => has(p, ["Child", "Adolescent"]) && !has(p, ["Adult", "Middle Aged", "Aged"]);
+/** One of the eight designs, recorded or only mentioned. No other planted word mentions one. */
+const anyDesign = (p) => (p.types ?? []).some((type) => type !== "Journal Article") || /randomized/i.test(`${p.title} ${p.abstract ?? ""}`);
 
 let ref = 0;
 const concept = (terms, role = "require", relation = "literal") =>
@@ -117,14 +121,31 @@ const FREQUENT = ["obesity", "insulin", "exercise", "weight loss", "type 2 diabe
 const project = (n) => `be0000b0-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const everyProject = Array.from({ length: 40 }, (_, i) => project(i + 1));
 const DESIGNS = ["randomized_controlled_trial", "clinical_trial", "observational_study", "systematic_review", "meta_analysis", "review", "case_report", "practice_guideline"];
-/** 192 letters with one capital each, from five alphabets: with a blank and the word obesity, the most characters a request may use. */
-const LETTERS = [[0xe0, 0x17f], [0x3b1, 0x3ff], [0x430, 0x52f], [0x561, 0x587], [0x1e00, 0x1eff]]
-  .flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => String.fromCharCode(from + i)))
-  .filter((c) => c === c.normalize("NFKC") && c === c.toLowerCase() && c !== c.toUpperCase() && c.toUpperCase().length === 1).slice(0, 192);
-let used = 0;
-const letters = () => Array.from({ length: 10 }, () => Array.from({ length: 7 }, () => LETTERS[(used += 1) % LETTERS.length]).join("")).join(" ");
 /** Six parts and forty terms: the most the contract admits. */
-const forty = (term) => Array.from({ length: 6 }, (_, i) => concept(Array.from({ length: i < 4 ? 7 : 6 }, (_, k) => term(i, k))));
+const forty = (term, sizes = [7, 7, 7, 7, 6, 6]) => sizes.map((size, i) => concept(Array.from({ length: size }, (_, k) => term(i, k, size))));
+const frequent = (i, k) => FREQUENT[(i * 2 + k) % 12];
+const holdsFrequent = (p) => [7, 7, 7, 7, 6, 6].every((size, i) => holds(p, Array.from({ length: size }, (_, k) => frequent(i, k))));
+const LONG = [...COMMON, ...VOCABULARY].filter((w) => w.length > 5).slice(0, 12);
+/**
+ * Letters that stand in no text: with the characters of LONG and "study" as many
+ * different ones as a request may use. Cherokee capitals, because letters with two
+ * cases above U+07FF take longest.
+ */
+const RARE = Array.from({ length: 100 - new Set([...LONG, "study ,"].join("")).size }, (_, i) => String.fromCodePoint(0x13a0 + i));
+/** Terms that begin like many texts and are never found: 34 of them, with six times "study" the 1,000 characters a request may use. */
+let [left, room, used] = [34, 970, 0];
+const never = () => {
+  const length = Math.ceil(room / left), start = LONG[left % 12], rest = length - start.length;
+  left -= 1; room -= length;
+  return start + Array.from({ length: rest }, (_, i) => (i === 0 ? " " : i % 4 === 0 && i < rest - 1 ? "," : RARE[(used += 1) % RARE.length])).join("");
+};
+/**
+ * The slowest permitted terms found. No paper is decided early: each term but the
+ * last of its part begins like many texts and is never found, and that last one,
+ * looked for after the others, stands in nearly every text.
+ */
+const SLOWEST = forty((i, k, size) => (k === size - 1 ? "study" : never()), [12, 12, 12, 2, 1, 1]);
+for (const part of SLOWEST) part.alternatives.at(-1).relation = "related";
 
 const QUERIES = [
   { name: "no match", ask: request([concept(["zzzquux"])]), want: () => false },
@@ -141,23 +162,23 @@ const QUERIES = [
   { name: "limits only: a stored keyword", ask: request([], { limits: { keywords: { include: ["Obesity"], match: "any", exclude: [] } } }),
     want: (p) => [...p.keywords, ...p.mesh, ...p.substances].some((entry) => entry.toLowerCase() === "obesity") },
   { name: "largest: 40 terms, 12 different frequent ones, 5 limits, 100 cards, counts, 500 ids", heavy: true,
-    ask: request(forty((i, k) => FREQUENT[(i * 2 + k) % 12]), {
+    ask: request(forty(frequent), {
       limits: {
         years: { from: 1000, to: 2100 }, indexed_age: { rule: "exclude_child_only" }, notes: { present: false },
         study_design: { designs: DESIGNS, include_unconfirmed: true },
         projects: { include: everyProject, match: "any", exclude: [] } },
-      size: 100, facets: true, ids: 500 }) },
-  { name: "largest: the same 40 terms, no limit, 100 cards, counts, 500 ids", heavy: true, ask: request(forty((i, k) => FREQUENT[(i * 2 + k) % 12]), { size: 100, facets: true, ids: 500 }),
-    want: (p) => Array.from({ length: 6 }, (_, i) => Array.from({ length: i < 4 ? 7 : 6 }, (_, k) => FREQUENT[(i * 2 + k) % 12])).every((terms) => holds(p, terms)) },
-  // The two slowest permitted requests found by trying awkward ones. In the first,
-  // every term starts to match again and again, and none ever does. In the second,
-  // PostgreSQL compiles many patterns of many different characters.
-  { name: "awkward: 40 terms of nine common words and one that occurs nowhere", heavy: true, ask: request(forty((i, k) => `${[...COMMON.slice(k, 9), ...COMMON.slice(0, k)].join(" ")} ${"abcdef"[i]}zz`)), want: () => false },
-  { name: "awkward: 200 different characters, half of the terms related, 4 limits, 100 cards, counts, 500 ids", heavy: true,
-    ask: request(forty((i, k) => (k === 0 ? "obesity" : letters())).map((c) => ({ ...c, alternatives: c.alternatives.map((a, k) => ({ ...a, relation: k % 2 ? "related" : "literal" })) })), {
-      limits: { years: { from: 1000, to: 2100 }, indexed_age: { rule: "exclude_child_only" }, notes: { present: false }, study_design: { designs: DESIGNS, include_unconfirmed: false } },
       size: 100, facets: true, ids: 500 }),
-    want: (p) => holds(p, ["obesity"]) && p.year !== null && !childOnly(p) && (p.types ?? []).some((type) => type !== "Journal Article") },
+    want: (p) => holdsFrequent(p) && p.year !== null && !childOnly(p) && anyDesign(p) },
+  { name: "largest: the same 40 terms, no limit, 100 cards, counts, 500 ids", heavy: true, ask: request(forty(frequent), { size: 100, facets: true, ids: 500 }), want: holdsFrequent },
+  { name: "slowest found: 40 terms with 1,000 characters, 100 of them different, 6 limits, 100 cards, counts, 500 ids", heavy: true,
+    ask: request(SLOWEST, {
+      limits: {
+        years: { from: 1000, to: 2100 }, indexed_age: { rule: "exclude_child_only" }, notes: { present: false },
+        study_design: { designs: DESIGNS, include_unconfirmed: true },
+        keywords: { include: [], match: "any", exclude: Array.from({ length: 100 }, (_, i) => `${i} `.padEnd(300, "nowhere ")) },
+        projects: { include: everyProject, match: "any", exclude: [] } },
+      size: 100, facets: true, ids: 500 }),
+    want: (p) => holds(p, ["study"]) && p.year !== null && !childOnly(p) && anyDesign(p) },
 ];
 
 // ── Run ────────────────────────────────────────────────────────────────────
@@ -191,8 +212,16 @@ try {
     ...OWNERS.map(([id], i) => `INSERT INTO auth.users (id, email) VALUES ('${id}', 'library-search-benchmark-${i}@example.test');`),
     `INSERT INTO public.assistant_pilot_members (user_id) VALUES ('${SEARCHER}');`,
     ...load(papers.filter((p) => p.owner !== SEARCHER)),
+    // 50,000 links of another account, and then only the last paper's. PostgreSQL now
+    // knows large tables with next to nothing in them, and may take a read of the
+    // whole table for cheaper than one by index.
+    `INSERT INTO public.projects (id, user_id, name) VALUES ('${OTHERS_PROJECT}', '${OTHER}', 'Project');`,
+    `INSERT INTO public.tags (id, user_id, name) SELECT ('be0000d0-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, '${OTHER}', 'Tag ' || g FROM generate_series(1, 4) g;`,
+    `INSERT INTO public.paper_projects (paper_id, project_id) SELECT id, '${OTHERS_PROJECT}' FROM public.papers WHERE user_id = '${OTHER}' ORDER BY id;`,
+    `INSERT INTO public.paper_tags (paper_id, tag_id) SELECT p.id, t.id FROM public.papers p, public.tags t WHERE p.user_id = '${OTHER}' ORDER BY p.id;`,
     "COMMIT;",
-    "VACUUM (ANALYZE) public.papers;",
+    ...["paper_projects", "paper_tags"].map((links) => `DELETE FROM public.${links} WHERE paper_id <> '${papers.filter((p) => p.owner === OTHER).at(-1).id}';`),
+    "VACUUM (ANALYZE) public.papers, public.paper_projects, public.paper_tags;",
   ].join("\n"));
   // The caller's papers arrive in one transaction, and the first searches run
   // before it ends, so no statistics can know them yet.
@@ -232,11 +261,11 @@ try {
     const answer = JSON.parse(answers[0].slice(6));
     const different = new Set([...answers, ...imported.answers.slice(early.from, early.to)]).size;
     if (answer.status !== "ok" || different !== 1) throw new Error(`${query.name}: status ${answer.status}, ${different} different answers`);
-    const expected = query.want ? mine.filter(query.want).length : null;
-    if (expected !== null && expected !== answer.total) wrong += 1;
+    const expected = mine.filter(query.want).length;
+    if (expected !== answer.total) wrong += 1;
     const measured = times.slice(WARM_UP);
     const ms = (value) => `${Math.round(value)} ms`;
-    console.log(`| ${[query.name, answer.total, expected ?? "not counted", ms(times[0]), ms(percentile(measured, 50)), ms(percentile(measured, 95)), ms(Math.max(...measured)), ms(Math.max(...imported.times.slice(early.from, early.to))), `${(Buffer.byteLength(answers[0]) / 1024).toFixed(1)} KB`].join(" | ")} |`);
+    console.log(`| ${[query.name, answer.total, expected, ms(times[0]), ms(percentile(measured, 50)), ms(percentile(measured, 95)), ms(Math.max(...measured)), ms(Math.max(...imported.times.slice(early.from, early.to))), `${(Buffer.byteLength(answers[0]) / 1024).toFixed(1)} KB`].join(" | ")} |`);
     if (process.argv.includes("--plans")) {
       const explained = run(["LOAD 'auto_explain';", "SET auto_explain.log_min_duration = 0;", "SET auto_explain.log_analyze = on;", "SET auto_explain.log_buffers = on;",
         "SET auto_explain.log_nested_statements = on;", "SET client_min_messages = log;", asSearcher, call(query)].join("\n"), "supabase_admin");
@@ -244,7 +273,7 @@ try {
     }
   }
   if (plans.length > 0) writeFileSync(option("--plans"), plans.join("\n\n"));
-  console.log(`\n${wrong === 0 ? "Every counted total agrees." : `${wrong} total(s) DISAGREE.`}`);
+  console.log(`\n${wrong === 0 ? "Every total agrees." : `${wrong} total(s) DISAGREE.`}`);
   if (wrong > 0) process.exitCode = 1;
 } finally {
   run(`DELETE FROM auth.users WHERE id IN (${everyone});`);

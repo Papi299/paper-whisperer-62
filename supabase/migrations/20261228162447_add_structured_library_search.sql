@@ -145,6 +145,9 @@ SET search_path = public, pg_temp
 -- it, with the paper's whole text as the key. Ordinary searches would then take
 -- 1.2 to 1.8 times as long.
 SET enable_memoize = off
+-- Every table is read through an index. Where many links were deleted, PostgreSQL
+-- could take one read of all of them for cheaper, and do it for each paper found.
+SET enable_seqscan = off
 AS $function$
 DECLARE
   -- Bounds: LIBRARY_SEARCH_LIMITS in contract.ts.
@@ -154,7 +157,8 @@ DECLARE
   c_max_alternatives_total constant int := 40;
   c_max_term_length        constant int := 80;
   c_max_term_parts         constant int := 10;
-  c_max_characters         constant int := 200;   -- different ones, in all terms and names together
+  c_max_characters_total   constant int := 1000;  -- in all terms and names together
+  c_max_different_characters constant int := 100; -- among them: a letter once for both its cases, and once more if an acronym has it
   c_max_limits             constant int := 6;
   c_max_selected_papers    constant int := 500;
   c_max_list_values        constant int := 100;
@@ -183,8 +187,12 @@ DECLARE
   c_gap constant text := E'\u0001';
   -- What may stand between the parts of a term: blanks, hyphens and dashes, a
   -- slash, apostrophes, primes and quotation marks, the Hebrew signs included,
-  -- and marks that cannot be seen, such as one for the writing direction.
-  c_soft constant text := '[-[:space:]\u2010-\u2015\u2212\u207b\u208b\u2e3a\u2e3b\ufe58\ufe63\uff0d\u05be/\u2044\u2215\uff0f''\uff07\u02bc`\u00b4"\uff02\u00ab\u00bb\u2018-\u201f\u2039\u203a\u02b9\u2032-\u2034\u05f3\u05f4\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]';
+  -- and marks that cannot be seen, such as one for the writing direction. The
+  -- blanks are those of [:space:], written out: each class that a pattern names
+  -- doubles what PostgreSQL has to keep for every character above U+07FF in it, and
+  -- a search for many of them then takes longer.
+  c_blank constant text := ' \t-\r\u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000';
+  c_soft constant text := '[-' || c_blank || '\u2010-\u2015\u2212\u207b\u208b\u2e3a\u2e3b\ufe58\ufe63\uff0d\u05be/\u2044\u2215\uff0f''\uff07\u02bc`\u00b4"\uff02\u00ab\u00bb\u2018-\u201f\u2039\u203a\u02b9\u2032-\u2034\u05f3\u05f4\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]';
   -- Replaced in a term before Unicode's normal form, which would make letters of a
   -- trademark sign and a blank of an accent typed as an apostrophe. The two after
   -- them are letters to Unicode and stand for a prime and an apostrophe in print.
@@ -202,7 +210,7 @@ DECLARE
   -- one behind a blank may hold something else: phase 3 is not "phase (3 months)".
   c_signs   constant text := '[][()]*' || c_sign;
   c_loose   constant text := replace(c_soft, '[-', '[-()\[\]');
-  c_touch   constant text := replace(c_loose, '[:space:]', '') || '*' || c_soft || '*';
+  c_touch   constant text := replace(c_loose, c_blank, '') || '*' || c_soft || '*';
   -- Only whole words count, and childrenʼs and 3ʹUTR hold the words children and
   -- UTR, although both marks are letters to Unicode. Two checks side by side: with
   -- both in one, PostgreSQL needs about ten times as long. One pair for all terms of
@@ -223,9 +231,8 @@ DECLARE
   v_bad    text;
   v_terms  jsonb;
 
-  v_bits int[]; v_patterns text[];            -- every concept
+  v_bits int[]; v_core text[]; v_related text[];   -- each concept: its own terms, and those only related to it
   v_required int; v_concept_bits int;
-  v_core text[]; v_related text[];            -- required concepts, for the ranking
   v_term_refs text[]; v_term_concepts text[]; v_term_patterns text[];
   v_author_pattern text; v_journal_pattern text;
 
@@ -504,7 +511,9 @@ BEGIN
         FROM terms t LEFT JOIN compiled c USING (source, item, position)
     )
     SELECT CASE WHEN bool_or(unsearchable) FILTER (WHERE source <> 'concept') THEN 'limits'
-                WHEN (SELECT count(DISTINCT x.ch) FROM terms t CROSS JOIN LATERAL string_to_table(t.term, NULL) AS x(ch)) > c_max_characters THEN 'concepts' END,
+                WHEN (SELECT sum(length(t.term)) FROM terms t) > c_max_characters_total
+                  OR (SELECT count(DISTINCT lower(x.ch)) + count(DISTINCT lower(x.ch)) FILTER (WHERE t.match = 'acronym' AND lower(x.ch) <> upper(x.ch))
+                        FROM terms t CROSS JOIN LATERAL string_to_table(t.term, NULL) AS x(ch)) > c_max_different_characters THEN 'concepts' END,
            jsonb_agg(ref ORDER BY item, position) FILTER (WHERE source = 'concept' AND unsearchable),
            array_agg(ref ORDER BY item, position) FILTER (WHERE source = 'concept'),
            array_agg(concept ORDER BY item, position) FILTER (WHERE source = 'concept'),
@@ -523,22 +532,21 @@ BEGIN
     RETURN jsonb_build_object('version', 1, 'status', 'unsearchable_terms', 'terms', v_terms);
   END IF;
 
-  -- One pattern for each concept, plus what the ranking needs.
+  -- Two patterns for each concept: its own terms, and those only related to it.
   WITH terms AS (
     SELECT c.n, c.v ->> 'role' = 'require' AS required, t.pattern, a.v ->> 'relation' = 'related' AS related, a.n AS position
       FROM jsonb_array_elements(p_request -> 'concepts') WITH ORDINALITY AS c(v, n)
      CROSS JOIN LATERAL jsonb_array_elements(c.v -> 'alternatives') WITH ORDINALITY AS a(v, n)
       JOIN unnest(v_term_refs, v_term_patterns) AS t(ref, pattern) ON t.ref = a.v ->> 'ref'
   ), concepts AS (
-    SELECT n, required, (1 << (n - 1)::int) AS bit, c_start || string_agg(pattern, '|' ORDER BY position) || c_end AS pattern,
+    SELECT n, required, (1 << (n - 1)::int) AS bit,
            c_start || string_agg(pattern, '|' ORDER BY position) FILTER (WHERE NOT related) || c_end AS core,
            c_start || string_agg(pattern, '|' ORDER BY position) FILTER (WHERE related) || c_end AS related
       FROM terms GROUP BY n, required
   )
-  SELECT coalesce(array_agg(bit ORDER BY n), '{}'), coalesce(array_agg(pattern ORDER BY n), '{}'),
-         coalesce(bit_or(bit) FILTER (WHERE required), 0), coalesce(bit_or(bit), 0),
-         array_agg(core ORDER BY n) FILTER (WHERE required), array_agg(related ORDER BY n) FILTER (WHERE required)
-    INTO v_bits, v_patterns, v_required, v_concept_bits, v_core, v_related
+  SELECT array_agg(bit ORDER BY n), array_agg(core ORDER BY n), array_agg(related ORDER BY n),
+         coalesce(bit_or(bit) FILTER (WHERE required), 0), coalesce(bit_or(bit), 0)
+    INTO v_bits, v_core, v_related, v_required, v_concept_bits
     FROM concepts;
 
   -- ── The other constraints ─────────────────────────────────────────────────
@@ -638,12 +646,14 @@ BEGIN
   -- index. Until PostgreSQL's statistics know an account, it expects one paper
   -- there and would compare every pair. So whether a paper's links or keywords meet
   -- a limit is looked up by its id in one JSON object. OFFSET 0 keeps a read by id
-  -- one, and lists the terms of all papers before they meet the synonyms.
+  -- one, as for the Project and Tag counts, lists the terms of all papers before they
+  -- meet the synonyms, and keeps a text from being compared again for each use of the
+  -- outcome.
   --
-  -- PostgreSQL keeps 32 compiled patterns, and the largest request uses all of
-  -- them for one paper: 6 concepts, 12 to rank them, 9 for the designs, 2 for the
-  -- ages, 2 for the names and 1 for blanks. With one more, each would be compiled
-  -- again for every paper, and the search would become several times slower.
+  -- PostgreSQL keeps 32 compiled patterns, and the largest request uses 26 for one
+  -- paper: 12 for the concepts, 9 for the designs, 2 for the ages, 2 for the names
+  -- and 1 for blanks. With more than 32, each would be compiled again for every
+  -- paper, and the search would become several times slower.
   WITH asked_designs AS MATERIALIZED (
     SELECT ARRAY(SELECT jsonb_array_elements_text(d -> 'others')) AS others, d ->> 'mention' AS mention FROM jsonb_array_elements(v_designs) AS d
   ), project_links AS MATERIALIZED (
@@ -686,12 +696,11 @@ BEGIN
            -- concept decides, then the sum over all of them.
            CASE WHEN j.fails = 0 AND v_required > 0 THEN (
              SELECT min(c.points) * 100 + sum(c.points)
-               FROM (SELECT CASE WHEN h.title + h.lists > 0 THEN h.title + h.lists
-                                 WHEN q.related IS NULL OR f.abstract ~ q.core THEN 2 ELSE 1 END AS points
-                       FROM unnest(v_core, v_related) AS q(core, related)
+               FROM (SELECT CASE WHEN h.title + h.lists > 0 THEN h.title + h.lists WHEN q.own THEN 2 ELSE 1 END AS points
+                       FROM (SELECT u.core, u.related, m.found_own & u.bit <> 0 AS own FROM unnest(v_bits, v_core, v_related) AS u(bit, core, related) WHERE v_required & u.bit <> 0) q
                       CROSS JOIN LATERAL (
-                              SELECT CASE WHEN f.title ~ q.core THEN 6 WHEN f.title ~ q.related THEN 3 ELSE 0 END AS title,
-                                     CASE WHEN f.lists ~ q.core THEN 4 WHEN f.lists ~ q.related THEN 2 ELSE 0 END AS lists OFFSET 0) h) c) END AS rank,
+                              SELECT CASE WHEN q.own AND f.title ~ q.core THEN 6 WHEN f.title ~ q.related THEN 3 ELSE 0 END AS title,
+                                     CASE WHEN q.own AND f.lists ~ q.core THEN 4 WHEN f.lists ~ q.related THEN 2 ELSE 0 END AS lists OFFSET 0) h) c) END AS rank,
            f.no_abstract, g.no_headings, CASE WHEN j.fails = 0 THEN (t.types ?| v_design_known) IS NOT TRUE END AS no_design,
            -- For the keyword counts, so that no paper is read again for them.
            CASE WHEN v_facets AND j.fails = 0 THEN l.keywords END AS keywords, CASE WHEN v_facets AND j.fails = 0 THEN l.mesh_terms END AS mesh_terms,
@@ -708,9 +717,10 @@ BEGIN
                     CASE WHEN strpos(r.raw_lists, '\') = 0 THEN r.raw_lists
                          ELSE (SELECT string_agg(e #>> '{}', c_gap) FROM jsonb_path_query(jsonb_build_array(l.keywords, l.mesh_terms, l.substances), '$[*][*]') AS e) END AS lists OFFSET 0) f
      CROSS JOIN LATERAL (SELECT f.title || c_gap || f.abstract || c_gap || f.lists AS everything OFFSET 0) w
-     CROSS JOIN LATERAL (
-             SELECT coalesce(bit_or(c.bit) FILTER (WHERE w.everything ~ c.pattern), 0) AS found
-               FROM unnest(v_bits, v_patterns) AS c(bit, pattern)) m
+     CROSS JOIN LATERAL (   -- a `related` term is looked for only where no term of the concept itself stands
+             SELECT coalesce(bit_or(c.bit) FILTER (WHERE c.how > 0), 0) AS found, coalesce(bit_or(c.bit) FILTER (WHERE c.how = 2), 0) AS found_own
+               FROM (SELECT u.bit, CASE WHEN w.everything ~ u.core THEN 2 WHEN w.everything ~ u.related THEN 1 ELSE 0 END AS how
+                       FROM unnest(v_bits, v_core, v_related) AS u(bit, core, related) OFFSET 0) c) m
      CROSS JOIN LATERAL (
              -- Older imports hold one joined string instead of a list, and rows
              -- older than 20260302150530 a copy of the ASSIGNED type in its place.
@@ -845,12 +855,14 @@ BEGIN
       'projects', (SELECT jsonb_build_object('values', coalesce(jsonb_agg(jsonb_build_object('id', v.id, 'name', left(v.name, 200), 'papers', v.papers) ORDER BY v.place) FILTER (WHERE v.place <= c_facet_values), '[]'),
                                              'omitted', greatest(count(*) - c_facet_values, 0))
                      FROM (SELECT x.id, x.name, n.papers, row_number() OVER (ORDER BY n.papers DESC, x.name, x.id) AS place
-                             FROM (SELECT l.project_id AS id, count(*) AS papers FROM ranked r JOIN public.paper_projects l ON l.paper_id = r.id GROUP BY l.project_id) n
+                             FROM (SELECT l.id, count(*) AS papers
+                                     FROM ranked r CROSS JOIN LATERAL (SELECT l.project_id AS id FROM public.paper_projects l WHERE l.paper_id = r.id OFFSET 0) l GROUP BY l.id) n
                              JOIN public.projects x ON x.id = n.id AND x.user_id = v_uid) v),
       'tags', (SELECT jsonb_build_object('values', coalesce(jsonb_agg(jsonb_build_object('id', v.id, 'name', left(v.name, 200), 'papers', v.papers) ORDER BY v.place) FILTER (WHERE v.place <= c_facet_values), '[]'),
                                          'omitted', greatest(count(*) - c_facet_values, 0))
                  FROM (SELECT x.id, x.name, n.papers, row_number() OVER (ORDER BY n.papers DESC, x.name, x.id) AS place
-                         FROM (SELECT l.tag_id AS id, count(*) AS papers FROM ranked r JOIN public.paper_tags l ON l.paper_id = r.id GROUP BY l.tag_id) n
+                         FROM (SELECT l.id, count(*) AS papers
+                                 FROM ranked r CROSS JOIN LATERAL (SELECT l.tag_id AS id FROM public.paper_tags l WHERE l.paper_id = r.id OFFSET 0) l GROUP BY l.id) n
                          JOIN public.tags x ON x.id = n.id AND x.user_id = v_uid) v),
       'keywords', (SELECT jsonb_build_object('values', coalesce(jsonb_agg(jsonb_build_object('value', v.label, 'papers', v.papers) ORDER BY v.place) FILTER (WHERE v.place <= c_facet_values), '[]'),
                                              'omitted', greatest(count(*) - c_facet_values, 0))
@@ -921,7 +933,7 @@ BEGIN
     INTO v_text FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('can_use_assistant_pilot', 'search_library_structured');
   IF v_text IS DISTINCT FROM
        'public.can_use_assistant_pilot()|boolean|f|s|postgres|{"search_path=public, pg_temp"}|{postgres=X/postgres,authenticated=X/postgres}' || E'\n'
-    || 'public.search_library_structured(jsonb)|jsonb|f|s|postgres|{"search_path=public, pg_temp",enable_memoize=off}|{postgres=X/postgres,authenticated=X/postgres}' THEN
+    || 'public.search_library_structured(jsonb)|jsonb|f|s|postgres|{"search_path=public, pg_temp",enable_memoize=off,enable_seqscan=off}|{postgres=X/postgres,authenticated=X/postgres}' THEN
     RAISE EXCEPTION E'assistant_pilot: the functions are not the reviewed two:\n%', v_text;
   END IF;
 END

@@ -120,6 +120,12 @@ describe("a wish the library cannot answer", () => {
     expect(issue(applySearchEdit(agreed, edit, { acceptUnsupported: true }))).toBe("edit.base_revision stale_revision");
   });
 
+  it("lists six such wishes at most, however many edits brought them", () => {
+    const six = applied(applySearchEdit(search, editOf(search, [], { unsupported: Array.from({ length: 6 }, () => wish) }), { acceptUnsupported: true }));
+    expect(six.plan.not_applied).toHaveLength(6);
+    expect(issue(applySearchEdit(six, editOf(six, [], { unsupported: [wish] }), { acceptUnsupported: true }))).toBe("plan.not_applied too_many");
+  });
+
   it("asks before it guesses, and applies nothing meanwhile", () => {
     const question = { kind: "projects", words: "my thesis project" };
     expect(applySearchEdit(search, { ...edit, questions: [question] }, { acceptUnsupported: true })).toEqual({ status: "clarification", questions: [question], unsupported: [wish] });
@@ -164,11 +170,22 @@ describe("edits that are refused whole", () => {
     expect(from([...add(3, 12), ...add(1, 4)]).status).toBe("applied");
     expect(issue(from([...add(3, 12), ...add(1, 5)]))).toBe("plan.concepts too_many");
     // Different characters, in the terms and in the names together.
-    const characters = (count: number) => { const all = Array.from({ length: count }, (_, i) => String.fromCodePoint(0x4e00 + i)); return [0, 80, 160].map((at) => all.slice(at, at + 80).join("")).filter(Boolean).map((text) => ({ op: "add_concept", concept: require_(term(text)) })); };
-    expect(from(characters(L.maxCharacters)).status).toBe("applied");
-    expect(issue(from(characters(L.maxCharacters + 1)))).toBe("plan.concepts too_large");
-    expect(issue(from([...characters(L.maxCharacters - 4), { op: "add_limit", limit: { kind: "authors", names: ["Cohen"] } }]))).toBe("plan.concepts too_large");
-    expect(from([...characters(L.maxCharacters - 5), { op: "add_limit", limit: { kind: "authors", names: ["Cohen"] } }]).status).toBe("applied");
+    const characters = (count: number) => { const all = Array.from({ length: count }, (_, i) => String.fromCodePoint(0x4e00 + i)); return [0, 80].map((at) => all.slice(at, at + 80).join("")).map((text) => ({ op: "add_concept", concept: require_(term(text)) })); };
+    expect(from(characters(L.maxDifferentCharacters)).status).toBe("applied");
+    expect(issue(from(characters(L.maxDifferentCharacters + 1)))).toBe("plan.concepts too_large");
+    expect(issue(from([...characters(L.maxDifferentCharacters - 4), { op: "add_limit", limit: { kind: "authors", names: ["Cohen"] } }]))).toBe("plan.concepts too_large");
+    expect(from([...characters(L.maxDifferentCharacters - 5), { op: "add_limit", limit: { kind: "authors", names: ["Cohen"] } }]).status).toBe("applied");
+    // A letter counts once for both its cases, and once more in an acronym, where a digit does not.
+    const cased = { op: "add_concept", concept: require_(term("bBcC"), term("B7", "literal", "acronym"), term("BB", "literal", "acronym")) };
+    expect(from([...characters(L.maxDifferentCharacters - 4), cased]).status).toBe("applied");
+    expect(issue(from([...characters(L.maxDifferentCharacters - 3), cased]))).toBe("plan.concepts too_large");
+    // All characters, as the database counts them: rare ones are not two, and the one sign of this journal is six.
+    const long = (count: number) => [Array.from({ length: 12 }, (_, i) => term(String.fromCodePoint(0x20000 + i).repeat(80))), [term("c".repeat(count - 960))]].map((terms) => ({ op: "add_concept", concept: require_(...terms) }));
+    const journal = { op: "add_limit", limit: { kind: "journals", names: ["\u3316"] } };
+    expect(from(long(L.maxCharactersTotal)).status).toBe("applied");
+    expect(issue(from(long(L.maxCharactersTotal + 1)))).toBe("plan.concepts too_large");
+    expect(from([...long(L.maxCharactersTotal - 6), journal]).status).toBe("applied");
+    expect(issue(from([...long(L.maxCharactersTotal - 5), journal]))).toBe("plan.concepts too_large");
     // Six limits fit, whichever container they are in.
     let full = apply(base, { op: "add_limit", limit: { kind: "notes", present: true } }, { op: "add_limit", limit: { kind: "authors", names: ["Cohen"] } }, { op: "add_limit", limit: { kind: "journals", names: ["Appetite"] } });
     for (const kind of ["projects", "tags"]) {

@@ -18,6 +18,7 @@ const concept = (...alternatives: unknown[]) => ({ role: "require", alternatives
 const edit = (operations: unknown, more: Record<string, unknown> = {}) => ({ version: 1, base_revision: 0, operations, unsupported: [], questions: [], ...more });
 const addConcept = (c: unknown) => edit([{ op: "add_concept", concept: c }]);
 const addLimit = (limit: unknown) => edit([{ op: "add_limit", limit }]);
+const quoted = (kind: string, count: number, length: number) => Array.from({ length: count }, () => ({ kind, words: "x".repeat(length) }));
 const codes = (result: Validated<unknown>) => (result.ok === true ? "accepted" : result.issues.map((issue: SearchIssue) => `${issue.path} ${issue.code}`));
 
 const UUID_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -65,6 +66,9 @@ describe("parseSearchEdit", () => {
     ["a concept without terms", addConcept(concept()), ["edit.operations[0].concept.alternatives too_few"]],
     ["too many terms", addConcept(concept(...Array.from({ length: L.maxAlternatives + 1 }, (_, i) => term(`term ${i}`)))), ["edit.operations[0].concept.alternatives too_many"]],
     ["too many operations", edit(Array.from({ length: L.maxOperations + 1 }, () => ({ op: "reset" }))), ["edit.operations too_many"]],
+    ["seven wishes it cannot search for", edit([], { unsupported: quoted("other", 7, 1) }), ["edit.unsupported too_many"]],
+    ["four questions", edit([], { questions: quoted("dates", 4, 1) }), ["edit.questions too_many"]],
+    ["a quoted wording of 201 characters", edit([], { unsupported: quoted("other", 1, 201) }), ["edit.unsupported[0].words too_long"]],
     ["an over-long term", addConcept(concept(term("x".repeat(L.maxTermLength + 1)))), ["edit.operations[0].concept.alternatives[0].text too_long"]],
     ["a control character", addConcept(concept(term("obe\u0000sity"))), ["edit.operations[0].concept.alternatives[0].text invalid_value"]],
     ["a term without letters or digits", addConcept(concept(term("%_*"))), ["edit.operations[0].concept.alternatives[0].text unsearchable_term"]],
@@ -81,6 +85,10 @@ describe("parseSearchEdit", () => {
     ["an edit that is too large", edit([{ op: "reset" }], { unsupported: [{ kind: "other", words: "x".repeat(L.maxEditBytes) }] }), ["edit too_large"]],
   ])("refuses %s", (_, input, expected) => {
     expect(codes(parseSearchEdit(input))).toEqual(expected);
+  });
+
+  it("accepts six wishes and three questions, each quoted in 200 characters", () => {
+    expect(codes(parseSearchEdit(edit([], { unsupported: quoted("other", 6, 200), questions: quoted("dates", 3, 200) })))).toBe("accepted");
   });
 
   it("accepts an edit of the largest size and refuses one byte more", () => {
