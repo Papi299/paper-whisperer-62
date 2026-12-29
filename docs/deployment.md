@@ -1840,14 +1840,16 @@ The rows sit after the seven live rows and before the two retired Claude 5.5 row
 
 **Local evidence.** `runGeminiStagingLane` in `scripts/e2e-local.mjs`, part of `npm run test:db:local` (the DB Tests workflow):
 
-- It resets once to `20261224120807`, Production's ledger head before the staging, and shows that a plain `supabase db push --dry-run` lists **both** new files. That is the reason for the push tree.
+- It resets once to `20261224120807`, Production's ledger head before the staging. From a tree that ends at the cutover, which is what the repository held then, a dry run lists **both** new files. That is the reason for the push tree. *(Until 2026-12-28 the lane read the repository folder itself, where a later migration would now be listed too.)*
 - It seeds a populated state, Flash preferences at Automatic and at manual levels included, and runs 12 refusal controls.
 - It builds the push tree through `20261224230609` (§19.3), checks that the tree holds exactly the expected files and that its dry run lists the staging alone, and pushes it with the real CLI onto the populated database. The ledger gains one row, the two staged rows are exact, and nothing else is written. A control tree through `20261224231518` dry-runs the cutover.
 - pgTAP suite `038_gemini_helium_hydrogen_catalog_staging.test.sql` (plan 66) runs against the staged state. It exists only as a checkpoint copy, under `supabase/tests/catalog_checkpoints/20261224230609/`, because a replay of `supabase/migrations/` ends cut over.
-- Last, a plain `supabase db push` from that state is refused by the Hydrogen-only cutover itself, because eight Flash preferences are saved; the ledger and the catalog stay as they were.
+- Last, a push of the tree that ends at the cutover is refused from that state by the cutover itself, because eight Flash preferences are saved; the ledger and the catalog stay as they were.
 - Both Gemini lanes (this one and §6.27's) read each dry run's JSON summary, so every dry run they read passes `--output-format json`. By default Supabase CLI 2.111.0 prints that summary only when it detects an AI coding agent in the environment; in CI it prints the text list alone.
 
 ### 6.27 `20261224231518` (the Gemini Hydrogen-only cutover, `GEMINI-HYDROGEN-ONLY-001D`) — PREPARED, NOT APPLIED; only after the Hydrogen default has passed its canary (§19.4 step 6)
+
+> **Update, 2026-12-28.** A read-only check found this version in the Production ledger (109 rows), so it is no longer pending. The text below is kept as it was written before that. The only file a push would apply now is §6.28's.
 
 **Status: PREPARED, NOT APPLIED.** The file is `supabase/migrations/20261224231518_cutover_gemini_hydrogen_only_catalog_models.sql`. It is applied only at §19.4 step 6: after the three deploys (step 2), the Hydrogen preference canary (step 3), and `GEMINI_MODEL=gemini-4-hydrogen` with its system-default canary (step 4). The system default is the environment value, not a catalog row (C34), so a cutover applied earlier would retire the Flash rows while a Flash model kept serving every request that follows the default. Since the staging is applied, this is the only pending migration, and a plain `supabase db push` applies it.
 
@@ -1893,7 +1895,7 @@ It moves no preference and deletes no row. The result is eleven rows, four of th
 
 **Reversal.** The reviewed way back is `supabase/rollbacks/20261224231518_reverse_gemini_hydrogen_only_catalog_cutover.sql`. It is not a migration, it never re-opens Helium, and it runs only on a separate decision (§19.6).
 
-**Local evidence.** `runGeminiCutoverLane` in `scripts/e2e-local.mjs` resets once to `20261224230609`, where a plain `supabase db push --dry-run` lists the cutover alone. It seeds a populated state: no Flash or Helium preference, operator-written canary preferences on the staged Hydrogen row, preferences on the other models, entitlements, counters, a credit, internal access, a paper with a Project and a Tag, and telemetry events. Then it runs:
+**Local evidence.** `runGeminiCutoverLane` in `scripts/e2e-local.mjs` resets once to `20261224230609`, where a dry run from a tree that ends at the cutover lists it alone. It seeds a populated state: no Flash or Helium preference, operator-written canary preferences on the staged Hydrogen row, preferences on the other models, entitlements, counters, a credit, internal access, a paper with a Project and a Tag, and telemetry events. Then it runs:
 
 - the reverse artifact on that staged state, refused because the ledger does not record the cutover;
 - the forward refusal and rollback controls, most inside a psql transaction that never commits, a Helium preference and the abandoned two-model state among them;
@@ -1901,6 +1903,55 @@ It moves no preference and deletes no row. The result is eleven rows, four of th
 - the reversal controls, a Helium preference among them, then the reverse artifact run the way an operator runs it, raced by more callers: it moves every Hydrogen preference to 3.8 Flash with its level and leaves Helium retired. `supabase/tests/rollback_checks/20261224231518_gemini_cutover_reversed.test.sql` then checks the reversed state.
 
 The eleven live suites that pin the catalog (`011`, `012`, `016`, `018`, `019`, `028`, `029`, `034`, `035`, `036` and `037`) now expect the Hydrogen-only head, and so does `runCatalogCutoverLane`. Suite `037` as it stood at `67c43e14` is frozen under `supabase/tests/catalog_checkpoints/20261224120807/`, pinned by SHA-256, and `runClaude56CutoverLane` runs that copy. No checkpoint copy changed. The lane has no CI result recorded yet (§19.8).
+
+### 6.28 `20261228162447` (Ask PaperLume: structured library search and the tester table, C65) — PREPARED, NOT APPLIED
+
+**What it does.** One additive transaction: the table `assistant_pilot_members`, created empty, and the functions `can_use_assistant_pilot()` and `search_library_structured(jsonb)`. No existing object or row changes. What the search does is in [ask-paperlume-search.md](ask-paperlume-search.md).
+
+**No ordering constraint.** Nothing in the app and no Edge Function calls either function yet. The service and the interface that will do so come later, and must follow this migration.
+
+**Locks.** On Supabase, a `CREATE POLICY` run by `postgres` takes ACCESS EXCLUSIVE locks on the auth, storage and realtime tables named in `supautils.policy_grants` (23 tables on the local stack) and keeps them until the transaction ends. Every migration that creates a policy does this. A sign-in waits for that moment; measured locally, it lasts about 10 ms. The file waits at most 500 ms for a lock. That is shorter than PostgreSQL's deadlock check (1 s), so when the file and a sign-in wait for each other, the file gives way: it fails with `55P03` and changes nothing. Apply it at a quiet moment. If it gives way, read the ledger and decide on a new attempt.
+
+**Before.** Each step from here on needs its own authorization.
+
+1. Read the ledger again. On 2026-12-28 a read-only check found 109 rows, `20261224231518` included. Confirm that neither the table nor the functions exist, and that `SHOW deadlock_timeout` is 1 s (see Locks).
+2. From a checkout of the merge, `supabase db push --linked --dry-run` must list exactly `20261228162447_add_structured_library_search.sql`. Anything else means stop.
+
+**Apply.** One `supabase db push --linked --yes`, never retried automatically. The file refuses to commit if the table, its policy, its grants or the functions are not the reviewed ones.
+
+**After.** Read-only: ledger 110; the table empty, with row-level security enabled and forced and `authenticated` holding `SELECT` alone; both functions `SECURITY INVOKER` and executable by `authenticated` alone. Then two calls through the Data API, `POST /rest/v1/rpc/search_library_structured`, each with the account's own session and this body:
+
+```json
+{ "p_request": { "version": 1, "scope": { "kind": "library" }, "concepts": [],
+  "limits": { "years": { "from": 2020, "to": 2024 } },
+  "page": { "limit": 1, "offset": 0 }, "include": { "facets": false, "ordered_ids": 0 } } }
+```
+
+As the owner, `total` must equal the dashboard's count for those years. As an account that is neither owner nor tester, the call must fail with `42501 assistant_pilot_not_enabled`.
+
+**Enrolling a tester.** Last of all: a row admits the account at once to everything that asks `can_use_assistant_pilot()`, the later service included. An operator runs one statement in the SQL editor for each approved account:
+
+```sql
+INSERT INTO public.assistant_pilot_members (user_id)
+SELECT id FROM auth.users WHERE email = '<approved address, in lower case>'
+RETURNING user_id;
+```
+
+It must return exactly one row. No row means that no account has this address, and nothing was changed. An error `23505` means that the account is enrolled already. This changes no role, entitlement or quota. The owner needs no row.
+
+**Revoking a tester.**
+
+```sql
+DELETE FROM public.assistant_pilot_members
+WHERE user_id = (SELECT id FROM auth.users WHERE email = '<address, in lower case>')
+RETURNING user_id;
+```
+
+It must return exactly one row, and works from the tester's next call. Deleting an account removes its row.
+
+**Rollback.** Forward only. First withdraw whatever calls the search, then delete the tester rows, then apply a new reviewed migration that drops the two functions and the table. Nothing else refers to them, and no user data depends on them. To pause only the testers, delete their rows; the owner keeps access.
+
+**Local evidence.** `runLibrarySearchUpgradeLane` in `scripts/e2e-local.mjs`, part of `npm run test:db:local`, resets once to `20261224231518`, seeds four accounts with papers and pushes from a tree that ends at this version. The dry run lists this file alone, the ledger gains one row, exactly the expected objects appear, and nothing else in `public`, no policy elsewhere and no account changes. The owner and an enrolled tester find only their own paper; a manager, an ordinary user and a revoked tester are refused. The result equals a clean replay to the same version. Suites `040` and `041` run separately, on the full replay.
 
 ## 7. Edge Function deployment
 
@@ -3847,6 +3898,8 @@ Every 100 input tokens over 2,500 add $0.0002 for A and $0.0004 for B at list pr
 > - **The owner decided (C64):** roll out Gemini Hydrogen alone, as the system default; retire the four Flash rows; abandon Gemini Helium, which is retired in place at 170 and is never offered or used as a fallback.
 >
 > **What remains is a plan.** `GEMINI-HYDROGEN-ONLY-001D` prepares the Hydrogen-only cutover (§6.27), its reverse (§19.6) and the `gemini-4-hydrogen` fallback (§19.1). None of it is applied or deployed. Each step of §19.4 needs its own authorization, and a failed step stops the rollout. Production as `001C` read it (13:33–13:41Z): ledger 108, with `20261224231518` not recorded; 11 catalog rows, 7 selectable (the four Flash rows, Claude Sonnet 5.6, Claude Opus 5.6 and GPT-6.2 Sol); v40, v25 and v12; `GEMINI_MODEL` = `gemini-3.5-flash`; no saved preference on a Google model; billing not enabled (an indirect reading).
+>
+> **Update, 2026-12-28.** A read-only check found `20261224231518` in the Production ledger (109 rows), so the cutover is no longer pending. This section is kept as it was written before that. In particular, a plain dry run no longer lists exactly the cutover, as §19.3 and §19.4 say: it lists §6.28's file.
 >
 > *History: the abandoned two-model plan.* `GEMINI-MODEL-UPGRADE-001A` planned one cutover that opened Gemini Helium at 10 and Gemini Hydrogen at 20, with Helium as the system default. That file was never applied anywhere persistent, and on 2026-12-25 the Hydrogen-only file replaced it under the same version (§6.27).
 

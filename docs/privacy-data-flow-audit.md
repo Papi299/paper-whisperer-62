@@ -2240,3 +2240,27 @@ Either would need the owner's approval of the exact wording, a new effective dat
 - ❌ Legal review or approval of anything here, including the optional wording — **not claimed**.
 - ❌ That Google's terms are a standing guarantee — **not claimed**. `001B` and `001C` re-read them on 2026-12-25 and found the pages read on 2026-12-24 unchanged; re-read them again before the Hydrogen rollout ([deployment.md](deployment.md) §19.4 step 2).
 - ❌ Any PaperLume arrangement with Google, such as billing, zero data retention or data residency — **not claimed**. Billing is not enabled (read-only probe, 23:00Z on 2026-12-24; still not enabled by the indirect readings of 2026-12-25); no zero data retention or data-residency arrangement was verified.
+
+## 40. Addendum — 2026-12-28 — Ask PaperLume: structured library search and the tester table (`PAPERLUME-AI-RESEARCH-ASSISTANT-001B`; prepared, not applied)
+
+**Scope.** This pull request adds a search over the user's own library and a table of approved testers (C65). It adds no AI request, no provider and no new recipient, and nothing in the app calls the search yet. The later pull request that sends a conversation to a provider needs its own addendum before it ships.
+
+**New user-scoped table, for the §5 inventory: `assistant_pilot_members`** — `user_id`, `created_at`. A row says that the operator approved this account as an internal tester. It holds no reason, no address and no free text.
+
+**Access:** an account can read its own row and nobody else's, and no client role can write. `anon`, `PUBLIC` and `service_role` hold nothing. An operator adds and removes rows ([deployment.md](deployment.md) §6.28).
+
+**Retention:** until the operator removes the row or the account is deleted. `user_id` is `ON DELETE CASCADE` from `auth.users`, pinned by `supabase/tests/database/008_account_deletion_cascade.test.sql`.
+
+**Account export:** excluded, on the same ground as `internal_user_access` (`ACCOUNT_EXPORT_EXCLUDED_TABLES`): it is authorization data that the user did not write. **Exclusion from the archive is not exclusion from deletion or privacy accounting** — it is user-scoped state, it is inventoried here, and it cascades with the account.
+
+**What a search reads and returns.** The function receives the user's words and filters. It reads that user's papers, Projects, Tags, the links between them and the synonym pool, and returns counts, short card data and, on request, Project and Tag names and keywords. It stores nothing. An abstract is searched but never returned. A private note is neither searched nor returned; only whether one exists can be a filter. Another account's ids get the same answer as invented ones.
+
+**Prepared for the later AI step.** The search state keeps what was typed apart from what was picked in the library. `modelContext`, the part meant for a prompt, has no Project or Tag name, stored keyword, id or text from a paper.
+
+The published Privacy Policy is unchanged by this addendum.
+
+### 40.1 What this addendum does NOT claim
+
+- ❌ That the later assistant sends no personal data to a provider — **not claimed**. The words a user types would go to the chosen provider, and the user must be told so first.
+- ❌ That search words never reach a log of the hosting platform — **not claimed**; it was not checked.
+- ❌ Legal review or approval of anything here — **not claimed**.
