@@ -19,6 +19,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readSearchAnswer } from "../../supabase/functions/_shared/librarySearch/answer.ts";
 import { applySearchEdit, createSearch, setLocalLimit, toSearchRequest } from "../../supabase/functions/_shared/librarySearch/state.ts";
 import { average, cohensKappa, orderAt10, questionMetrics, RELEVANT_FROM } from "../lib/retrieval-metrics.mjs";
 import { actAs, jsonLiteral, literal, localDatabase } from "./local-database.mjs";
@@ -153,16 +154,22 @@ const answers = new Map(lines.filter((line) => line.startsWith("{")).map((line) 
 const rows = prepared.map(({ question, edit, asWritten, request, typed }) => {
   const raw = answers.get(question.id);
   if (!raw) throw new Error(`${question.id}: the database gave no answer`);
-  if (request !== null && raw.answer.status !== "ok") throw new Error(`${question.id}: the search answered ${raw.answer.status}`);
   const keys = (ids) => ids.map((uuid) => keyOf.get(uuid));
-  const ranked = request === null ? [] : keys(raw.answer.ordered_ids.ids);
-  if (request !== null && ranked.length !== raw.answer.total) throw new Error(`${question.id}: ${ranked.length} ids for a total of ${raw.answer.total}`);
+  /** The papers of an answer, read as the application reads it. */
+  const papersOf = (value) => {
+    if (value === null) return [];
+    const answer = readSearchAnswer(value);
+    if (answer?.status !== "ok") throw new Error(`${question.id}: ${answer === null ? "the answer does not fit the contract" : `the search answered ${answer.status}`}`);
+    if (answer.ordered_ids?.omitted !== 0) throw new Error(`${question.id}: the list of papers is not complete`);
+    return keys(answer.ordered_ids.ids);
+  };
+  const ranked = papersOf(raw.answer);
   const limited = (ids) => keys(ids).filter((key) => meetsLimits(records.find((record) => record.key === key), question.limits));
   return {
     id: question.id, category: question.category, question: question.question, asWritten, typed,
     asksFor: edit.questions.map(({ kind }) => kind), unsupported: edit.unsupported.map(({ kind }) => kind),
     ...questionMetrics(ranked, question.labels), ranked, sorted: orderAt10(ranked, question.labels),
-    bare: questionMetrics(raw.bare === null ? [] : keys(raw.bare.ordered_ids.ids), question.labels),
+    bare: questionMetrics(papersOf(raw.bare), question.labels),
     outsideLimits: ranked.filter((key) => !meetsLimits(records.find((record) => record.key === key), question.limits)),
     notRelevant: ranked.filter((key) => (question.labels[key] ?? 0) < 1),
     // Today's search has no such limits as a design or an age heading, so its results are given the limits for free.

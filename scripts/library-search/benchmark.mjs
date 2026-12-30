@@ -2,7 +2,7 @@
  * Timing of the structured library search on a large synthetic library
  * (PAPERLUME-AI-RESEARCH-ASSISTANT-001B).
  *
- *   node scripts/library-search/benchmark.mjs [--samples <n>] [--plans <file>]
+ *   node scripts/library-search/benchmark.mjs [--samples <n>] [--numbers] [--plans <file>]
  *
  * One account owns 10,000 papers, two more own 10,000 and 3,000. The first
  * searches as PostgREST would: role `authenticated`, its own token, row-level
@@ -10,17 +10,21 @@
  * generated records, without the search. Each search also runs before
  * PostgreSQL's statistics know the caller's papers, as right after an import,
  * and with statistics of link tables that had just lost nearly all their rows.
+ * With --numbers, every abstract also holds 15 to 30 values, and one more search
+ * asks for some of them.
  *
- * Needs an EMPTY local Supabase database with every migration applied. It
- * refuses a database that holds an account, commits its rows so that they can
- * be vacuumed and analyzed like stored data, and deletes its accounts, and with
- * them every row, when it ends. Not part of CI: a shared runner's timings say
- * little.
+ * Needs an EMPTY local Supabase database with every migration applied, and Node
+ * 22.18 or later. It refuses a database that holds an account, commits its rows so
+ * that they can be vacuumed and analyzed like stored data, and deletes its
+ * accounts, and with them every row, when it ends. Not part of CI: a shared
+ * runner's timings say little. No time limit is in effect: psql takes the role
+ * without the settings that a login or the Data API would give it.
  */
 
 import { writeFileSync } from "node:fs";
 import os from "node:os";
 
+import { readSearchAnswer } from "../../supabase/functions/_shared/librarySearch/answer.ts";
 import { percentile } from "../lib/retrieval-metrics.mjs";
 import { jsonLiteral, literal, localDatabase } from "./local-database.mjs";
 
@@ -72,6 +76,10 @@ const TOPICS = Object.entries({
   appetite: 0.08, hunger: 0.05, satiety: 0.04, "food intake": 0.06, "energy intake": 0.05, obesity: 0.35, overweight: 0.15, exercise: 0.2,
   "physical activity": 0.12, randomized: 0.2, insulin: 0.25, "type 2 diabetes": 0.2, "weight loss": 0.2, metformin: 0.05, ghrelin: 0.03,
 });
+/** Values for --numbers, with and without blanks and brackets, as abstracts print them. Each ends with a word, so that none runs into the next one. */
+const VALUES = process.argv.includes("--numbers") ? [
+  "2.5 mg", "5 mg", "2\u20135 mg", "10 mg", "(0.5 mg) dose", "500 kcal", "1,500 kcal", "HbA1c > 7% before", "HbA1c < 7% after", "BMI \u2265 30 kg", "30\u201335 kg", "p<0.05 for both",
+  "p = 0.01 for one", "HR 2.1 (1.2\u20133.4) here", "10 \u00b1 3 points", "\u22122.3 points", "(n=120) adults", "65+ years", "18 years", "12 weeks", "1:2 ratio", "100 nM"] : [];
 const HEADINGS = ["Humans", "Male", "Female", "Adult", "Middle Aged", "Aged", "Child", "Adolescent", "Obesity", "Appetite", "Hunger", "Exercise",
   "Diabetes Mellitus, Type 2", "Glucagon-Like Peptide-1 Receptor Agonists", "Weight Loss", "Energy Intake", "Body Mass Index", "Treatment Outcome", "Blood Glucose"];
 const RARE_HEADINGS = VOCABULARY.slice(2_000, 5_000).map(capital);
@@ -85,6 +93,8 @@ function paper(owner, n) {
   // About 230 words on average, as in PubMed; six in a hundred have no abstract.
   const body = words(between(140, 320));
   for (const topic of planted) for (let i = between(1, 3); i > 0; i -= 1) body.splice(below(body.length), 0, topic);
+  const values = Array.from({ length: VALUES.length && between(15, 30) }, () => pick(VALUES));
+  for (const value of values) body.splice(below(body.length), 0, value);
   return {
     id: `be0000${OWNERS.findIndex(([id]) => id === owner) + 1}0-0000-4000-8000-${String(n).padStart(12, "0")}`,
     owner,
@@ -94,6 +104,7 @@ function paper(owner, n) {
     year: random() < 0.02 ? null : between(1990, 2026),
     journal: pick(["Obesity (Silver Spring, Md.)", "Appetite", "Nutrients", "Diabetes Care", "The Lancet"]),
     abstract: random() < 0.06 ? null : body.map((w, i) => (i % 18 === 17 ? `${w}.` : w)).join(" "),
+    values,
     keywords: [...sample(planted, 4), ...sample(RARE_HEADINGS, 2)],
     mesh: random() < 0.15 ? [] : [...sample(HEADINGS, between(5, 9)), ...sample(RARE_HEADINGS, 4)],
     substances: sample(SUBSTANCES, below(4)),
@@ -107,6 +118,7 @@ const finds = (term) => new RegExp(`(?<![\\p{L}\\p{N}])${term.split(/[ -]/).join
 const holds = (p, terms) => terms.some((term) => [p.title, p.abstract ?? "", ...p.keywords, ...p.mesh, ...p.substances].some((text) => finds(term).test(text)));
 const has = (p, headings) => headings.some((heading) => p.mesh.includes(heading));
 const childOnly = (p) => has(p, ["Child", "Adolescent"]) && !has(p, ["Adult", "Middle Aged", "Aged"]);
+const holdsValue = (p, values) => p.abstract !== null && values.some((value) => p.values.includes(value));
 /** One of the eight designs, recorded or only mentioned. No other planted word mentions one. */
 const anyDesign = (p) => (p.types ?? []).some((type) => type !== "Journal Article") || /randomized/i.test(`${p.title} ${p.abstract ?? ""}`);
 
@@ -139,18 +151,33 @@ const RARE = Array.from({ length: 100 - new Set([...LONG, ","].join("")).size },
  * excluded, so every paper that meets the limits is also counted.
  */
 let used = 0;
-const never = (start) => {
-  const rest = 25 - start.length;
-  return start + Array.from({ length: rest }, (_, i) => (i % 2 === 0 && i < rest - 1 ? "," : RARE[(used += 1) % RARE.length])).join("");
+const never = (start, end, letters) => {
+  const rest = 25 - start.length - end.length;
+  return start + Array.from({ length: rest }, (_, i) => (i % 2 === 0 && i < rest - 1 ? "," : letters[(used += 1) % letters.length])).join("") + end;
 };
-const SLOWEST = [12, 12, 12, 4].map((size) => concept(LONG.slice(0, size).map(never), "exclude"));
+const slowest = (end, letters, first = []) => [12, 12, 12, 4].map((size) => concept(LONG.slice(0, size).map((start, i) => first[i] ?? never(start, end, letters)), "exclude"));
+const SLOWEST = slowest("", RARE);
+/**
+ * The same with a number, because what stands around a number is checked. With
+ * --numbers each part begins with terms that stand in most texts, but only inside other
+ * values: 05, 01, 35 kg, 3.4 and 2.3, or the first four where a part has no more. Every
+ * new character takes the place of a letter.
+ */
+const INSIDE_OTHERS = VALUES.length ? ["05", "01", "35 kg", "3.4", "2.3"] : [];
+const SLOWEST_NUMBER = slowest(",5", RARE.slice(new Set([...INSIDE_OTHERS.join(""), "5"].filter((c) => !LONG.join("").includes(c))).size), INSIDE_OTHERS);
 /** 100 stored keywords to have and 100 not to have. Most are as long as they may be and in no paper. */
 const nowhere = (from, count) => Array.from({ length: count }, (_, i) => `${from + i} `.padEnd(300, "nowhere "));
 const KNOWN = [...new Set([...HEADINGS, ...SUBSTANCES])];
 const KEYWORDS = { include: [...KNOWN, ...nowhere(100, 100 - KNOWN.length)], match: "any", exclude: nowhere(0, 100) };
+const SIX_LIMITS = {
+  years: { from: 1000, to: 2100 }, indexed_age: { rule: "exclude_child_only" }, notes: { present: false },
+  study_design: { designs: DESIGNS, include_unconfirmed: true }, keywords: KEYWORDS, projects: { include: everyProject, match: "any", exclude: [] } };
 const holdsKnown = (p) => [...p.keywords, ...p.mesh, ...p.substances].some((entry) => KNOWN.some((keyword) => keyword.toLowerCase() === entry.toLowerCase()));
+const meetsSixLimits = (p) => holdsKnown(p) && p.year !== null && !childOnly(p) && anyDesign(p);
 
 const QUERIES = [
+  ...(VALUES.length ? [{ name: "doses and comparisons: 3 parts, 7 terms", ask: request([concept(DRUG), concept(["5 mg", "10 mg"]), concept(["HbA1c > 7%", "BMI \u2265 30"])]),
+    want: (p) => holds(p, DRUG) && holdsValue(p, ["5 mg", "10 mg"]) && holdsValue(p, ["HbA1c > 7% before", "BMI \u2265 30 kg"]) }] : []),
   { name: "no match", ask: request([concept(["zzzquux"])]), want: () => false },
   { name: "selective: 2 parts, 7 terms, from 2020", ask: request([concept(DRUG), concept(HUNGER)], { limits: { years: { from: 2020, to: null } } }),
     want: (p) => holds(p, DRUG) && holds(p, HUNGER) && p.year !== null && p.year >= 2020 },
@@ -174,14 +201,9 @@ const QUERIES = [
     want: (p) => holdsFrequent(p) && p.year !== null && !childOnly(p) && anyDesign(p) },
   { name: "largest: the same 40 terms, no limit, 100 cards, counts, 500 ids", heavy: true, ask: request(forty(frequent), { size: 100, facets: true, ids: 500 }), want: holdsFrequent },
   { name: "slowest found: 40 terms with 1,000 characters, 100 of them different, 6 limits with 200 stored keywords, 100 cards, counts, 500 ids", heavy: true,
-    ask: request(SLOWEST, {
-      limits: {
-        years: { from: 1000, to: 2100 }, indexed_age: { rule: "exclude_child_only" }, notes: { present: false },
-        study_design: { designs: DESIGNS, include_unconfirmed: true },
-        keywords: KEYWORDS,
-        projects: { include: everyProject, match: "any", exclude: [] } },
-      size: 100, facets: true, ids: 500 }),
-    want: (p) => holdsKnown(p) && p.year !== null && !childOnly(p) && anyDesign(p) },
+    ask: request(SLOWEST, { limits: SIX_LIMITS, size: 100, facets: true, ids: 500 }), want: meetsSixLimits },
+  { name: `slowest found with numbers: the same, with a 5 at the end of each term${VALUES.length ? ", and up to five in each part that stand only inside other values" : ""}`, heavy: true,
+    ask: request(SLOWEST_NUMBER, { limits: SIX_LIMITS, size: 100, facets: true, ids: 500 }), want: meetsSixLimits },
 ];
 
 // ── Run ────────────────────────────────────────────────────────────────────
@@ -261,9 +283,9 @@ try {
     const samples = query.heavy ? Math.ceil(SAMPLES / 2) : SAMPLES;
     const { answers, times } = measuredIn(run([asSearcher, "\\timing on", ...Array(WARM_UP + samples).fill(call(query))].join("\n")).lines, WARM_UP + samples);
     const early = { from: position * AFTER_IMPORT, to: (position + 1) * AFTER_IMPORT };
-    const answer = JSON.parse(answers[0].slice(6));
+    const answer = readSearchAnswer(JSON.parse(answers[0].slice(6)));
     const different = new Set([...answers, ...imported.answers.slice(early.from, early.to)]).size;
-    if (answer.status !== "ok" || different !== 1) throw new Error(`${query.name}: status ${answer.status}, ${different} different answers`);
+    if (answer?.status !== "ok" || different !== 1) throw new Error(`${query.name}: ${answer === null ? "the answer does not fit the contract" : `status ${answer.status}`}, ${different} different answers`);
     const expected = mine.filter(query.want).length;
     if (expected !== answer.total) wrong += 1;
     const measured = times.slice(WARM_UP);

@@ -7,7 +7,8 @@
 --   2. the access matrix: the owner by role, a tester by membership, and nobody
 --      else, a manager included; every refusal has a fixed message and comes
 --      before the request is read;
---   3. missing or inconsistent role evidence answers no;
+--   3. missing or inconsistent role evidence denies the owner, but never an
+--      enrolled tester;
 --   4. nobody can enroll themselves, change a membership or read the roster,
 --      and RLS still refuses when a table grant is widened by mistake;
 --   5. two testers with the same titles, terms, keywords and names of Projects
@@ -62,7 +63,7 @@ CREATE FUNCTION pg_temp.ask(p_term text, p_change jsonb DEFAULT '{}') RETURNS te
 $hlp$;
 
 -- ── Fixtures ────────────────────────────────────────────────────────────────
-SELECT plan(40);
+SELECT plan(41);
 
 -- Before anything is enrolled here.
 SELECT is((SELECT count(*)::int FROM public.assistant_pilot_members), 0, 'the migration enrolled nobody');
@@ -133,9 +134,9 @@ SELECT is(pg_temp.run_as(r, pg_temp.id('tester A'), 'SELECT public.can_use_assis
   FROM unnest(ARRAY['anon', 'service_role']) r;
 
 -- ══ 3. Missing or inconsistent evidence ═════════════════════════════════════
--- Each case replaces the role projection inside a subtransaction, asks as the
--- owner, and rolls the replacement back.
-CREATE FUNCTION pg_temp.eligible_given(p_rows text) RETURNS text LANGUAGE plpgsql AS $hlp$
+-- Each case replaces the role projection inside a subtransaction, asks as one
+-- person, and rolls the replacement back.
+CREATE FUNCTION pg_temp.eligible_given(p_who text, p_rows text) RETURNS text LANGUAGE plpgsql AS $hlp$
 DECLARE v text;
 BEGIN
   BEGIN
@@ -145,23 +146,29 @@ BEGIN
                     premium_taxonomy_enabled boolean, labs_team_enabled boolean, can_select_ai_model boolean)
       LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp
       AS $f$ SELECT r.role, r.is_internal, true, true, 'max', 'active', true, true, true FROM (%s) AS r(role, is_internal) $f$ $sql$, p_rows);
-    v := pg_temp.run_as('authenticated', pg_temp.id('owner'), 'SELECT public.can_use_assistant_pilot()::text');
+    v := pg_temp.run_as('authenticated', pg_temp.id(p_who), 'SELECT public.can_use_assistant_pilot()::text');
     RAISE EXCEPTION USING ERRCODE = 'P0999';
   EXCEPTION WHEN SQLSTATE 'P0999' THEN
     RETURN v;
   END;
 END $hlp$;
+CREATE TEMP TABLE evidence (n int, label text, rows text);
+INSERT INTO evidence VALUES
+  (1, 'owner and internal',  $$SELECT 'owner'::text, true$$),
+  (2, 'not internal',        $$SELECT 'owner'::text, false$$),
+  (3, 'internal unknown',    $$SELECT 'owner'::text, NULL::boolean$$),
+  (4, 'role unknown',        $$SELECT NULL::text, true$$),
+  (5, 'manager',             $$SELECT 'manager'::text, true$$),
+  (6, 'no row',              $$SELECT 'owner'::text, true WHERE false$$),
+  (7, 'two rows',            $$VALUES ('owner'::text, true), ('owner', true)$$);
 SELECT is(
-  (SELECT string_agg(label || ': ' || pg_temp.eligible_given(rows), ', ' ORDER BY n) FROM (VALUES
-     (1, 'owner and internal',  $$SELECT 'owner'::text, true$$),
-     (2, 'not internal',        $$SELECT 'owner'::text, false$$),
-     (3, 'internal unknown',    $$SELECT 'owner'::text, NULL::boolean$$),
-     (4, 'role unknown',        $$SELECT NULL::text, true$$),
-     (5, 'manager',             $$SELECT 'manager'::text, true$$),
-     (6, 'no row',              $$SELECT 'owner'::text, true WHERE false$$),
-     (7, 'two rows',            $$VALUES ('owner'::text, true), ('owner', true)$$)) AS c(n, label, rows)),
+  (SELECT string_agg(label || ': ' || pg_temp.eligible_given('owner', rows), ', ' ORDER BY n) FROM evidence),
   'owner and internal: true, not internal: false, internal unknown: false, role unknown: false, manager: false, no row: false, two rows: false',
   'the owner qualifies only on one complete and consistent role row');
+SELECT is(
+  (SELECT string_agg(label || ': ' || pg_temp.eligible_given('tester A', rows), ', ' ORDER BY n) FROM evidence),
+  'owner and internal: true, not internal: true, internal unknown: true, role unknown: true, manager: true, no row: true, two rows: true',
+  'an enrolled tester qualifies through the membership alone: no role evidence, however inconsistent, takes that away');
 SELECT is(pg_temp.run_as('authenticated', pg_temp.id('owner'), 'SELECT public.can_use_assistant_pilot()::text'), 'true',
   'control: every replacement was rolled back, and the owner is eligible again');
 
