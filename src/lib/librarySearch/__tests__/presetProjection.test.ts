@@ -37,10 +37,10 @@ const summary = (projection: ReturnType<typeof projectToPreset>) => projection.c
 describe("projectToPreset", () => {
   it("keeps years, notes, Projects, Tags, one keyword and a whole study-type group exactly", () => {
     const projection = project(
-      [limit({ kind: "years", from: 2018, to: null }), limit({ kind: "notes", present: false })],
+      [limit({ kind: "years", from: 2018, to: 2022 }), limit({ kind: "notes", present: false })],
       [
         { kind: "projects", include: [PROJECT, OTHER], match: "all", exclude: [] },
-        { kind: "tags", include: [OTHER], match: "any", exclude: [] },
+        { kind: "tags", include: [OTHER, PROJECT], match: "all", exclude: [] },
         { kind: "keywords", include: ["Obesity"], match: "any", exclude: [] },
         { kind: "assigned_study_types", group: "Reviews", values: ["Review", "Systematic Review"] },
       ],
@@ -49,19 +49,67 @@ describe("projectToPreset", () => {
       version: 3,
       searchQuery: "",
       yearFrom: "2018",
-      yearTo: "",
+      yearTo: "2022",
       studyType: "Reviews",
       notesPresence: "none",
       selectedKeywords: ["Obesity"],
       selectedProjectIds: [PROJECT, OTHER],
-      selectedTagIds: [OTHER],
+      selectedTagIds: [OTHER, PROJECT],
       projectMatchMode: "all",
-      tagMatchMode: "any",
+      tagMatchMode: "all",
     });
     expect(summary(projection)).toEqual(["projects exact", "tags exact", "keywords exact", "assigned_study_types exact", "years exact", "notes exact"]);
-    expect([projection.equivalent, projection.savable]).toEqual([true, true]);
-    // Even an exact keyword filter is cut at the API's row limit.
-    expect(projection.caveats).toEqual(["order_not_kept", "reads_at_most_1000_papers"]);
+    // Each part is exact, and still nothing promises the same papers.
+    expect([projection.coverage, projection.equivalent, projection.savable]).toEqual(["not_guaranteed", false, true]);
+    expect(projection.caveats).toEqual(["order_not_kept", "sorted_list_may_skip_papers", "reads_at_most_1000_papers", "long_id_list_may_fail"]);
+  });
+
+  describe("separates the same rule from the same papers", () => {
+    const years = limit({ kind: "years", from: 2024, to: null });
+    const keyword = (include: string[], exclude: string[] = []) => ({ kind: "keywords", include, match: "any", exclude });
+    // Even an equivalent preset depends on the order of the dashboard's list.
+    const always = ["order_not_kept", "sorted_list_may_skip_papers"];
+    const byIds = [...always, "long_id_list_may_fail"];
+    const cut = [...always, "reads_at_most_1000_papers", "long_id_list_may_fail"];
+    it.each<[string, unknown[], unknown[], string[], ...unknown[]]>([
+      // name, operations, local limits, criteria, coverage, equivalent, savable, caveats
+      ["one keyword", [], [keyword(["exercise"])], ["keywords exact"], "not_guaranteed", false, true, cut],
+      // The years narrow the list only after it was cut off.
+      ["a frequent keyword and a year", [years], [keyword(["exercise"])], ["keywords exact", "years exact"], "not_guaranteed", false, true, cut],
+      ["a topic", [concept("require", term("exercise"))], [], ["c1 approximate text_search_differs"], "not_guaranteed", false, true, cut],
+      ["a Project", [], [{ kind: "projects", include: [PROJECT], match: "any", exclude: [] }], ["projects exact"], "not_guaranteed", false, true, byIds],
+      ["a Tag", [], [{ kind: "tags", include: [OTHER], match: "all", exclude: [] }], ["tags exact"], "not_guaranteed", false, true, byIds],
+      ["years, notes and assigned types", [years, limit({ kind: "notes", present: true })], [{ kind: "assigned_study_types", group: "RCT", values: ["Randomized Controlled Trial"] }],
+        ["assigned_study_types exact", "years exact", "notes exact"], "complete", true, true, always],
+      // All papers of these years, but the search had left some of them out.
+      ["a dropped exclusion", [years, concept("exclude", term("mice"))], [], ["c1 omitted no_exclusions", "years exact"], "complete", false, true, always],
+      // Every paper that fits the preset, which reads another type than the search did.
+      ["a study design", [years, limit({ kind: "study_design", designs: ["randomized_controlled_trial"], include_unconfirmed: false })], [], ["years exact", "study_design approximate assigned_type_only"], "complete", false, true, always],
+      ["a keyword whose exclusion is dropped", [], [keyword(["exercise"], ["mice"])], ["keywords approximate no_exclusions"], "not_guaranteed", false, true, cut],
+      ["nothing that a preset can hold", [concept("exclude", term("mice"))], [keyword([], ["rats"])], ["c1 omitted no_exclusions", "keywords omitted no_exclusions"], "not_guaranteed", false, false, always],
+    ])("%s", (_name, operations, local, criteria, ...rest) => {
+      const projection = project(operations, local);
+      expect(summary(projection)).toEqual(criteria);
+      expect([projection.coverage, projection.equivalent, projection.savable, projection.caveats]).toEqual(rest);
+    });
+
+    it("promises nothing for type names that the dashboard cannot send as they are", () => {
+      const named = (...types: string[]) => {
+        const projection = project([], [{ kind: "assigned_study_types", group: "G", values: types }], [], [...GROUPS, { name: "G", types }]);
+        expect([projection.payload.studyType, ...summary(projection)]).toEqual(["G", "assigned_study_types exact"]);
+        return [projection.coverage, projection.equivalent, projection.caveats];
+      };
+      const long = (n: number, letter: string, length: number) => Array.from({ length: n }, (_, i) => String(i).padStart(length, letter));
+      // 48 names of 160 characters, 48 commas of three each and "=" leave 175 of the 8,000.
+      for (const types of [["Cohort, prospective", "Trial (phase III)", "Children's study", "מחקר עוקבה"], [...long(48, "x", 160), "y".repeat(175)]]) expect(named(...types)).toEqual(["complete", true, always]);
+      // The first two would ask for the one type that is called `Cohort,prospective`. A Hebrew letter takes six characters.
+      for (const types of [['"Cohort', 'prospective"'], ["Cohort", "Trial\\"], [...long(48, "x", 160), "y".repeat(176)], long(14, "מ", 100)]) expect(named(...types)).toEqual(["not_guaranteed", false, [...always, "type_names_may_fail"]]);
+    });
+
+    it("an empty search", () => {
+      const projection = projectToPreset(createSearch(), GROUPS);
+      expect([projection.criteria, projection.coverage, projection.equivalent, projection.savable]).toEqual([[], "not_guaranteed", false, false]);
+    });
   });
 
   it("says what is lost from the semaglutide conversation", () => {
@@ -80,8 +128,8 @@ describe("projectToPreset", () => {
       "indexed_age omitted no_age_filter",
     ]);
     expect(projection.payload).toMatchObject({ searchQuery: "semaglutide appetite", studyType: "RCT", yearFrom: "2020" });
-    expect([projection.equivalent, projection.savable]).toEqual([false, true]);
-    expect(projection.caveats).toEqual(["order_not_kept", "reads_at_most_1000_papers"]);
+    expect([projection.coverage, projection.equivalent, projection.savable]).toEqual(["not_guaranteed", false, true]);
+    expect(projection.caveats).toEqual(["order_not_kept", "sorted_list_may_skip_papers", "reads_at_most_1000_papers", "long_id_list_may_fail"]);
   });
 
   it("omits what a preset has no field for, and says that nothing is left to save", () => {
@@ -91,7 +139,7 @@ describe("projectToPreset", () => {
       [{ kind: "sample_size", words: "at least 50 people" }],
     );
     expect(summary(projection)).toEqual(["c1 omitted no_exclusions", "c3 omitted text_too_short", "selection omitted no_paper_selection", "authors omitted no_author_filter", "journals omitted no_journal_filter", "n5 omitted not_searchable"]);
-    expect([projection.equivalent, projection.savable]).toEqual([false, false]);
+    expect([projection.coverage, projection.equivalent, projection.savable]).toEqual(["not_guaranteed", false, false]);
     expect(projection.payload.searchQuery).toBe("");
   });
 
@@ -124,8 +172,10 @@ describe("projectToPreset", () => {
 
     // The dashboard joins two groups whose names differ only in letter case.
     const twins = [{ name: "RCT", types: ["Randomized Controlled Trial"] }, { name: "rct", types: ["Cohort"] }];
-    expect(summary(assigned("RCT", ["Randomized Controlled Trial"], twins))).toEqual(["assigned_study_types omitted no_matching_group"]);
-    expect(summary(assigned("RCT", ["Randomized Controlled Trial", "Cohort"], twins))).toEqual(["assigned_study_types exact"]);
+    for (const groups of [twins, [...twins].reverse()]) {
+      expect(summary(assigned("RCT", ["Randomized Controlled Trial"], groups))).toEqual(["assigned_study_types omitted no_matching_group"]);
+      expect(summary(assigned("RCT", ["Randomized Controlled Trial", "Cohort"], groups))).toEqual(["assigned_study_types exact"]);
+    }
   });
 
   it("lets a group stand for study designs only when it holds each of them and nothing else", () => {
@@ -150,6 +200,7 @@ describe("projectToPreset", () => {
   it("writes payloads the current preset format accepts, without switching to phrase search", () => {
     const projection = project([concept("require", term('"food intake"'))]);
     expect(projection.payload.searchQuery).toBe("food intake");
+    expect([projection, projection.payload, projection.payload.selectedTagIds, projection.criteria[0].reasons, projection.caveats].every(Object.isFrozen)).toBe(true);
     expect(presetPayloadSchema.parse(projection.payload)).toEqual(projection.payload);
   });
 });

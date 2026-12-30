@@ -10,6 +10,10 @@
  * "Exact" means that the dashboard applies the same rule. It is claimed only
  * where both sides were compared: `buildPapersQuery`, `resolveJunctionPaperIds`
  * and `filter_papers_by_keywords` on one side, the search function on the other.
+ *
+ * The same rule is not yet the same list. The dashboard may read only a part of
+ * the papers that fit a rule, so `coverage` answers that question on its own, and
+ * `equivalent` needs both. Both speak of the dashboard's default order.
  */
 import type { PresetPayload } from "@/hooks/useFilterPresets";
 import { deepFreeze, termParts, type StudyDesign } from "../../../supabase/functions/_shared/librarySearch/contract.ts";
@@ -51,7 +55,16 @@ export interface PresetCriterion {
 export interface PresetProjection {
   readonly payload: PresetPayload;
   readonly criteria: readonly PresetCriterion[];
-  /** Every part is exact, so the preset lists the same papers. */
+  /**
+   * Whether the dashboard is sure to list every paper that fits the preset, as long
+   * as its list keeps the default order. Years, notes and assigned types are
+   * conditions of its paged query, and only unusual names of types can spoil that. The
+   * other filters become a list of paper ids first, which can be incomplete or too long
+   * to send: see `caveats`. The number of papers a search found settles nothing here,
+   * because a list is cut off before the other filters narrow it.
+   */
+  readonly coverage: "complete" | "not_guaranteed";
+  /** The preset lists the same papers, in the default order: every part is exact, and coverage is complete. */
   readonly equivalent: boolean;
   /** False when nothing survives: such a preset would list the whole library. */
   readonly savable: boolean;
@@ -61,8 +74,14 @@ export interface PresetProjection {
 export type PresetCaveat =
   /** The dashboard sorts by date added or by a column, the search by relevance and then by year. */
   | "order_not_kept"
-  /** Text and keyword filters read at most 1,000 papers each (PostgREST's row limit). */
-  | "reads_at_most_1000_papers";
+  /** The dashboard reads its list in pages. Sorted by a column, papers that share a value have no fixed order, so a page can skip some and repeat others. The default order, by date added, has no ties. */
+  | "sorted_list_may_skip_papers"
+  /** A search text and the keywords each become a list of at most 1,000 papers: `search_papers` returns no more, and the Data API ends the answers for keywords and for a text of one or two characters there. Nothing says which ones are missing. */
+  | "reads_at_most_1000_papers"
+  /** Text, keywords, Projects and Tags put the id of every paper they found into the address of one request, which fails when it gets too long. */
+  | "long_id_list_may_fail"
+  /** The names of the assigned types stand in that address too. These are too long for it together, or one holds a quotation mark or a backslash, which the dashboard does not escape there. */
+  | "type_names_may_fail";
 
 /** A group of the user's study-type pool, as the dashboard's filter offers it. */
 export interface StudyTypeGroup {
@@ -99,7 +118,11 @@ function notForSearchBox(text: string): "text_too_short" | "common_words_only" |
   return parts.every((part) => COMMON_WORDS.has(part.toLowerCase())) ? "common_words_only" : null;
 }
 
-const sameSet = (a: readonly string[], b: readonly string[]) => a.length > 0 && new Set([...a, ...b]).size === new Set(a).size && new Set(a).size === new Set(b).size;
+/** The most characters that the names of types may take in an address: half of the 16 KB from which errors are reported. */
+const MAX_TYPE_NAMES = 8_000;
+const namesMayFail = (types: readonly string[]) => types.some((type) => /["\\]/.test(type)) || String(new URLSearchParams([["", types.join(",")]])).length > MAX_TYPE_NAMES;
+
+const sameSet = (a: readonly string[], b: readonly string[]) => new Set([...a, ...b]).size === new Set(a).size && new Set(a).size === new Set(b).size;
 
 /** The groups that filter something, joined where the names differ only in letter case, as the dashboard joins them. */
 function usableGroups(groups: readonly StudyTypeGroup[]): StudyTypeGroup[] {
@@ -234,13 +257,21 @@ export function projectToPreset(state: SearchState, groups: readonly StudyTypeGr
   }
   for (const { ref } of state.plan.not_applied) add(ref, "omitted", "not_searchable");
 
-  const caveats: PresetCaveat[] = ["order_not_kept"];
-  if (payload.searchQuery !== "" || payload.selectedKeywords.length > 0) caveats.push("reads_at_most_1000_papers");
+  const cutOff = payload.searchQuery !== "" || payload.selectedKeywords.length > 0;
+  const byIds = cutOff || payload.selectedProjectIds.length > 0 || payload.selectedTagIds.length > 0;
+  const byNames = namesMayFail(pool.find(({ name }) => name === payload.studyType)?.types ?? []);
+  const caveats: PresetCaveat[] = ["order_not_kept", "sorted_list_may_skip_papers"];
+  if (cutOff) caveats.push("reads_at_most_1000_papers");
+  if (byIds) caveats.push("long_id_list_may_fail");
+  if (byNames) caveats.push("type_names_may_fail");
+  const savable = criteria.some((criterion) => criterion.fidelity !== "omitted");
+  const coverage = savable && !byIds && !byNames ? "complete" : "not_guaranteed";
   return deepFreeze({
     payload,
     criteria,
-    equivalent: criteria.length > 0 && criteria.every((criterion) => criterion.fidelity === "exact"),
-    savable: criteria.some((criterion) => criterion.fidelity !== "omitted"),
+    coverage,
+    equivalent: coverage === "complete" && criteria.every((criterion) => criterion.fidelity === "exact"),
+    savable,
     caveats,
   });
 }
