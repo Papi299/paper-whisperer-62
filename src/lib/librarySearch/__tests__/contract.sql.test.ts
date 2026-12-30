@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { AGE_RULES, LIBRARY_SEARCH_LIMITS, LOCAL_LIMIT_KINDS, NOT_COMPARABLE, OPEN_LIMIT_KINDS, STUDY_DESIGNS, TERM_RELATIONS, TERM_SIGNS, termKey } from "@/lib/librarySearch";
+import { AGE_INDEXING, AGE_RULE_FINDS, AGE_RULES, DESIGN_EVIDENCE, DESIGN_LIMIT_FINDS, LIBRARY_SEARCH_LIMITS, LOCAL_LIMIT_KINDS, NOT_COMPARABLE, OPEN_LIMIT_KINDS, STUDY_DESIGNS, TERM_RELATIONS, TERM_SIGNS, termKey } from "@/lib/librarySearch";
 
 /**
  * The database function is the authority and repeats the contract's bounds and
@@ -41,6 +41,12 @@ describe("the search function and the TypeScript contract", () => {
     expect(quoted(between("'{indexed_age,rule}' NOT IN (", ")")).sort()).toEqual([...AGE_RULES].sort());
     expect(quoted(between("v_age_classes := CASE", "END;")).sort()).toEqual([...AGE_RULES].sort());
     expect(between("a.v -> 'relation' NOT IN (", ")").match(/[a-z]+/g)?.sort()).toEqual([...TERM_RELATIONS].sort());
+    // The classes of papers that a limit finds, which the function counts from 1.
+    const classes = (numbers: string, names: readonly string[]) => numbers.split(",").map((number) => names[Number(number) - 1]);
+    const ages = Array.from(between("v_age_classes := CASE", "END;").matchAll(/'([a-z_]+)' THEN '\{([\d,]+)\}'/g), ([, rule, numbers]) => [rule, classes(numbers, AGE_INDEXING)]);
+    expect(Object.fromEntries(ages)).toEqual(AGE_RULE_FINDS);
+    const found = Array.from(between("v_design_classes := CASE", "END;").matchAll(/WHEN (true|false) THEN '\{([\d,]+)\}'/g), ([, unconfirmed, numbers]) => [unconfirmed, classes(numbers, DESIGN_EVIDENCE)]);
+    expect(Object.fromEntries(found)).toEqual({ false: DESIGN_LIMIT_FINDS[0], true: DESIGN_LIMIT_FINDS[1] });
   });
 });
 

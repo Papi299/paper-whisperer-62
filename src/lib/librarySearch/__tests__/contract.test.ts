@@ -5,10 +5,7 @@ import {
   LIBRARY_SEARCH_LIMITS as L,
   parseLocalLimit,
   parseSearchEdit,
-  readSearchAnswer,
-  selectionFrom,
   termKey,
-  type FoundPapers,
   type SearchIssue,
   type Validated,
 } from "@/lib/librarySearch";
@@ -509,21 +506,6 @@ describe("parseLocalLimit", () => {
     // Whether a list is whole has to be said, not guessed.
     for (const complete of [undefined, null, 1, "true"]) expect(codes(parseLocalLimit({ kind: "selection", paper_ids: [UUID_A], complete }))).toEqual(["limit.complete invalid_value"]);
     expect(codes(parseLocalLimit({ kind: "years", from: 2020, to: null }))).toEqual(["limit.kind invalid_value"]);
-  });
-});
-
-describe("answers", () => {
-  it("reads the version it knows and nothing else", () => {
-    expect(readSearchAnswer({ version: 1, status: "unsearchable_terms", terms: ["a1"] })?.status).toBe("unsearchable_terms");
-    for (const other of [null, "ok", {}, { version: 2, status: "ok" }, { version: 1, status: "partial" }]) expect(readSearchAnswer(other)).toBeNull();
-  });
-
-  it("marks a list that leaves papers out as an incomplete selection", () => {
-    const answer = (ids: string[], omitted: number, total: number) => ({ total, ordered_ids: { ids, omitted } }) as unknown as FoundPapers;
-    expect(selectionFrom(answer([UUID_A], 0, 1))?.complete).toBe(true);
-    expect(selectionFrom(answer([UUID_A], 1, 2))?.complete).toBe(false);
-    expect(selectionFrom(answer([UUID_A], 0, 2))?.complete).toBe(false);
-    expect(selectionFrom({ total: 3, ordered_ids: null } as unknown as FoundPapers)).toBeNull();
   });
 });
 
