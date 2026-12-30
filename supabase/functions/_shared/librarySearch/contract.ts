@@ -18,8 +18,9 @@
  *    validated state plus values the user picked in PaperLume itself.
  *
  * Every value is data. Neither shape carries SQL, a column name, a query
- * operator or a pattern: the database builds its own patterns from letters and
- * digits only.
+ * operator or a pattern. The database builds its own patterns from the letters and
+ * digits of a term and the signs that make another number of one. In them, no
+ * character of a term has a special meaning.
  *
  * ## Who enforces what
  *
@@ -84,6 +85,11 @@ export const LIBRARY_SEARCH_LIMITS = Object.freeze({
  *    in S (AIDS).
  *  * `acronym` keeps letter case, so "AN" never matches the word "an". It needs
  *    two capitals or digits, a capital among them: "Hb" and "p53" are `words`.
+ *
+ * Both take a number literally. 2.5 mg, 2-5 mg and 2:5 mg are three terms, as are
+ * > 7%, < 7% and 7%, and "5 mg" is not found in "2.5 mg". Nothing is computed. A
+ * term compares text: "HbA1c > 7%" finds papers that write this, and says nothing
+ * about the values or the participants of a study.
  */
 export const TERM_MATCHES = Object.freeze(["words", "acronym"] as const);
 export type TermMatch = (typeof TERM_MATCHES)[number];
@@ -369,6 +375,10 @@ const NOT_TEXT = /[\u0000-\u001f\u007f-\u009f\p{Cs}]/u;
 
 const L = LIBRARY_SEARCH_LIMITS;
 
+export const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
+/** A reference to a concept (`c3`), to one of its terms (`a4`) or to a criterion that is not applied (`n7`). */
+export const isRef = (value: unknown, prefix: "c" | "a" | "n"): value is string => typeof value === "string" && REF.test(value) && value.startsWith(prefix);
+
 /** Freeze a value and everything in it. */
 export function deepFreeze<T>(value: T): T {
   if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
@@ -391,12 +401,101 @@ export function jsonBytes(value: unknown, indent = 0): number {
 }
 
 /**
- * A term as the database reads it. NFKC would make the letters TM of a trademark
- * sign, and a blank of an accent typed as an apostrophe. U+02B9 and U+02BC are
- * letters to Unicode and stand for a prime and an apostrophe.
+ * The kinds of signs in a term, each written as it stands inside the brackets of a
+ * regular expression. The database function has the same constants.
+ */
+export const TERM_SIGNS = Object.freeze({
+  /**
+   * Second forms of a sign, and in `to` the sign each of them is read as. They are
+   * replaced before Unicode's normal form, which would make the letters TM of a
+   * trademark sign and a blank of an accent typed as an apostrophe. U+02B9 and
+   * U+02BC are letters to Unicode and stand for a prime and an apostrophe. U+2206 and
+   * U+25B3 are none, and people type them for a delta.
+   */
+  from: "\u2122\u2120\u00b4\u02b9\u02bc\u2044\u2215\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u207b\u208b\u2e3a\u2e3b\ufe58\u05be\u058a\u1400\u1806\u2053\u2e17\u2e1a\u2e40\u2e5d\u3030\u30a0\ufe31\ufe32\u00b7\u22c5\u2219\u2236\u2267\u2a7e\u2266\u2a7d\u223c\u2248\u301c\u00ba\u02da\u2217\u204e\u2213[]\u02c2\u02c3\u3008\u3009\u02dc\u02d7\u02d6\u2218\u2206\u27f6\u2794\u279c\u279d\u279e\u2b95\u2329\u232a\u25e6\u25b3",
+  to: "\u00ae\u00ae'''//-------------------------...:\u2265\u2265\u2264\u2264~~~\u00b0\u00b0**\u00b1()<><>~-+\u00b0\u0394\u2192\u2192\u2192\u2192\u2192\u2192<>\u00b0\u0394",
+  dash: "\\u2010\\u2011\\u02d7\\u058a\\u05be\\u1400\\u1806\\u2012-\\u2015\\u2053\\u207b\\u208b\\u2212\\u2e17\\u2e1a\\u2e3a\\u2e3b\\u2e40\\u2e5d\\u3030\\u30a0\\ufe31\\ufe32\\ufe58\\ufe63\\uff0d",
+  slash: "/\\u2044\\u2215\\uff0f",
+  quote: "'\\uff07\\u02bc`\\u00b4\"\\uff02\\u00ab\\u00bb\\u2018-\\u201f\\u2039\\u203a\\u02b9\\u2032-\\u2037\\u2057\\u05f3\\u05f4",
+  /** Marks that cannot be seen: a soft hyphen, zero-width signs, the writing direction. */
+  unseen: "\\u00ad\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff",
+  /**
+   * Signs that compare have to be in the text wherever they stand, and so do arrows, \u2640, \u2642 and nearly every sign of
+   * mathematics that is not read as a hyphen, a slash, a star, a point, a colon or a bracket. Texts hold the wide and the
+   * small forms and marks that only look like one, a term no more. In a term, the two in a circle stand for a minus and a
+   * plus behind a name with a number, and the two in a square for -/- and +/+ (`plainTerm`).
+   */
+  compare: "<\uff1c\ufe64\u02c2\u3008\u2329>\uff1e\ufe65\u02c3\u3009\u232a=\uff1d\ufe66\u207c\u208c~\uff5e\u301c\u02dc\u00b1\u00f7\u2640\u2642\\u2190-\\u2211\\u2213\\u2214\\u2216\\u221a-\\u2235\\u2237-\\u22c4\\u22c6-\\u22ff\\u2794-\\u27c4\\u27c7-\\u27e5\\u27f0-\\u27ff\\u2900-\\u2982\\u2999-\\u2bff",
+  /** These are read as a word beside a number, and so are the last ones. There they have to be in the text as well. */
+  plus: "+\u207a\u208a\uff0b\ufe62\u02d6",
+  percent: "%\uff05\ufe6a\u2030\u2031\u00b0\u02da\u2218\u25e6",
+  times: "\u00d7",
+  money: "$\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6",
+});
+
+const SPACE = `[\\p{White_Space}${TERM_SIGNS.unseen}]`;
+const OR_EQUAL = `${SPACE}*(?:(?:[oO][rR]|/)${SPACE}*)?=`;
+const AT_LEAST = new RegExp(`>${OR_EQUAL}`, "gu");
+const AT_MOST = new RegExp(`<${OR_EQUAL}`, "gu");
+const IN_ANGLES = new RegExp(`^${SPACE}*<([^<>]*)>${SPACE}*$`, "u");
+
+/** The number of a name, right behind a word. A lone x is no word: 5x10(6). */
+const NUMBERED = "(?:(?![xX\\u05d0-\\u05ea])|[\\p{L})](?![\\u05d0-\\u05ea]))[\\p{L})]-?(?:\\p{Nd}+[-.,/:])*\\p{Nd}+";
+/**
+ * A minus says something of the name before it if that ends in a number, or in one with letters right behind it, and no
+ * letter, digit, bracket or second hyphen follows: HER2-, CD45RA- T cells. Where the minus ends the term, a blank may
+ * stand before that number: "CD 5-". But in "5- and 10-year" the hyphen is one that waits for its word.
+ */
+const STATUS = new RegExp(`(${NUMBERED}\\p{L}*(?:\\p{White_Space}*\\()?)-(?![-\\p{L}\\p{Nd}(])|(\\p{Nd}\\p{L}*(?:\\p{White_Space}*\\()?)-(?=[\\p{White_Space})${TERM_SIGNS.quote}]*$)`, "gu");
+
+/** A dash right behind a word is no minus of an amount: US-$500. Of two, the second may be one: "\u2212$8 million\u2013\u2212$2 million". */
+const JOINED_TO_MONEY = new RegExp(`(\\p{L})-(?=[${TERM_SIGNS.money}])`, "gu");
+
+/** A plus or a minus behind a caret says something of the name before it, as in CD4^-, unless a number follows directly, or a letter follows the minus. */
+const MARKED_BY_CARET = new RegExp(`(${NUMBERED}\\p{L}*)\\^(?=\\(?(?:\\+|-(?![\\p{L}(]))(?![0-9]))`, "gu");
+
+/** Before a number that ends a name or goes on, as in IL-10(5) and CTLA-4(+49). Older browsers cannot look behind within a pattern. */
+const NAME_GOES_ON = /(?:(?![xX\u05d0-\u05ea])\p{L}-?|\p{Nd})$/u;
+
+/**
+ * A term as the database reads it, with every sign in its first form. 10\u2076 is not
+ * 106, so a power gets the sign it has on a keyboard. Older abstracts write it as
+ * 10(6), 36\u207a\u2076 as 36(+6), an arrow as -> or --> and CYP2C19*2 as CYP2C19(*)2. The x in
+ * 5xFAD is a multiplication sign, and a bracket before \u00b1 says nothing. Of -/- and
+ * +/+, and of a minus or a plus behind a name such as HER2 or CD45RA, one sign is
+ * made that counts like a comparison: CD45RA- is neither CD45RA+ nor CD45RA.
  */
 const plainTerm = (text: string) =>
-  text.replace(/[\u2122\u2120]/g, "\u00ae").replace(/[\u00b4\u02b9\u02bc]/g, "'").replace(/[\u2044\u2215]/g, "/").normalize("NFKC");
+  Array.from(text.replace(/([0-9])(\u207b?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079])/g, "$1^$2"), (sign) => TERM_SIGNS.to[TERM_SIGNS.from.indexOf(sign)] ?? sign)
+    .join("")
+    .normalize("NFKC")
+    .replace(IN_ANGLES, "$1")
+    .replace(AT_LEAST, "\u2265")
+    .replace(AT_MOST, "\u2264")
+    .replace(/10\^?\((-?[0-9]+(?:\.[0-9]+)?)\)(?![0-9])/g, (found, power, at, whole) => (NAME_GOES_ON.test(whole.slice(0, at)) ? found : `10^${power}`))
+    .replace(/([0-9]+)\p{White_Space}*\((\+[0-9]+)\)(?![0-9])/gu, (found, number, more, at, whole) => (NAME_GOES_ON.test(whole.slice(0, at)) ? found : `${number}${more}`))
+    .replace(/([0-9])[xX](?=\p{Lu})/gu, "$1\u00d7")
+    .replace(MARKED_BY_CARET, "$1")
+    .replace(JOINED_TO_MONEY, "$1 ")
+    .replace(/--?>/g, "\u2192")
+    .replace(/!=/g, "\u2260")
+    .replace(/\(\*\)/g, "*")
+    .replace(/\+\/-|-\/\+/g, "\u00b1")
+    .replace(/\(\u00b1/g, "\u00b1")
+    .replace(/-\/-/g, "\u229f")
+    .replace(/\+\/\+/g, "\u229e")
+    .replace(STATUS, "$1$2\u2296")
+    .replace(/(\p{Nd}\p{L}+\p{White_Space}*\(?)\+/gu, "$1\u2295");
+
+/**
+ * Notations that cannot be compared: \u00bd, which Unicode's normal form writes with
+ * the slash U+2044, so that 1\u00bd would become 11/2, 5e-8, whose sign would be a
+ * hyphen, and points before a number, as that form also writes the "\u2026" of 5\u202610.
+ * And a term that begins with "- 5" or ends with "HER2 -": with a blank on both sides,
+ * or between it and its number, a minus is not told from a dash.
+ */
+const COUNTED = TERM_SIGNS.compare + TERM_SIGNS.plus + TERM_SIGNS.percent + TERM_SIGNS.times + TERM_SIGNS.money;
+export const NOT_COMPARABLE = new RegExp(`\\u2044|[0-9][eE]-[0-9]|\\.\\.[-\\s.,(\\[${COUNTED}]*[0-9]|^[\\s(${TERM_SIGNS.quote}]*-\\s+[.,${TERM_SIGNS.money}]*[0-9]|[0-9]\\S*\\s+-[\\s)${TERM_SIGNS.quote}]*$`);
 
 /**
  * The runs of letters and of digits in a term, as the database splits it. The two
@@ -409,28 +508,50 @@ export function termParts(text: string): string[] {
 }
 
 /**
- * Whether a term holds enough to search for: at least two letters or digits in
- * at most ten parts and, for an acronym, at least two capitals or digits with a
- * capital among them. One character can stand for several, so the length counts
- * once more here. The database also refuses a term made only of common English
- * words, or of letters that make one when written together ("SAM-e"), which it
- * alone can decide.
+ * Whether a term can be searched for: at least two letters or digits in at most
+ * ten parts, no number that cannot be compared and, for an acronym, at least two
+ * capitals or digits with a capital among them. One character can stand for
+ * several, so the length counts once more here. The database also refuses a term
+ * made only of common English words, or of letters that make one when written
+ * together ("SAM-e"), which it alone can decide.
  */
 export function isSearchableTerm(text: string, match: TermMatch): boolean {
+  const plain = plainTerm(text);
   const parts = termParts(text);
   const joined = parts.join("");
-  if (parts.length > L.maxTermParts || codePoints(joined) < 2 || codePoints(plainTerm(text)) > L.maxTermLength) return false;
+  // JavaScript counts U+FEFF among the blanks, PostgreSQL does not.
+  if (parts.length > L.maxTermParts || codePoints(joined) < 2 || codePoints(plain) > L.maxTermLength || NOT_COMPARABLE.test(plain.replace(/\ufeff/g, "\u200b"))) return false;
   if (match === "words") return true;
   return /\p{Lu}/u.test(joined) && (joined.match(/\p{Lu}|\p{Nd}/gu) ?? []).length >= 2;
 }
 
 /** The signs that may be exchanged between two parts of a term: `c_soft` in the database function. */
-export const SOFT_SIGNS =
-  "-\\p{White_Space}\\u2010-\\u2015\\u2212\\u207b\\u208b\\u2e3a\\u2e3b\\ufe58\\ufe63\\uff0d\\u05be/\\u2044\\u2215\\uff0f'\\uff07\\u02bc`\\u00b4\"\\uff02" +
-  "\\u00ab\\u00bb\\u2018-\\u201f\\u2039\\u203a\\u02b9\\u2032-\\u2034\\u05f3\\u05f4" +
-  // Marks that cannot be seen: a soft hyphen, zero-width signs, the writing direction.
-  "\\u00ad\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff";
-const SOFT_ONLY = new RegExp(`^[${SOFT_SIGNS}]*$`, "u");
+const SOFT_ONLY = new RegExp(`^[-\\p{White_Space}${TERM_SIGNS.dash}${TERM_SIGNS.slash}${TERM_SIGNS.quote}${TERM_SIGNS.unseen}]*$`, "u");
+const QUOTES = new RegExp(`[${TERM_SIGNS.quote}]+`, "gu");
+const SPACES = new RegExp(`${SPACE}+`, "gu");
+const NOT_COMPARING = new RegExp(`[^${TERM_SIGNS.compare}]`, "gu");
+/** The minus of -$5 stands before the currency. */
+const NOT_COUNTED = new RegExp(`(?!-[${TERM_SIGNS.money}])[^${COUNTED}]`, "gu");
+/** A dash behind a comparison belongs to the number, as in "<= - 2.5", and so does a point, a comma or a dash right before it: "a change of -5", but not GLP-1, kg(-1), [3H]-5-HT or "20%,30 min". */
+const MINUS = new RegExp(`[${TERM_SIGNS.compare}][(\\p{White_Space}${TERM_SIGNS.unseen}]*-${SPACE}*$`, "u");
+const OF_THE_NUMBER = new RegExp(`(?:.\\.|[^-+\u2296\u2295\u229f\u229e${TERM_SIGNS.percent}${TERM_SIGNS.quote}],|[^-(+${TERM_SIGNS.unseen}]-|.[(+]-)$`, "su");
+/** So does a comparison. In "K+, 5 mM" the sign belongs to what stands before it. */
+const COMPARED = new RegExp(`[${TERM_SIGNS.compare}][(\\p{White_Space}${TERM_SIGNS.unseen}]*$`, "u");
+
+/**
+ * What stands between two numbers, in one spelling. Blanks count only at a point or a comma: "2 - 5" is "2-5", but
+ * "2, 5" is not "2,5". A bracket says nothing behind another sign, as in 2-[(18)F] for 2-[18F], nor right at a comma:
+ * 4,[5],12:i:-. Behind a point, or behind a comma and a blank, it counts.
+ */
+const betweenNumbers = (signs: string) =>
+  signs.replace(QUOTES, "'").replace(/[()]*,[()]*/g, ",").replace(SPACES, " ").replace(/ ?([^., ]) ?/gu, "$1").replace(/([^., ()])[()]+/gu, "$1");
+const NAMED = new RegExp(`${NUMBERED}$`, "u");
+/** The number of a name in brackets, as in SpO(2) and vitamin D(3). */
+const NAMED_IN_BRACKETS = new RegExp(`${NUMBERED.replace("-?(?:", "\\((?:")}$`, "u");
+/** What separates that number from the next one as it would separate a word. */
+const SEPARATED = new RegExp(`[\\p{White_Space}()${TERM_SIGNS.compare}]`, "u");
+/** The number behind such a point or slash belongs to a name as well: BA.4, B.1.1.7, C57BL/6. */
+const DOTTED = /(?:\p{L}\.|(?:^|[^\p{L}])\p{Lu}{1,4}\/)(?:\p{Nd}+\.)*$/u;
 
 /** A letter in every case, where the database ignores the case. It leaves alone what has no single counterpart. */
 const everyCase = (letter: string) => {
@@ -451,34 +572,62 @@ const everyCase = (letter: string) => {
  * of its own, and people type an x for it. The case of a final s matters: a
  * capital one is no plural ("AIDS", "MetS"), a small one after a capital or on a
  * number is ("SSRIs", "GLP-1s", "SGLT2is"), and "aids" can be either.
+ *
+ * Signs that make another number of one, or that compare, are part of the key
+ * themselves, in braces: 2.5 mg, 2-5 mg and 2:5 mg have three keys.
  */
 export function termKey(term: ProposedTerm): string {
   const text = plainTerm(term.text);
   const mixed = /[\p{L}\u00d7]/u.test(text) && /\p{Nd}/u.test(text);
-  const inner = text.replace(/^[^\p{L}\p{Nd}]+|[^\p{L}\p{Nd}]+$/gu, "");
-  const parts = Array.from(inner.matchAll(/([^\p{L}\p{Nd}\u00d7]*)(\p{L}+|\p{Nd}+|\u00d7)/gu), ([, signs, part]) => ({ signs, part, digits: /^\p{Nd}/u.test(part) }));
+  const head = /^[^\p{L}\p{Nd}]*/u.exec(text)?.[0] ?? "";
+  const tail = /[^\p{L}\p{Nd}]*$/u.exec(text)?.[0] ?? "";
+  const inner = text.slice(head.length, text.length - tail.length);
+  const parts = Array.from(inner.matchAll(/([^\p{L}\p{Nd}\u00d7]*)(\p{L}+|\p{Nd}+|\u00d7)/gu), ({ 1: signs, 2: part, index }) => {
+    const digits = /^\p{Nd}/u.test(part);
+    // Behind the number of a name, a blank, a bracket or a comparison separates as it does behind a word, except in a power: GLP-1 (7-36) and GLP-1-(7-36), I2=75%.
+    const written = inner.slice(0, index);
+    return { signs, part, digits, apart: digits && SEPARATED.test(signs) && !/\^[(\p{White_Space}]*[-+]?$/u.test(signs) && (NAMED.test(written) || (signs.startsWith(")") && NAMED_IN_BRACKETS.test(written))) };
+  });
   const times = (i: number) => i > 0 && i < parts.length - 1 && /^[x\u00d7]$/i.test(parts[i].part);
+  const counting = (signs: string, atNumber: boolean) => signs.replace(atNumber ? NOT_COUNTED : NOT_COMPARING, "");
   let key = "";
-  parts.forEach(({ signs, part, digits }, i) => {
+  parts.forEach(({ signs, part, digits, apart }, i) => {
     const before = parts[i - 1];
-    if (before) {
-      const next = parts[i + 1];
-      const gap = mixed ? signs.replace(/[()[\]]/g, "") : signs;
-      // More than three signs in a row are accepted only for a term that has them, not counting brackets in front.
-      if (!SOFT_ONLY.test(gap) || (gap !== "" && digits && before.digits)) key += ",".repeat(Math.max(1, codePoints(signs.replace(/^[()[\]]+/, "")) - 2));
-      else if (digits !== before.digits) {
-        const plural = i + 2 === parts.length && next.signs + next.part === "s";
-        const together = next && !/\p{White_Space}/u.test(next.signs) && !plural && (!/^\p{L}$/u.test(before.part) || /\p{White_Space}/u.test(signs));
-        key += /[()[\]]/.test(signs) || together ? "(" : "-";
-      } else key += /[^\p{White_Space}/]/u.test(gap) || times(i) || times(i - 1) ? "-" : " ";
+    const next = parts[i + 1];
+    const own = before ? signs : head;
+    const atNumber = digits || before?.digits === true;
+    const ofTheNumber = !digits ? "" : MINUS.test(own) ? "-" : !/\)[-.,]$/.test(own) && (!before || OF_THE_NUMBER.test(own) || (own === "(-" && codePoints(part) > 1)) ? (/-?[.,]$|-$/.exec(own)?.[0] ?? "") : "";
+    const needed = counting(own, atNumber) + ofTheNumber + (digits && own.endsWith("*") ? "*" : "");
+    // More than three other signs in a row are accepted only for a term that has them, not counting brackets in front unless a sign has to be there.
+    const most = Math.max(3, codePoints(needed ? own : own.replace(/^[()]+/, "")) - codePoints(needed));
+    const gap = mixed ? signs.replace(/[()]/g, "") : signs;
+    if (digits && before?.digits && !apart) key += `{${betweenNumbers(own)}}`;
+    else if (needed) {
+      // Behind such a sign, up to two others or as many as the term has, but none between a number and the sign that belongs to it.
+      const others = digits && (ofTheNumber || COMPARED.test(own)) ? 0 : Math.max(2, codePoints(own.slice(own.lastIndexOf(needed.slice(-1)) + 1)));
+      key += `{${needed}${most},${others}}`;
     }
-    const written = part === "\u00d7" ? "x" : part;
+    else if (before && !SOFT_ONLY.test(gap)) key += ",".repeat(most - 2);
+    else if (apart) key += " ";
+    else if (before && digits !== before.digits) {
+      const plural = i + 2 === parts.length && next.signs + next.part === "s";
+      const together = next && (!/\p{White_Space}/u.test(next.signs) || counting(next.signs, true) !== "") && !plural && (!/^\p{L}$/u.test(before.part) || /\p{White_Space}/u.test(signs));
+      key += /[()]/.test(signs) || together ? "(" : "-";
+    } else if (before) key += /[^\p{White_Space}/]/u.test(gap) || times(i) || times(i - 1) ? "-" : " ";
+    // Two dashes behind a word may be a dash and a minus: "drug--5 mg" is also found in "drug-\u22125 mg", and "drug-5 mg" is not.
+    if (digits && !ofTheNumber && own.endsWith("--") && !(before?.digits && !apart)) key += "-";
+    // A capital X behind a digit is the multiplication sign too, and elsewhere a letter: 5XFAD is 5xFAD, and AXB is not A\u00d7B.
+    const written = part === "\u00d7" || (before?.digits && part === "X") ? "x" : part;
     key += term.match === "words" ? Array.from(written, everyCase).join("") : written;
   });
   const last = parts.at(-1);
   const end = last ? last.signs + last.part : "";
-  const finalS = /^[AaIi]?s$/.test(end) ? "attached" : (/[A-Z]s$|S$/.exec(end)?.[0].slice(-1) ?? "");
-  return `${term.match}:${key}:${finalS}`;
+  const attached = parts.at(-2)?.digits ? /^[AaIi]?s$/ : /^s$/;
+  const finalS = attached.test(end) ? "attached" : (/[A-Z]s$|S$/.exec(end)?.[0].slice(-1) ?? "");
+  const behind = counting(tail, last?.digits === true);
+  // What may follow a number at the end: BA.4 is found in BA.4/5, and "IL 10" not in IL-10(-1082), whose brackets could be a power of 10.
+  const open = !last?.digits ? "" : DOTTED.test(inner.slice(0, -last.part.length)) ? "name" : last.part === "10" && !NAMED.test(inner) ? "10" : "";
+  return `${term.match}:${key}${behind && `{${behind}${Math.max(3, codePoints(tail) - codePoints(behind))}}`}:${finalS}${open}`;
 }
 
 /**
@@ -565,11 +714,11 @@ class Reader {
   }
 
   uuid(value: unknown, path: string): string | null {
-    return typeof value === "string" && UUID.test(value) ? value.toLowerCase() : this.fail(path, "invalid_value");
+    return isUuid(value) ? value.toLowerCase() : this.fail(path, "invalid_value");
   }
 
   ref(value: unknown, path: string, prefix: "c" | "a" | "n"): string | null {
-    return typeof value === "string" && REF.test(value) && value.startsWith(prefix) ? value : this.fail(path, "invalid_value");
+    return isRef(value, prefix) ? value : this.fail(path, "invalid_value");
   }
 
   version(value: unknown, path: string): boolean {

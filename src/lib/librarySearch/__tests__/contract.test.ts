@@ -166,6 +166,7 @@ describe("terms", () => {
     expect(new Set(['"food" intake', "\u00abfood\u00bb intake", "\u201efood\u201f intake", "`food\u00b4 intake"].map((text) => key(text))).size).toBe(1);
     expect(key("GLP-1RA")).not.toBe(key("GLP-1"));
     expect(key("AN", "acronym")).not.toBe(key("AN"));
+    expect(key("DNAse", "acronym")).not.toBe(key("DNASE", "acronym"));
     expect(key("VO\u2082max")).toBe(key("VO2max"));
     expect(key("\u00b5-opioid")).toBe(key("\u03bc-opioid"));
     expect(key("Ozempic\u2122")).toBe(key("Ozempic"));
@@ -181,12 +182,13 @@ describe("terms", () => {
     expect(new Set(["5\u2032-UTR", "5'-UTR", "5\u02b9-UTR"].map((text) => key(text))).size).toBe(1);
     // The case of a final s decides whether it is a plural.
     expect(key("DIET")).toBe(key("diet"));
-    for (const [one, other] of [["AIDS", "aids"], ["MetS", "mets"], ["SSRIs", "ssris"], ["SSRIs", "SSRIS"], ["GLP-1s", "GLP-1S"]]) expect(key(one)).not.toBe(key(other));
+    for (const [one, other] of [["AIDS", "aids"], ["MetS", "mets"], ["SSRIs", "ssris"], ["SSRIs", "SSRIS"], ["GLP-1s", "GLP-1S"], ["3×As", "3×as"]]) expect(key(one)).not.toBe(key(other));
     expect(key("AIDS patients")).toBe(key("aids patients"));
     // An s that stands apart from its number is a unit or a word, not a plural.
     for (const match of ["words", "acronym"] as const) {
       expect(key("10 X 30s", match)).not.toBe(key("10 X 30 s", match));
       expect(key("SGLT2is", match)).not.toBe(key("SGLT2 is", match));
+      expect(key("SGLT2is", match)).not.toBe(key("SGLT2-is", match));
     }
     expect(key("SGLT2i")).toBe(key("SGLT-2i"));
     // Brackets are blanks in a term with letters and digits, and signs in any other.
@@ -206,7 +208,272 @@ describe("terms", () => {
       expect(new Set(spellings.map((text) => key(text))).size).toBe(1);
     }
     for (const [one, other] of [["Gen X", "Gen-X"], ["X chromosome", "X-chromosome"]]) expect(key(one)).not.toBe(key(other));
-    expect(key("\u00d710\u2076 cells")).toBe(key("10\u2076 cells"));
+  });
+});
+
+
+describe("numbers and comparisons in a term", () => {
+  const key = (text: string, match: "words" | "acronym" = "words") => termKey({ text, match, relation: "literal" });
+
+  it.each([
+    [["2.5 mg", "2-5 mg", "2:5 mg", "2/5 mg", "2,5 mg", "2, 5 mg", "2 5 mg", "25 mg", "5 mg"]],
+    [["HbA1c > 7%", "HbA1c < 7%", "HbA1c \u2265 7%", "HbA1c \u2264 7%", "HbA1c = 7%", "HbA1c 7%", "HbA1c > 7", "HbA1c > 7.5%"]],
+    [["\u22655 mg", "\u22645 mg", ">5 mg", "<5 mg", "= 5 mg", "~5 mg", "+5 mg", "-5 mg", ".5 mg", "5 mg"]],
+    // Nobody can tell whether 1,500 is a decimal or a thousand and a half, so the spellings stay apart.
+    [["1,500 kcal", "1.500 kcal", "1 500 kcal", "1500 kcal", "500 kcal", "1, 500 kcal"]],
+    [["5 \u00b1 2 kg", "5 - 2 kg", "5 + 2 kg", "5 \u00d7 2 kg", "5.2 kg"]],
+    [["10\u2076 cells", "10\u207b\u2076 cells", "10-6 cells", "106 cells", "\u00d710\u2076 cells"]],
+    [["change of -5 kg", "change of 5 kg", "change of -.5 kg", "change of .5 kg", "change of ,5 kg", "change of, 5 kg", "change of +-5 kg", "change of +5 kg"]],
+    [["change (-5 kg)", "change (5 kg)"]],
+    [["4 x 5 mg", "4 x -5 mg"]],
+    [["T-score \u2264 -2.5", "T-score \u2264 2.5", "T-score \u2265 -2.5"]],
+    [["$500 cost", "\u20ac500 cost", "500 cost"]],
+    [["30% protein", "30 protein", "30, protein"]],
+    // As many other signs may stand behind the one that counts as the term has there, and none before a compared number.
+    [["K+ 5 mM", "K+ ... 5 mM"]],
+    [["HbA1c > 7%", "HbA1c >, 7%"]],
+    [["CD4+ T cells", "CD4 T cells"]],
+    [["K+, 5 mM", "K+, -5 mM", "K, 5 mM"]],
+    // A lone x before a number is no word, so what follows in brackets is a power.
+    [["5x10(6) cells", "5x10 - 6 cells", "5x10 6 cells"]],
+    [["5X10(6) cells", "5X10 - 6 cells", "5X10 6 cells"]],
+    [["GLP-1(7-36) amide", "GLP-1(7.36) amide", "GLP-1.7-36 amide", "GLP-1 (-7-36) amide"]],
+    [["IL-6 -174G/C", "IL-6 174G/C", "IL-6-174G/C"]],
+    // A bracket right behind a word holds no minus, one behind a blank does.
+    [["10 mg kg(-1)", "10 mg kg (-1)", "10 mg kg-1"]],
+    // Behind a Hebrew prefix, of one letter or two, a number is no name either.
+    [["\u05d5\u05dc-5 - 10 \u05d9\u05de\u05d9\u05dd", "\u05d5\u05dc-5 10 \u05d9\u05de\u05d9\u05dd", "\u05d5\u05dc-5.10 \u05d9\u05de\u05d9\u05dd"]],
+    // A comparison counts beside a word as well, and as an acronym.
+    [["BMI > median", "BMI < median", "BMI median"]],
+    // The last one accepts as many other signs before its arrow as it has itself.
+    [["leptin \u2191", "leptin \u2193", "leptin", "leptin (%) \u2191"]],
+    // Behind a name that holds a number, a minus or a plus says something of it. Such a hyphen in front of a word does not.
+    [["HER2-", "HER2+", "HER2", "HER2-negative", "HER2+/-"]],
+    [["HER2- breast cancer", "HER2+ breast cancer", "HER2 breast cancer"]],
+    [["CD45RA- T cells", "CD45RA+ T cells", "CD45RA T cells", "CD45RA+/- T cells"]],
+    [["CD4^- T cells", "CD4^+ T cells", "CD4 T cells"]],
+    [["CD11b^+Gr-1^+ MDSC", "CD11b^-Gr-1^+ MDSC"]],
+    [["CD4+CD25-", "CD4+CD25+", "CD4-CD25-", "CD4+CD25", "CD4 CD25"]],
+    [["p53-/- mice", "p53+/+ mice", "p53+/- mice", "p53 mice", "p53- mice"]],
+    [["CTLA-4(+49) A/G", "CTLA-4(-49) A/G", "CTLA-4(49) A/G"]],
+    [["UGT1A1 *28", "UGT1A1 28"]],
+    [["*04 allele", "04 allele"]],
+    [["HLA-B*27", "HLA-B,27"]],
+    [["HLA-B*27", "HLA-B * 27"]],
+    [["-$500 saved", "$500 saved"]],
+    [["Lep-/- mice", "Lep+/+ mice", "Lep mice"]],
+    // An arrow made of a hyphen is no comparison, and != is not =.
+    [["leptin -> insulin", "leptin > insulin", "leptin - insulin", "leptin insulin"]],
+    [["dose != 5 mg", "dose = 5 mg", "dose 5 mg"]],
+    [["BMI 30-<35", "BMI 30-35", "BMI 30 <35", "BMI 30->35"]],
+    [["CYP2C19*2", "CYP2C19-2", "CYP2C19.2"]],
+    [["log10^(5) CFU", "log10 (5) CFU", "log10,(5) CFU"]],
+    // A minus that ends a term is not dropped, whatever it stands behind.
+    [["BMI 30-", "BMI 30+", "BMI 30"]],
+    [["2\u2033,6\u2033-diol", "2,6-diol", "2\u2033-6\u2033-diol"]],
+    [["rest %,30 min", "rest,30 min", "rest %,-30 min"]],
+    // Older abstracts put a power in brackets, right behind the 10. A name that ends in 10 has none, unless a blank stands before it.
+    [["10(6) cells", "10 (6) cells", "10(-6) cells", "10(6.5) cells", "106 cells", "10 cells"]],
+    [["IL-10", "IL 10", "IL-10(6)"]],
+    [["36+6 weeks", "36-6 weeks", "36 6 weeks", "36(6) weeks", "366 weeks"]],
+    // Behind a comma and a blank a bracket counts.
+    [["OR 2, (5-9)", "OR 2,5-9", "OR 2, 5-9"]],
+    // What may follow BA.4 is not what may follow BA, 4.
+    [["BA.4", "BA,4"]],
+    [["5xFAD mice", "5FAD mice"]],
+    [["IL-10(-1082)", "IL-10(1082)", "IL-10"]],
+    [["CD45RA + T cells", "CD45RA - T cells", "CD45RA T cells"]],
+    [["CD3- CD56+ NK cells", "CD3+ CD56+ NK cells", "CD3 CD56+ NK cells"]],
+    [["SpO2 <90%", "SpO2 >90%", "SpO2 90%"]],
+    [["cost of -$500", "cost of $500", "cost of -500"]],
+    // Behind a caret a sign belongs to the name, but not in front of a number, a bracket or, if it is a minus, a word.
+    [["HER2^-(n = 12)", "HER2(n = 12)"]],
+    [["CD4-28", "CD4^-28"]],
+    [["CD3^-depleted cells", "CD3-depleted cells"]],
+    [["Cl^- channels", "Cl-channels"]],
+    // Only right behind a word does a dash before an amount just join the two.
+    [["phase 2-$500 cost", "phase 2 $500 cost"]],
+    [["Fig (A)-$500", "Fig (A) $500"]],
+    // More than three other signs in a row are found only by a term that has them.
+    [["food ;;; intake", "food; intake"]],
+    [["Ca2+ --- dependent", "Ca2+ dependent"]],
+    [["Ca2+ - dependent", "Ca2+ dependent"]],
+    [["(A) ;;-6 kg", "(A) -6 kg"]],
+    // The second of these also finds "HER2-; 14 patients".
+    [["HER2- 14 patients", "HER2(-) 14 patients"]],
+    [["rac (\u00b1)-3,4-MDMA", "rac \u00b1 -3,4-MDMA"]],
+    [["10. (5 mg)", "10.5 mg"]],
+    [["T-score < (- 2.5)", "T-score < (; 2.5)"]],
+    [["SpO(2<90%)", "SpO-2<90%"]],
+    // What ends a name or goes on is no power and no sum.
+    [["IL-10(6) levels", "IL-10^6 levels"]],
+    [["110(6) cells", "110^6 cells"]],
+    [["10(6)5 mg", "10^(6)5 mg"]],
+    [["36(+6)5 days", "36+65 days"]],
+    [["C57BL/6", "C57BL-6"]],
+    [["B.1.1.7", "B,1.1.7"]],
+    // Rarer signs are not dropped either: marks that look like a comparison, infinity, the sexes, a division, currencies, a delta.
+    [["HbA1c \u02c37%", "HbA1c \u02c27%", "HbA1c 7%"]],
+    [["AUC(0-\u221e)", "AUC(0-t)", "AUC(0)"]],
+    [["\u2640 mice", "\u2642 mice", "mice"]],
+    [["2\u00f75 mg", "2-5 mg", "2 5 mg"]],
+    // 17-30 is also found where a text has 17--30, as abstracts of the 1970s do. The term with two hyphens finds nothing else.
+    [["17-30 days", "17--30 days", "17 30 days", "30 days"]],
+    // Two dashes behind a word may be a dash and a minus. So "drug--5 mg" is also found in "drug-\u22125 mg", and the others are not.
+    [["drug--5 mg", "drug-5 mg", "drug -5 mg"]],
+    [["CI \u22128.3 kg-\u22122.1 kg", "CI \u22128.3 kg-2.1 kg"]],
+    [["tax of 5\u00a2", "tax of $5", "tax of 5"]],
+    [["\u2206BMI", "BMI"]],
+    [["TNF\u22d8IL-6", "TNF\u22d9IL-6", "TNF<IL-6", "TNF IL-6"]],
+  ])("tells apart %j", (terms) => {
+    for (const match of ["words", "acronym"] as const) expect(new Set(terms.map((text) => key(text, match))).size).toBe(terms.length);
+  });
+
+  it.each([
+    // The usual dashes, with blanks or without. The test of the SQL function goes through all of them.
+    [["2-5 mg", "2 - 5 mg", "2 \u2013 5 mg", ...Array.from("\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u207b\u208b\ufe58\ufe63\uff0d\u05be", (dash) => `2${dash}5 mg`)]],
+    [["2.5 mg", "2\u00b75 mg", "2\u22c55 mg", "2\u22195 mg", "2\uff0e5 mg", "2.5-mg", "2.5mg"]],
+    [["\u22655 mg", "\u2265 5 mg", ">=5 mg", ">= 5 mg", "> or = 5 mg", "> OR = 5 mg", ">/=5 mg", "> / = 5 mg", "\u2a7e5 mg", "\u22675 mg"]],
+    [["\u22645 mg", "\u2264 5 mg", "<=5 mg", "<= 5 mg", "< or = 5 mg", "</=5 mg", "< / = 5 mg", "\u2a7d5 mg", "\u22665 mg"]],
+    [["HbA1c > 7%", "HbA1c >7%", "hba1c>7 %", "HbA1c\uff1e7\uff05"]],
+    [["1:2 ratio", "1 : 2 ratio", "1\u22362 ratio"]],
+    [["1/2 dose", "1 / 2 dose", "1\u22152 dose", "1\u20442 dose"]],
+    [["1 500 kcal", "1\u00a0500 kcal", "1\u202f500 kcal", "1  500 kcal"]],
+    [["10\u2076 cells", "10^6 cells", "10(6) cells", "10[6] cells"]],
+    [["10\u207b\u2076 M", "10^-6 M", "10(-6) M", "10^(-6) M"]],
+    [["10\u2075\u201310\u2076 CFU", "10(5)-10(6) CFU", "10^(5)-10^(6) CFU"]],
+    [["10^4.5 TCID50", "10(4.5) TCID50"]],
+    [["36+6 weeks", "36\u207a\u2076 weeks", "36(+6) weeks", "36 (+6) weeks", "36 +6 weeks", "36 + 6 weeks"]],
+    [["Salmonella 4,[5],12:i:-", "Salmonella 4,5,12:i:-"]],
+    [["5.2 \u00b1 1.3", "5.2 (\u00b11.3)", "5.2 (+/-1.3)"]],
+    [["5xFAD mice", "5\u00d7FAD mice", "5XFAD mice"]],
+    [["1,4xylanase", "1,4-xylanase"]],
+    [["IL-10", "IL10", "IL\u201310"]],
+    [["IL-10 (-1082)", "IL-10 (\u22121082)", "IL-10 [-1082]"]],
+    [["SpO2 <90%", "SpO(2) <90%", "SpO\u2082 < 90%"]],
+    [["I2=75%", "I2 = 75%", "I\u00b2 = 75%"]],
+    [["log10\u2075 CFU", "log10^5 CFU"]],
+    [["1'500 kcal", "1\u2019500 kcal"]],
+    [["25 (10-50) years", "25 [10-50] years"]],
+    [["CD4+ T cells", "CD4+T cells", "CD4+, T cells"]],
+    // Between two words, and right behind one, these signs only separate.
+    [["fat + sugar", "fat & sugar"]],
+    [["K+-2Cl", "K+/2Cl", "K+ 2Cl"]],
+    [["loss 5 kg", "loss - 5 kg", "loss-5 kg", "loss -- 5 kg"]],
+    [["loss --5 kg", "loss--5 kg", "loss\u2013\u22125 kg", "loss \u2014-5 kg"]],
+    [["-5 kg change", "--5 kg change"]],
+    [["food-intake", "food--intake"]],
+    [["GLP-1", "GLP\u200b-1", "GLP-\u200b1"]],
+    [["Fig.5 legend", "Fig. 5 legend", "Fig, 5 legend"]],
+    [["group (a).5 mg", "group (a), 5 mg"]],
+    // Right behind a closing bracket a hyphen is no minus.
+    [["[3H]-5-HT", "[3H]5-HT", "(3H)-5-HT"]],
+    // Behind the number of a name, a blank or a bracket separates as it does behind a word.
+    [["GLP-1(7-36) amide", "GLP-1-(7-36)-amide", "GLP-1[7\u201336]amide"]],
+    [["GLP-1 7-36", "GLP-1 (7-36)"]],
+    [["IL-6 -174G/C", "IL-6 (-174G/C)", "IL-6 (\u2212174 G/C)"]],
+    [["PM2.5 10 \u00b5g", "PM2.5 (10 \u00b5g)"]],
+    // A Hebrew prefix stands with a hyphen before every number, so that number is no name.
+    [["\u05dc-5 - 10 \u05d9\u05de\u05d9\u05dd", "\u05dc-5-10 \u05d9\u05de\u05d9\u05dd"]],
+    // Between two numbers, a bracket behind another sign says nothing.
+    [["2-deoxy-2-[18F]fluoro-D-glucose", "2-deoxy-2-[(18)F]fluoro-D-glucose"]],
+    [["[3-3H]glucose", "[3-(3)H]glucose"]],
+    [["omega-3\u2122 1000 mg", "omega-3\u00ae 1000 mg"]],
+    // The sign belongs to what stands before it.
+    [["K+, 5 mM", "K+ 5 mM", "K+ (5 mM)"]],
+    [["5 \u00b1 2 kg", "5\u00b12 kg", "5 +/- 2 kg"]],
+    [["Mc4r+/- mice", "Mc4r\u00b1 mice", "Mc4r\u207a/\u207b mice", "Mc4r-/+ mice"]],
+    [["Mc4r+/- mice", "Mc4r\u2213 mice"]],
+    [["5 \u00b1 2 kg", "5 \u2213 2 kg", "5 -/+ 2 kg"]],
+    [["US $500 cost", "US-$500 cost", "US\u2014$500 cost"]],
+    // Of two dashes the second may be the minus of the amount.
+    [["loss--$500 a year", "loss\u2013\u2212$500 a year", "loss -$500 a year"], ["loss-$500 a year", "loss $500 a year"]],
+    [["(\u00b1)-3,4-MDMA", "(+/-)-3,4-MDMA"]],
+    // The 4 ends a name, so this is no sum.
+    [["CTLA-4(+49) A/G", "CTLA-4 (+49) A/G", "CTLA-4 +49 A/G"]],
+    [["10 mg kg-1", "10 mg kg\u207b\u00b9", "10 mg kg1"]],
+    // Signs that look alike: the ordinal sign and a ring for the degree sign, two other asterisks.
+    [["37 \u00b0C", "37 \u00baC", "37 \u02daC"]],
+    [["CYP2C19*2", "CYP2C19\u22172", "CYP2C19\u204e2"]],
+    [["T-score \u2264 -2.5", "T-score <= \u22122.5", "T-score \u2264 - 2.5"]],
+    [["HER2-", "HER2\u2212", "HER2\u207b", "HER2(-)", "HER2 (\u2212)", "HER2-,"]],
+    [["BMI 30-", "(BMI 30-)", "\"BMI 30-\"", "\u201cBMI 30\u2212\u201d"]],
+    [["CD45RA- T cells", "CD45RA(-) T cells", "CD45RA\u207b T cells", "CD45RA^- T cells"]],
+    [["CD45RA+ T cells", "CD45RA + T cells", "CD45RA(+) T cells", "CD45RA\u207a T cells", "CD45RA^(+) T cells"]],
+    [["p53-/- mice", "p53\u2212/\u2212 mice", "p53(-/-) mice", "p53 -/- mice"]],
+    [["leptin -> insulin", "leptin --> insulin", "leptin \u2192 insulin", "leptin \u2013> insulin"]],
+    [["BMI 30-<35", "BMI 30 \u2013 < 35"]],
+    [["CYP2C19*2", "CYP2C19(*)2", "CYP2C19[*]2"]],
+    [["2\u2033,6\u2033-diol", "2'',6''-diol", "2\",6\"-diol", "2\u2032\u2032,6\u2032\u2032-diol"]],
+    // A comma behind one of these signs separates. It is no decimal sign.
+    [["rest %,30 min", "rest %, 30 min"]],
+    [["CD45RA-,30 min", "CD45RA-, 30 min"]],
+    [["CD45RA+,30 min", "CD45RA+, 30 min"]],
+    [["Lep-/-,30 min", "Lep-/-, 30 min"]],
+    [["Lep+/+,30 min", "Lep+/+, 30 min"]],
+    [["K+,30 min", "K+, 30 min"]],
+    [["pre-,30 min", "pre-, 30 min"]],
+    [["\"rest\",30 min", "\"rest\", 30 min"]],
+    // The hyphen waits for its word.
+    [["5- and 10-year survival", "5 and 10-year survival"]],
+    // Between two words a star only separates.
+    [["gene*diet interaction", "gene, diet interaction"]],
+    [["CD8^+ CD28^- T cells", "CD8+ CD28- T cells"]],
+    [["HER2^- 14 patients", "HER2- 14 patients"]],
+    [["aged 65+", "aged 65^+"]],
+    [["from US-$80 to US-$90", "from US $80 to US $90"]],
+    // A bracket in front of other signs is not counted among them.
+    [["(low fat)., exercise", "(low fat), exercise"]],
+    [["p < (0.05)", "p < 0.05"]],
+    [["T-score < - 2.5", "T-score < (-2.5)", "T-score < -2.5"]],
+    [["T-score \u2264\u200b2.5", "T-score \u2264 2.5"]],
+    [["T-score \u2264\u200b-2.5", "T-score \u2264 -2.5"]],
+    [["5x10(6) cells", "5x10^6 cells", "5x10\u2076 cells"]],
+    [["\u05d1-10(6) \u05ea\u05d0\u05d9\u05dd", "\u05d1-10\u2076 \u05ea\u05d0\u05d9\u05dd"]],
+    [["log10^(-5)", "log10^-5"]],
+    [["HbA1c > 7%", "HbA1c \u02c3 7%", "HbA1c \u3009 7%", "HbA1c \u232a 7%"]],
+    [["\u0394BMI", "\u2206BMI", "\u25b3BMI"]],
+    [["677C\u2192T", "677C\u27f6T", "677C\u2794T"]],
+    [["2-5 mg", "2\u02d75 mg"]],
+    [["17--30 days", "17 -- 30 days", "17\u2013\u201330 days"]],
+    // Behind a name, two hyphens are a dash.
+    [["CD4-CD8 ratio", "CD4--CD8 ratio"]],
+    [["CD4 CD8 ratio", "CD4 -- CD8 ratio"]],
+    [["HER2-positive", "HER2--positive"]],
+    // The wide and the small forms that come with East Asian text.
+    [["$500 cost", "\uff04500 cost", "\ufe69500 cost"]],
+    [["\u00a3500 cost", "\uffe1500 cost"]],
+    [["dose = 5 mg", "dose \uff1d 5 mg", "dose \ufe66 5 mg", "dose \u207c 5 mg", "dose \u208c 5 mg"]],
+    [["dose != 5 mg", "dose !\uff1d 5 mg", "dose \u2260 5 mg"]],
+    [["~5 mg", "\u02dc5 mg"]],
+    [["CD4+ T cells", "CD4\u02d6 T cells", "CD4\u208a T cells"]],
+    [["37 \u00b0C", "37 \u2218C", "37 \u25e6C"]],
+    [["10^4.5 TCID50", "10^ 4.5 TCID50"]],
+    [["dose; 5 mg", "dose \u27e85 mg\u27e9"]],
+  ])("reads as one term %j", (terms) => {
+    expect(new Set(terms.map((text) => key(text))).size).toBe(1);
+  });
+
+  it("reads an X behind a digit as the multiplication sign, and elsewhere as a letter whose case counts in an acronym", () => {
+    expect(key("P2X receptor", "acronym")).toBe(key("P2x receptor", "acronym"));
+    expect(key("LXR X", "acronym")).not.toBe(key("LXR x", "acronym"));
+    // The same letters as ordinary words and as an acronym are two terms.
+    expect(key("a-7")).not.toBe(key("aA-7", "acronym"));
+  });
+
+  it("keeps names that hold digits, a hyphen or a point as they are", () => {
+    for (const spellings of [["GLP-1", "GLP 1", "GLP1", "GLP\u22121"], ["PM2.5", "PM\u2082.\u2085", "PM 2.5"], ["A\u03b21-42", "A\u03b21\u201342"], ["5-HT2C", "5HT2C"], ["vitamin B12", "vitamin B-12"]]) {
+      expect(new Set(spellings.map((text) => key(text))).size).toBe(1);
+      expect(spellings.every((text) => isSearchableTerm(text, "words"))).toBe(true);
+    }
+    // The angle brackets around a whole term are no comparison.
+    expect(key("<GLP-1>")).toBe(key("GLP-1"));
+  });
+
+  it("refuses the notations that it could only misread, and no other number", () => {
+    // Unicode writes 1\u00bd as 11/2, and the sign of an exponent would be a hyphen. A minus beside a blank could be a dash.
+    for (const text of ["\u00bd dose", "1\u00bd dose", "\u2153 of patients", "p < 5e-8", "5E\u22128 threshold", "- 80 \u00b0C", "- $500 saved", "\u2212\u00a05 kg", " (\u2013 .5 kg)", "HER2 -", "(HER2 -)", "\"HER2 -\"", "\u201c- 80 \u00b0C\u201d", "BMI 30 \u2013", "5\u202610 mg", "5 ... 10 mg", "zinc\u2026 5", "p = 0..05", "\u221210\u2026\u22125 \u00b0C", "5\u2026<10 mg", "5 ... \u00b110 mg", "from $5... ($10)"]) expect([text, isSearchableTerm(text, "words")]).toEqual([text, false]);
+    for (const text of ["5 mg", "2.5 mg", "1/2 dose", "HbA1c > 7%", "1,500 kcal", "2.5e+6 cells", "p < 5 \u00d7 10\u207b\u2078", "CYP2E1", "25(OH)D", "4 \u00d7 4 min", "COVID-19", "-80 \u00b0C", "-$500 saved", "10(6) cells", "36(+6) weeks", "< - 5 kg", "GLP - 1", "HER2-", "HER2 (-)", "\"HER2-\"", "5-HT/NA-", "HER2\ufeff-", "Lep -", "IL-6 (T cells -)", "GLP-1\u2026", "zinc \u2026 iron", "GLP-1\u2026 at -5 \u00b0C"]) expect([text, isSearchableTerm(text, "words")]).toEqual([text, true]);
   });
 });
 
@@ -238,6 +505,9 @@ describe("parseLocalLimit", () => {
     // A hole in a list is no value.
     expect(codes(parseLocalLimit({ kind: "selection", paper_ids: new Array(2), complete: true }))).toEqual(["limit.paper_ids[0] invalid_value", "limit.paper_ids[1] invalid_value"]);
     expect(codes(parseLocalLimit({ kind: "selection", paper_ids: Array(L.maxSelectedPapers + 1).fill(UUID_A), complete: true }))).toEqual(["limit.paper_ids too_many"]);
+    expect(codes(parseLocalLimit({ kind: "selection", paper_ids: [UUID_A, UUID_A.toUpperCase()], complete: true }))).toEqual(["limit.paper_ids duplicate_value"]);
+    // Whether a list is whole has to be said, not guessed.
+    for (const complete of [undefined, null, 1, "true"]) expect(codes(parseLocalLimit({ kind: "selection", paper_ids: [UUID_A], complete }))).toEqual(["limit.complete invalid_value"]);
     expect(codes(parseLocalLimit({ kind: "years", from: 2020, to: null }))).toEqual(["limit.kind invalid_value"]);
   });
 });

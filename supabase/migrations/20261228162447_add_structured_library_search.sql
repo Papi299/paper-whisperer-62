@@ -14,11 +14,12 @@
 --
 -- THE PILOT GATE
 -- ─────────────────────────────────────────────────────────────────────────────
--- The caller qualifies through the role `owner`, as get_current_user_access()
--- resolves it, or through an own row in assistant_pilot_members. A manager does
--- not qualify by role. A membership grants the feature and nothing else: no
--- role, no quota exemption, no plan, no model. Missing or inconsistent evidence
--- answers no. The assistant's Edge Function can ask the same function with the
+-- The caller qualifies through an own row in assistant_pilot_members, or through
+-- the role `owner`, as get_current_user_access() resolves it. Either is enough, and
+-- the membership is looked at first: role evidence that is missing or inconsistent
+-- denies the owner, but not an enrolled tester. A manager does not qualify by role.
+-- A membership grants the feature and nothing else: no role, no quota exemption, no
+-- plan, no model. The assistant's Edge Function can ask the same function with the
 -- caller's own token before it contacts a provider.
 --
 -- BOUNDARIES
@@ -28,10 +29,10 @@
 -- auth.uid() as well. The two link tables have no owner column; they are read
 -- only for Projects, Tags and papers already found to be the caller's. No
 -- argument names an account. There is no dynamic SQL: a search term becomes a
--- pattern built from its letters and digits and from fixed fragments, so no
--- character a caller sends has a special meaning. A private note is tested for
--- presence and never searched or returned. service_role (C57), anon and PUBLIC
--- (C38, C56) receive nothing.
+-- pattern built from its letters and digits, from fixed fragments and, where a sign
+-- counts, from that sign, escaped. So no character a caller sends has a special
+-- meaning. A private note is tested for presence and never searched or returned.
+-- service_role (C57), anon and PUBLIC (C38, C56) receive nothing.
 --
 -- ERRORS — fixed messages that never echo input
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -195,33 +196,153 @@ DECLARE
   -- and marks that cannot be seen, such as one for the writing direction. The
   -- blanks are those of [:space:], written out: each class that a pattern names
   -- doubles what PostgreSQL has to keep for every character above U+07FF in it, and
-  -- a search for many of them then takes longer.
-  c_blank constant text := ' \t-\r\u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000';
-  c_soft constant text := '[-' || c_blank || '\u2010-\u2015\u2212\u207b\u208b\u2e3a\u2e3b\ufe58\ufe63\uff0d\u05be/\u2044\u2215\uff0f''\uff07\u02bc`\u00b4"\uff02\u00ab\u00bb\u2018-\u201f\u2039\u203a\u02b9\u2032-\u2034\u05f3\u05f4\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]';
+  -- a search for many of them then takes longer. The hyphen itself has to come
+  -- first in brackets, so it is not among the dashes.
+  c_blank  constant text := ' \t-\r\u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000';
+  c_hyphen constant text := '-\u2010\u2011';
+  c_minus  constant text := '\u02d7\u058a\u05be\u1400\u1806\u2012-\u2015\u2053\u207b\u208b\u2212\u2e17\u2e1a\u2e3a\u2e3b\u2e40\u2e5d\u3030\u30a0\ufe31\ufe32\ufe58\ufe63\uff0d';   -- all other dashes
+  c_dash   constant text := '\u2010\u2011' || c_minus;
+  -- Of two dashes in a row the second is a minus, unless both are hyphens: −8.3%-−2.1%, but IL-‐6, as text copied from a PDF may have it.
+  c_twice  constant text := '|[' || c_minus || '][-' || c_dash || ']|[' || c_hyphen || '][' || c_minus || ']';
+  c_slash  constant text := '/\u2044\u2215\uff0f';
+  c_quote  constant text := '''\uff07\u02bc`\u00b4"\uff02\u00ab\u00bb\u2018-\u201f\u2039\u203a\u02b9\u2032-\u2037\u2057\u05f3\u05f4';
+  c_unseen constant text := '\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff';
+  c_soft   constant text := '[-' || c_blank || c_dash || c_slash || c_quote || c_unseen || ']';
   -- Replaced in a term before Unicode's normal form, which would make letters of a
   -- trademark sign and a blank of an accent typed as an apostrophe. The two after
   -- them are letters to Unicode and stand for a prime and an apostrophe in print.
-  c_from constant text := '™℠´ʹʼ⁄∕';
-  c_to   constant text := '®®''''''//';
+  -- The rest are second forms of a sign that counts at a number, and two triangles, which people type for a delta.
+  c_from constant text := '™℠´ʹʼ⁄∕‐‑‒–—―−⁻₋⸺⸻﹘־֊᐀᠆⁓⸗⸚⹀⹝〰゠︱︲·⋅∙∶≧⩾≦⩽∼≈〜º˚∗⁎∓[]˂˃〈〉˜˗˖∘∆⟶➔➜➝➞⮕〈〉◦△';
+  c_to   constant text := '®®''''''//-------------------------...:≥≥≤≤~~~°°**±()<><>~-+°Δ→→→→→→<>°Δ';
   -- A raised or lowered digit counts as the digit: VO₂max is VO2max.
   c_digits  constant text := '0123456789';
   c_raised  constant text := '⁰¹²³⁴⁵⁶⁷⁸⁹';
   c_lowered constant text := '₀₁₂₃₄₅₆₇₈₉';
+  c_digit   constant text := '[0-9' || c_raised || c_lowered || ']';
   c_word    constant text := '[:alnum:]' || c_raised || c_lowered;   -- what a word is made of, inside brackets
   c_sign    constant text := '(?:[^' || c_word || c_gap || ']|[ʹʼ])';
   -- PubMed's older abstracts put what is lowered or raised in brackets: 5-HT(2C),
   -- VO(2)max, CD4(+) T cells. So brackets are not counted before other signs, and
   -- in a term with letters and digits they are blanks. Where letters meet digits,
   -- one behind a blank may hold something else: phase 3 is not "phase (3 months)".
-  c_signs   constant text := '[][()]*' || c_sign;
   c_loose   constant text := replace(c_soft, '[-', '[-()\[\]');
   c_touch   constant text := replace(c_loose, c_blank, '') || '*' || c_soft || '*';
-  -- Only whole words count, and childrenʼs and 3ʹUTR hold the words children and
-  -- UTR, although both marks are letters to Unicode. Two checks side by side: with
+  -- Only whole words count, and childrenʼs and 3ʹUTR hold the words children and UTR,
+  -- although both marks are letters to Unicode, as is º for ° in 37º. Two checks side by side: with
   -- both in one, PostgreSQL needs about ten times as long. One pair for all terms of
   -- a pattern: each is compiled at a cost that grows with the characters in use.
-  c_start   constant text := '(?:(?<![' || c_word || '])|(?<=[ʹʼ]))(?:';
-  c_end     constant text := ')(?:(?![' || c_word || '])|(?=[ʹʼ]))';
+  c_start   constant text := '(?:(?<![' || c_word || '])|(?<=[ʹʼº]))(?:';
+  c_end     constant text := ')(?:(?![' || c_word || '])|(?=[ʹʼº]))';
+
+  -- NUMBERS. Between words most signs only separate. At a number they can make another
+  -- number of it, so these have to be in the text as in the term: every sign between
+  -- two numbers, a sign that compares, wherever it stands, and beside a number one that
+  -- is read as a word. Arrows, ♀, ♂ and nearly every sign of mathematics that is not read as a hyphen, a
+  -- slash, a star, a point, a colon or a bracket count like those that compare. The wide and the small
+  -- forms and marks that only look like one stand in some texts; in a term they are the plain sign.
+  -- In a term, the two in a circle stand for a minus and a plus behind a name with a number, and the two in a square for -/- and +/+.
+  c_less    constant text := '<＜﹤˂〈〈';
+  c_more    constant text := '>＞﹥˃〉〉';
+  c_same    constant text := '=＝﹦⁼₌';
+  c_compare constant text := c_less || c_more || c_same || '~～〜˜±÷♀♂\u2190-\u2211\u2213\u2214\u2216\u221a-\u2235\u2237-\u22c4\u22c6-\u22ff\u2794-\u27c4\u27c7-\u27e5\u27f0-\u27ff\u2900-\u2982\u2999-\u2bff';
+  c_plus    constant text := '+⁺₊＋﹢˖';
+  c_percent constant text := '%％﹪‰‱°˚∘◦';
+  c_money   constant text := '$\u00a2-\u00a5\u058f\u060b\u07fe\u07ff\u09f2\u09f3\u09fb\u0af1\u0bf9\u0e3f\u17db\u20a0-\u20cf\ua838\ufe69\uff04\uffe0\uffe1\uffe5\uffe6';
+  c_halves  constant text := '\u00bc-\u00be\u2150-\u215f';   -- ½ and the like
+  c_counted constant text := c_compare || c_plus || c_percent || '×' || c_money;
+  c_not_counted constant text := '(?!-[' || c_money || '])[^' || c_counted || ']';   -- a cost of -$5 is none of $5
+  c_free    constant text := replace(c_sign, '[^', '[^' || c_halves || c_counted);   -- any other sign, beside a number
+  c_free_at_word constant text := replace(replace(c_sign, '[^', '[^' || c_compare), 'ʼ', 'ʼº');   -- (ºC) is typed for (°C)
+  c_space   constant text := '[' || c_blank || c_unseen || ']';
+  c_apart   constant text := '[()\[\]' || c_blank || c_unseen || ']';   -- as in K+ (5 mM)
+  -- The forms of one sign; a sign that is not here is only itself. Older abstracts
+  -- write ≥ as "> or =" or >/=, → as -->, and CYP2C19*2 as CYP2C19(*)2. So > is no > behind a hyphen, nor = behind
+  -- an exclamation mark. An x that stands alone is a multiplication sign.
+  c_or_to   constant text := c_space || '*(?:(?:[oO][rR]|[' || c_slash || '])' || c_space || '*)?';
+  c_or      constant text := c_or_to || '[' || c_same || ']';
+  -- A plus or a minus that is one half of +/-, -/+, -/- or +/+ is none of its own. And a minus right before a letter is a
+  -- hyphen, unless a marker with a number or a capital and a sign of its own follows: CD3-CD56+ is CD3- CD56+. Two long
+  -- dashes of one kind are one dash. Digits and capitals are written out, for the reason given above `c_blank`.
+  c_twofold constant text := '[' || c_slash || '][-' || c_dash || c_plus || ']';
+  c_halved  constant text := '(?<![-' || c_dash || c_plus || '][' || c_slash || '])';
+  c_marked  constant text := '(?:[[:alpha:]]+[-' || c_dash || ']?[0-9][0-9.·⋅∙．]*[[:alpha:]]*(?:[' || c_slash || '][0-9]+)?|[[:alpha:]]*[A-Z][[:alpha:]]*)[(\[^]?';
+  c_marker  constant text := '(?:' || c_marked || '[-' || c_dash || '])*' || c_marked || '(?:[' || c_plus || ']|[-' || c_dash || '](?![' || c_word || ']))';
+  c_spread  constant text := '(?:[±∓]|[' || c_plus || '][' || c_slash || '][-' || c_dash || ']|[-' || c_dash || '][' || c_slash || '][' || c_plus || '])';
+  c_forms   constant jsonb := jsonb_build_object(
+    '.', '[.·⋅∙．]', ',', '[,，]', ':', '[:∶：]', '/', '[' || c_slash || ']', '-', '[-' || c_dash || ']', '''', '[' || c_quote || ']+',
+    '(', '[(\[]', ')', '[)\]]', '+', c_halved || '[' || c_plus || '](?!' || c_twofold || ')', '%', '[%％﹪]', '=', '(?<!!)[' || c_same || ']', '~', '[~∼≈～〜˜]', '®', '[®™℠]', '°', '[°º˚∘◦]', '*', '(?:[(\[])?[*∗⁎＊]',
+    '$', '[$﹩＄]', '¢', '[¢￠]', '£', '[£￡]', '¥', '[¥￥]', '₩', '[₩￦]',
+    '<', '[' || c_less || ']', '>', '(?<![-' || c_dash || '])[' || c_more || ']', '≤', '(?:[≤≦⩽]|[' || c_less || ']' || c_or || ')', '≥', '(?:[≥≧⩾]|[' || c_more || ']' || c_or || ')',
+    '≠', '(?:≠|![' || c_same || '])', '→', '(?:[→⟶➔➜➝➞⮕]|[-' || c_dash || ']{1,2}[' || c_more || '])',
+    '±', '(?:[(\[])?' || c_spread, '⊟', '(?:⊟|[-' || c_dash || '][' || c_slash || '][-' || c_dash || '])', '⊞', '(?:⊞|[' || c_plus || '][' || c_slash || '][' || c_plus || '])',
+    '⊖', '(?<![-' || c_dash || c_blank || c_unseen || c_slash || '])(?!\u2013{2}|\u2014{2}|\u2015{2})[-⊖' || c_dash || '](?:(?![' || c_hyphen || '(\[' || c_word || ']|' || c_twofold || ')|(?=' || c_marker || '))',
+    '⊕', c_halved || '[⊕' || c_plus || '](?!' || c_twofold || ')', '×', '(?:×|' || c_space || '[xX](?![' || c_word || ']))');
+  -- A number is found only whole. It is a part of another one if a digit and a joining sign stand
+  -- before or behind it, as in 2.5, 2-5, 2~5, 1:5, 1/5, 1,500, 1''500 and 36+6, or if it has a minus or a
+  -- point of its own. So is the 5 of 10 +/- 5, but not the 10. A blank joins only three digits, 1 500, and a fraction, 1 1/2.
+  -- But right behind a word a number is mostly a name, and what follows it stands for itself:
+  -- D2/5-HT2A, BRCA1/2, miR-21-5p, "GLP-1 100 nM", "COVID-19 – 2 years later". Only a point, a comma
+  -- or a colon before a digit, a power or a fraction makes another name of it, as in Nav1.7, and behind
+  -- a decimal a range: PM2.5-10. So `c_alone` says that a number, or the first of several in a row, is behind no word. A closing bracket counts as one: [3H]-5-HT.
+  -- A Hebrew letter does not: a prefix is written with a hyphen before every number. In a
+  -- term, `c_named` finds the number of a name. There a lone x is no word either: 5x10(6).
+  -- Notations that cannot be compared: ½, which Unicode's normal form writes with this
+  -- slash, so that 1½ would become 11/2, 5e-8, whose sign would be a hyphen, and points
+  -- before a number, as that form also writes the "…" of 5…10. And a term
+  -- that begins with "- 5" or ends with "HER2 -": with a blank on both sides, or between it and its number, a minus is not told from a dash.
+  c_refused constant text := '\u2044|[0-9][eE]-[0-9]|\.\.[-\s.,(\[' || c_counted || ']*[0-9]|^[\s(' || c_quote || ']*-\s+[.,' || c_money || ']*[0-9]|[0-9]\S*\s+-[\s)' || c_quote || ']*$';
+  c_ranges  constant text := '-~∼～〜˜…÷' || c_dash;   -- first inside brackets, for its hyphen
+  c_ranged  constant text := '(?:[' || c_ranges || ']|\.{2})';   -- often "…" is typed as points
+  -- Before the upper end of a range: 30 – <35, -10 – -5, .34-.95. In abstracts of the 1970s also 20--30, for 20–30.
+  c_upto    constant text := '(?:[' || c_less || ']' || c_or || '|' || c_spread || '|[-' || c_dash || c_plus || '.·⋅∙．' || c_less || c_same || '~～〜˜\u223c-\u228b\u2a7d-\u2abf' || c_blank || c_unseen || '])*';
+  c_joined  constant text := '(?:' || c_space || '*(?:[(\[]' || c_space || '*[' || c_plus || ']' || c_space || '*|[' || c_plus || '])|[*∗⁎＊]|' || c_space || '+[' || c_plus || '*∗⁎＊]' || c_space || '+)';   -- 36+6 weeks, in older abstracts 36(+6), and 5*10^6
+  c_comma   constant text := ',，';
+  c_point   constant text := '.·⋅∙．•‧․' || c_comma;   -- a bullet is a point only behind a digit: `c_own` leaves it out
+  c_colon   constant text := ':∶：';
+  c_inner   constant text := c_dash || c_slash || c_point || c_colon;   -- between the numbers of a name
+  -- Between a number and the second one of a range, a fraction or a ratio. A plus behind a slash begins a number of its own: +49/+6230.
+  c_second  constant text := '(?:' || c_space || '*(?:' || c_ranged || c_upto || '|[' || c_slash || ']' || replace(replace(c_upto, c_spread, '[±∓]'), c_plus, '') || ')|[' || c_colon || ']|' || c_space || '+[' || c_colon || ']' || c_space || '+)';
+  c_name    constant text := ')\]\u2206\u25b3' || c_word;   -- what a name ends with, the triangle of ∆-9-THC included
+  c_numbered constant text := '(?:(?![xX\u05d0-\u05ea])|[[:alpha:])](?![\u05d0-\u05ea]))[[:alpha:])]-?(?:[[:digit:]]+[-.,/:])*[[:digit:]]+';
+  c_named   constant text := c_numbered || '$';
+  c_unnamed constant text := '(?<!(?![xX\u05d0-\u05ea])[[:alpha:]]-?|[[:digit:]])';
+  -- A minus says something of the name before it if that ends in a number, or in one with letters right behind it, and no
+  -- letter, digit, bracket or second hyphen follows: HER2-, CD45RA- T cells. Where the minus ends the term, a blank may stand before that
+  -- number: "CD 5-". But in "5- and 10-year" the hyphen is one that waits for its word.
+  c_status  constant text := '(' || c_numbered || '[[:alpha:]]*(?:[[:space:]]*\()?)-(?![-[:alnum:](])|([[:digit:]][[:alpha:]]*(?:[[:space:]]*\()?)-(?=[[:space:])' || c_quote || ']*$)';
+  c_alone   constant text := '(?:^|[\u05d0-\u05ea]|[^-' || c_name || c_inner || ']|[-' || c_dash || ']{2}|(?:^|[^' || c_digits || c_raised || c_lowered || '])[' || c_slash || c_point || c_colon || '])[-' || c_dash || ']?(?:' || c_digit || '+[-' || c_inner || '])*';
+  c_listed  constant text := '[^-' || c_dash || c_plus || '][' || c_slash || ']';   -- behind it a minus or a plus is that of the next number, -238/-308, but not in +/-5 or apoE-/-8-week-old
+  -- A minus or a point of its own. A dash is none right behind a word, a closing bracket or %, nor behind a bracket or a
+  -- plus that is itself right behind a word: 10%-15%, K+-2Cl and min(-1), as older abstracts write min⁻¹. A comma is
+  -- none behind any of these signs: "6-,12-week", "20%,30 min".
+  c_own     constant text := '(?:^|[^-(\[' || c_dash || c_plus || c_percent || c_name || c_slash || c_unseen || ']|(?:^|[^' || c_name || '])[(\[' || c_plus || ']|' || c_listed || ')[-' || c_dash || ']' || c_twice || '|(?:^|[^.·⋅∙．' || c_name || '])[.·⋅∙．]'
+                          || '|(?:^|[^-' || c_dash || c_quote || c_plus || c_percent || c_name || '])[' || c_comma || ']';
+  c_debt    constant text := '(?:^|[^-' || c_dash || c_slash || c_name || ']|' || c_digit || '|' || c_listed || ')[-' || c_dash || ']' || c_twice;   -- the minus of -$5
+  -- 10(6) is the 10⁶ of older abstracts, unless the 10 ends a name: IL-10(5 ng/ml).
+  c_power   constant text := '[(\[][-' || c_dash || ']?';
+  c_powered constant text := c_power || '[0-9.·⋅∙．]+[)\]]';
+  c_first   constant text := '(?:' || c_alone || c_digit || '+|10\^?' || c_powered || ')';
+  c_ten     constant text := '(?:^|[^-' || c_dash || c_word || ']|[xX]|[)\]' || c_digits || '][-' || c_dash || '])10';
+  -- A factor, an exponent or a tolerance is no number of its own: 3 x 5, 10^5, 25.3 x 10(3) ± 4.5.
+  c_tied    constant text := '(?:' || c_digit || '|10\^?' || c_powered || ')' || c_space || '*(?:[×xX]|\^' || c_space || '*[(\[]?|[(\[]?' || c_spread || ')' || c_space || '*';
+  c_part_of constant text := c_tied || '|' || c_digit || '[' || c_point || c_quote || ']'
+                          || '|' || c_first || c_second
+                          || '|' || c_alone || c_digit || '+' || c_joined
+                          || '|' || c_ten || c_power
+                          || '|' || c_own;
+  -- In most places the few characters right before a number already decide: a sign of its own or another number and a
+  -- sign, or else a word and a blank. These two say nothing that `c_part_of` does not say. They only spare its long look,
+  -- which PostgreSQL begins anew for every text and term. Without them, the slowest searches for numbers took twice as long.
+  c_surely_part  constant text := '(?:^|[' || c_blank || '])[(\[]?[-.,' || c_dash || ']|(?:^|[^-' || c_name || c_inner || '])[0-9.]*[0-9](?:[.,:]| ?[-/±×x' || c_dash || '] ?)';
+  c_surely_alone constant text := '[a-wyzA-WYZ][,.]? ';   -- an x could be a multiplication sign
+  c_group_of constant text := '|' || c_alone || '[0-9]{1,3}' || c_space;
+  c_group_goes_on constant text := '|' || c_space || '[0-9](?:[0-9]{2}(?![0-9])|[' || c_slash || '][0-9])';   -- not behind 2019: "In 2019 123 patients"
+  -- Behind any number; behind one that is no name; and behind that, if the term has no word before it, as phase 2 has.
+  c_name_goes_on   constant text := '[' || c_point || c_colon || ']' || c_digit || '|' || c_space || '*(?:\^' || c_space || '*[(\[{]?[-' || c_dash || c_plus || ']?' || c_digit || '|[' || c_halves || '])';   -- CD4^+ is still CD4
+  c_goes_on        constant text := c_space || '*(?:' || c_ranged || '|[×xX](?!' || c_space || '*[-' || c_dash || c_plus || ']' || c_space || '))' || c_upto || c_digit || '|(?:[' || c_quote || ']|' || c_joined || '|' || c_space || '+[' || c_colon || ']' || c_space || '+)' || c_digit;
+  c_number_goes_on constant text := c_goes_on || '|' || c_space || '*[' || c_slash || ']' || c_space || '*' || c_digit;
+  -- The number behind such a point or slash belongs to a name as well: BA.4, B.1.1.7, C57BL/6.
+  c_dotted  constant text := '(?:[[:alpha:]][.]|(?:^|[^[:alpha:]])[[:upper:]]{1,4}/)(?:[[:digit:]]+[.])*$';
 
   -- Says that a design was not used, or names another method. It is taken out of
   -- a text before the text counts as a mention. A lookbehind would do the same
@@ -397,7 +518,11 @@ BEGIN
   -- (so GLP-1, GLP 1 and GLP1 are one term), at least one is needed between two
   -- words, and other punctuation stands for any one to three signs. What the
   -- term itself has there is always accepted, so that it finds a text it was
-  -- copied from. `words` ignores letter case and a regular English plural;
+  -- copied from. At a number, and for a comparison anywhere, the signs themselves
+  -- have to be there (NUMBERS, above): 2.5 is neither 2-5 nor a part of 12.5, and
+  -- > 7 is neither < 7 nor 7. This compares text. Nothing is computed or converted,
+  -- and what a term says is no evidence about the values or the participants of a
+  -- study. `words` ignores letter case and a regular English plural;
   -- `acronym` keeps letter case. After an acronym, a number and a last part of
   -- one or two letters, only a small s is a plural (EDs, but not EDS). A term may
   -- itself have it: GLP-1s and SSRIs find GLP-1 and SSRI. No ending may make a
@@ -414,27 +539,73 @@ BEGIN
         FROM unnest(ARRAY['authors', 'journals']) AS k(kind)
        CROSS JOIN LATERAL jsonb_array_elements_text(v_limits #> ARRAY[k.kind, 'names']) WITH ORDINALITY AS a(v, n)
     ), terms AS (
-      SELECT g.*, n.term, regexp_replace(n.term, '^[^[:alnum:]]+|[^[:alnum:]]+$', '', 'g') AS inside
-        FROM given g CROSS JOIN LATERAL (SELECT normalize(translate(g.text, c_from, c_to), NFKC) AS term) n
+      SELECT g.*, n.term, regexp_replace(n.term, '^[^[:alnum:]]+|[^[:alnum:]]+$', '', 'g') AS inside,
+             substring(n.term from '^[^[:alnum:]]+') AS head, substring(n.term from '[^[:alnum:]]+$') AS tail
+        FROM given g
+             -- 10⁶ is not 106, so a power gets the sign it has on a keyboard. 36⁺⁶ weeks are 36+6.
+       CROSS JOIN LATERAL (SELECT normalize(translate(regexp_replace(g.text, '([0-9])(⁻?[' || c_raised || '])', '\1^\2', 'g'), c_from, c_to), NFKC) AS term) f
+       CROSS JOIN LATERAL (SELECT regexp_replace(regexp_replace(regexp_replace(f.term, '^' || c_space || '*<([^<>]*)>' || c_space || '*$', '\1'),
+                                    '>' || c_or, '≥', 'g'), '<' || c_or, '≤', 'g') AS term) o
+             -- Older abstracts write 10⁶ as 10(6) and 36⁺⁶ as 36(+6), unless that number ends a name or goes on. An x in 5xFAD is a multiplication sign.
+       CROSS JOIN LATERAL (SELECT regexp_replace(regexp_replace(regexp_replace(o.term, c_unnamed || '10\^?\((-?[0-9]+(?:[.][0-9]+)?)\)(?![0-9])', '10^\1', 'g'),
+                                    c_unnamed || '([0-9]+)[[:space:]]*\((\+[0-9]+)\)(?![0-9])', '\1\2', 'g'), '([0-9])[xX](?=[[:upper:]])', '\1×', 'g') AS term) i
+             -- The sign behind a caret belongs to the name before it, CD4^-, and a dash right behind a word is no minus of an amount, US-$500.
+       CROSS JOIN LATERAL (SELECT regexp_replace(regexp_replace(i.term, '(' || c_numbered || '[[:alpha:]]*)\^(?=\(?(?:\+|-(?![[:alpha:](]))(?![0-9]))', '\1', 'g'),
+                                    '([[:alpha:]])-(?=[' || c_money || '])', '\1 ', 'g') AS term) k
+       CROSS JOIN LATERAL (SELECT replace(replace(replace(regexp_replace(replace(replace(regexp_replace(k.term, '--?>', '→', 'g'), '!=', '≠'), '(*)', '*'), '\+/-|-/\+', '±', 'g'), '(±', '±'), '-/-', '⊟'), '+/+', '⊞') AS term) w
+             -- Beside the letters of such a name a plus counts too: CD45RA+ T cells, also printed as CD45RA + T cells.
+       CROSS JOIN LATERAL (SELECT regexp_replace(regexp_replace(w.term, c_status, '\1\2⊖', 'g'), '([[:digit:]][[:alpha:]]+[[:space:]]*\(?)\+', '\1⊕', 'g') AS term) n
     ), parts AS (
       SELECT t.source, t.item, t.position, t.match, x.mixed, p.n, p.m[2] AS part, p.m[2] ~ '^[[:digit:]]' AS digits,
-             p.m[1] AS own, CASE WHEN x.mixed THEN translate(p.m[1], '()[]', '') ELSE p.m[1] END AS gap,
-             lag(p.m[2]) OVER w AS previous, lead(p.m[2]) OVER w AS next, lead(p.m[1]) OVER w AS next_own
+             CASE p.n WHEN 1 THEN t.head ELSE p.m[1] END AS own, CASE WHEN x.mixed THEN translate(p.m[1], '()', '') ELSE p.m[1] END AS gap, t.tail,
+             lag(p.m[2]) OVER w AS previous, lead(p.m[2]) OVER w AS next, lead(p.m[1]) OVER w AS next_own,
+             string_agg(p.m[1] || p.m[2], '') OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS written
         FROM terms t
        CROSS JOIN LATERAL (SELECT t.term ~ '[[:alpha:]×]' AND t.term ~ '[[:digit:]]' AS mixed) x
        CROSS JOIN LATERAL regexp_matches(t.inside, '([^[:alnum:]×]*)([[:alpha:]]+|[[:digit:]]+|×)', 'g') WITH ORDINALITY AS p(m, n)
       WINDOW w AS (PARTITION BY t.source, t.item, t.position ORDER BY p.n)
+    ), signs AS (
+      -- The signs before a part, and behind the last one, that have to be in the text. A point, a comma or a dash right
+      -- before a number belongs to it, -5 and .05, unless it is right behind a word, a closing bracket, or a bracket or a
+      -- plus of that word: GLP-1, [3H]-5-HT, kg(-1) and K+-2Cl. But IL-10(-1082) names a position. And a dash behind a
+      -- comparison belongs to the number too: "<= - 2.5". Between two numbers, blanks count only at a point or a comma:
+      -- "2 - 5" is "2-5", and "2, 5" is not "2,5". A bracket says nothing there behind another sign, as in 2-[(18)F] for
+      -- 2-[18F], nor right at a comma: 4,[5],12:i:-. Behind a point, or behind a comma and a blank, it counts.
+      SELECT p.*, a.apart, b.after_number,
+             nullif(CASE
+               WHEN digits AND b.after_number THEN regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+                    own, '[' || c_quote || ']+', '''', 'g'), '[()]*,[()]*', ',', 'g'), c_space || '+', ' ', 'g'), ' ?([^., ]) ?', '\1', 'g'), '([^., ()])[()]+', '\1', 'g')
+               ELSE regexp_replace(own, CASE WHEN digits OR b.after_number THEN c_not_counted ELSE '[^' || c_compare || ']' END, '', 'g')
+                    || CASE WHEN digits AND own ~ '\*$' THEN '*'
+                            WHEN digits AND own ~ ('[' || c_compare || '][(' || c_blank || c_unseen || ']*-' || c_space || '*$') THEN '-'
+                            WHEN digits AND own !~ '\)[-.,]$' AND (previous IS NULL OR own = '(-' AND length(part) > 1 OR own ~ ('(?:.\.|[^-+⊖⊕⊟⊞' || c_percent || c_quote || '],|[^-(+' || c_unseen || ']-|.[(+]-)$')) THEN coalesce(substring(own from '-?[.,]$|-$'), '') ELSE '' END
+             END, '') AS must_before,
+             CASE WHEN next IS NULL THEN nullif(regexp_replace(tail, CASE WHEN digits THEN c_not_counted ELSE '[^' || c_compare || ']' END, '', 'g'), '') END AS must_behind
+        FROM parts p
+             -- Behind the number of a name, a blank, a bracket or a comparison separates as it does behind a word, except in a
+             -- power: GLP-1 (7-36) and GLP-1-(7-36), I2=75%. That number may stand in brackets itself: SpO(2) <90%.
+       CROSS JOIN LATERAL (SELECT coalesce(digits AND own ~ ('[[:space:]()' || c_compare || ']') AND own !~ '\^[([:space:]]*[-+]?$'
+                                           AND (written ~ c_named OR own ~ '^\)' AND written ~ replace(c_named, '-?(?:', '\((?:')), false) AS apart) a
+       CROSS JOIN LATERAL (SELECT NOT apart AND coalesce(previous ~ '^[[:digit:]]', false) AS after_number) b
     ), links AS (
-      -- What stands before a part: other punctuation or a sign between two numbers, a change between letters and digits,
+      -- What stands before a part: signs that have to be there, other punctuation, a change between letters and digits,
       -- a hyphen or the like, or a blank or a slash. A multiplication sign needs no blanks, G×E, and people type an x for
       -- it between two other parts, but not in a name: Ma X is not Max.
       SELECT p.*, CASE WHEN previous IS NULL THEN 'none'
-                       WHEN gap !~ ('^' || c_soft || '*$') OR (gap <> '' AND digits AND previous ~ '^[[:digit:]]') THEN 'signs'
-                       WHEN digits <> (previous ~ '^[[:digit:]]') THEN 'touch'
+                       WHEN must_before IS NOT NULL THEN 'exact'
+                       WHEN gap !~ ('^' || c_soft || '*$') THEN 'signs'
+                       WHEN apart THEN 'blank'
+                       WHEN digits <> after_number THEN 'touch'
                        WHEN gap ~ '[^[:space:]/]' OR '×' IN (part, previous)
                          OR match <> 'name' AND (lower(part) = 'x' AND next IS NOT NULL OR lower(previous) = 'x' AND n > 2) THEN 'hyphen' ELSE 'blank' END AS link,
-             CASE source WHEN 'journals' THEN '+' ELSE '{1,' || greatest(3, length(CASE match WHEN 'name' THEN own ELSE ltrim(own, '()[]') END)) || '}' END AS most
-        FROM parts p
+             CASE WHEN digits OR after_number THEN c_free ELSE c_free_at_word END AS other,
+             CASE source WHEN 'journals' THEN '+' ELSE '{1,' || greatest(3, length(CASE WHEN match = 'name' OR must_before IS NOT NULL THEN own ELSE ltrim(own, '()') END) - coalesce(length(must_before), 0)) || '}' END AS most,
+             -- A minus or a point belongs to the number behind it, and so does a comparison. Nothing else stands between the
+             -- two then: "< 5" is not "< - 5". In "K+, 5 mM" the sign belongs to what stands before it.
+             coalesce(digits AND (must_before ~ '[-.,]$' OR own ~ ('[' || c_compare || '][(' || c_blank || c_unseen || ']*$')), false) AS bound,
+             -- Whether the first number of a row has a minus: -2.5-1.0, but not 10^-9-10^-5.
+             coalesce(string_agg(CASE WHEN after_number THEN '' WHEN must_before ~ '-' THEN '-' ELSE ' ' END, '') OVER (PARTITION BY source, item, position ORDER BY n) ~ '-$', false) AS after_minus
+        FROM signs p
     ), stems AS (
       SELECT l.*,
              -- GLP-1s, but not 10 x 30 s | SGLT2i and SGLT2is, but not "SGLT2 is" | hepatitis A, factor V, 400 m, HA, cans
@@ -463,18 +634,46 @@ BEGIN
                   ELSE 'plain' END AS ending
         FROM links l
     ), shaped AS (
-      SELECT s.source, s.item, s.position, s.n, s.match,
+      SELECT s.source, s.item, s.position, s.n, s.match, s.digits, s.after_number, s.link, s.previous, s.next, s.must_before, e.behind,
              CASE WHEN link = 'none' OR ending = 'own s' THEN ''
                   -- After initials, a comma or a semicolon begins the next author. LI J may be stored as Li, J.
                   WHEN match = 'name' THEN '(?:' || CASE WHEN source = 'authors' AND own !~ '[,;]' AND previous ~ '^([[:lower:]]|[[:upper:]]{1,3})$'
                                                          THEN replace(c_sign, '[^', '[^,;') || most || '|(?<![[:upper:]])' ELSE '' END
                        || c_sign || most || '|' || c_soft || '+)' || CASE WHEN link IN ('touch', 'hyphen') THEN '?' ELSE '' END
-                  WHEN link = 'signs' THEN c_signs || most
+                  WHEN link = 'signs' THEN '[][()]*' || other || most
+                  WHEN link = 'exact' AND digits AND after_number THEN e.before
+                  -- A few other signs may stand there as well. One has to stand before a point, or it would only join the two parts.
+                  WHEN link = 'exact' THEN CASE WHEN must_before ~ '^[.,]$' THEN other || most ELSE '(?:' || other || most || ')?' END
+                                             || e.before || y.more
                   -- A bracket behind a blank counts if the term has one there too, 25(OH)D, or if its next two parts stand together:
                   -- PYY (3-36). The s of a plural is no such part, nor is what a term writes without a blank behind a single letter: T2D is not "3 T (2D images)".
                   WHEN link = 'touch' THEN CASE ending WHEN 'attached s' THEN '(?:' ELSE '' END
-                       || CASE WHEN own ~ '[][()]' OR next_own !~ '[[:space:]]' AND lead(ending) OVER w <> 'own s' AND (previous !~ '^[[:alpha:]]$' OR own ~ '[[:space:]]') THEN c_loose || '*' ELSE c_touch END
+                       || CASE WHEN own ~ '[()]' OR (next_own !~ '[[:space:]]' OR next_own ~ ('[' || c_counted || ']')) AND lead(ending) OVER w <> 'own s' AND (previous !~ '^[[:alpha:]]$' OR own ~ '[[:space:]]') THEN c_loose || '*' ELSE c_touch END
                   ELSE CASE WHEN mixed THEN c_loose ELSE c_soft END || CASE link WHEN 'hyphen' THEN '*' ELSE '+' END END AS joint,
+             -- The signs before a term, and what must not stand before a number. Behind a word only a minus or a point of its own
+             -- could make another number of it. Behind a sign bound to it nothing could, but a ~ may be that of a range. Then what
+             -- must not stand before those signs: a > before an =, a minus before a $, and whatever makes of the whole the upper
+             -- end of a range, a tolerance, a factor or an exponent: 30 – <35, -10 – -5, 2 ± .5, 3 × .5, 10^-9.
+             CASE WHEN link = 'none' THEN CASE WHEN must_before ~ '^[-+]' THEN '(?:^|[^' || c_word || c_slash || c_percent || ']|' || c_listed || ')'
+                                               WHEN must_before ~ '^[.,]' THEN '(?:^|[^-.·⋅∙．' || c_dash || c_word || c_slash || c_percent || ']|' || c_spread || ')'
+                                               WHEN must_before ~ '^=' THEN '(?:^|[^!' || c_same || '])'
+                                               WHEN must_before ~ ('^[' || c_compare || ']') THEN '(?:^|[^' || c_less || c_more || CASE WHEN must_before ~ '^[<>]' THEN c_same ELSE '' END || '])' ELSE '' END
+                                          || e.before || y.more END AS lead,
+             CASE WHEN link = 'none' THEN CASE WHEN must_before ~ '^=' THEN '[' || c_less || c_more || ']' || c_or_to
+                                               WHEN must_before ~ ('^[-+]|[-.,±' || c_money || ']$') THEN '(?:' || c_first || c_space || '*' || c_ranged || c_upto || '|' || c_tied || '|' || c_ten || '[(\[]' || CASE WHEN must_before ~ ('^[' || c_money || ']') THEN '|' || c_debt ELSE '' END || ')' END
+                                          || e.before || y.more END AS signs_not_behind,
+             -- Two dashes before a number of the term may be a dash and a minus: "−8.3 kg-−2.1 kg" has to find its own text.
+             replace(CASE WHEN NOT digits OR after_number OR must_before ~ '×$' THEN NULL
+                  -- Behind a times sign of the term only a minus could, as in 4 x -5.
+                  WHEN previous IN ('×', 'x', 'X') THEN CASE WHEN NOT bound THEN '[' || c_blank || '][(\[]?[-' || c_dash || ']' END
+                  WHEN (apart OR link = 'none') AND (NOT bound OR must_before ~ '~$' OR link = 'none' AND must_before !~ '[-.,±]$') THEN c_part_of || CASE WHEN length(part) = 3 OR next_own ~ ('^' || c_space || '*/') AND next ~ '^[[:digit:]]' THEN c_group_of ELSE '' END
+                  -- 5e8 is not 5e-8, but CYP2E1 may be CYP2E-1.
+                  WHEN NOT bound THEN c_own || CASE WHEN previous ~ '^[eE]$' THEN '|' || c_alone || c_digit || '+[eE][-' || c_dash || ']' ELSE '' END END, CASE WHEN own ~ '--$' THEN c_twice ELSE '' END, '') AS not_behind,
+             -- What makes a power of a 10 that ends no name: IL-10 is also found in IL-10(-1082), and "IL 10" is not.
+             CASE WHEN part = '10' AND coalesce(written || own, '') || part !~ c_named THEN c_powered || '|' ELSE '' END AS not_power,
+             coalesce(written || own, '') ~ c_dotted AS dotted,
+             -- Such a number may stand in brackets, whose second one comes behind it: 36(+6) for 36⁺⁶, 10(4.5).
+             CASE WHEN after_number AND (must_before ~ '^(?:\+|\^[-+]?)$' OR must_before = '.' AND written ~ '[[:digit:]][[:space:]]*\^[[:space:](-]*[[:digit:]]+$') THEN '[)\]]?' ELSE '' END AS closing,
              left(part, CASE ending WHEN 'ies' THEN -3 WHEN 'es' THEN -2 WHEN 'short es' THEN -2 WHEN 'is' THEN -2 WHEN 'y' THEN -1 WHEN 's' THEN -1 WHEN 'only s' THEN -1
                                     WHEN 'attached s' THEN 1 ELSE length(part) END) AS stem,
              CASE ending WHEN 'ies' THEN '(?:[yY][sS]?|[iI][eE][sS]?)' WHEN 'y' THEN '(?:[yY][sS]?|[iI][eE][sS]?)'
@@ -485,31 +684,78 @@ BEGIN
                          WHEN 'attached s' THEN '|' || CASE match WHEN 'acronym' THEN left(part, 1) ELSE '[' || lower(left(part, 1)) || upper(left(part, 1)) || ']' END || 's)'
                          ELSE '' END AS suffix
         FROM stems s
+             -- Behind such a sign, closing brackets and up to two others or as many as the term has: Ca2+ dependent is Ca2+-dependent.
+       CROSS JOIN LATERAL (SELECT CASE WHEN bound THEN ''
+                                       ELSE '[)\]]*(?:' || other || '{1,' || greatest(2, length(split_part(own, right(must_before, 1), -1))) || '})?' END AS more) y
+        LEFT JOIN LATERAL (
+               -- The signs that have to be there, as a pattern. A few others may stand before each, but behind it only blanks
+               -- and brackets, and not even these behind a minus that stands alone or a point.
+               SELECT string_agg(p.pattern, '' ORDER BY q.i) FILTER (WHERE v.at = 'before') AS before, string_agg(p.pattern, '' ORDER BY q.i) FILTER (WHERE v.at = 'behind') AS behind
+                 FROM (VALUES ('before', s.must_before, s.other, s.most),
+                              ('behind', s.must_behind, CASE WHEN s.digits THEN c_free ELSE c_free_at_word END, '{1,' || greatest(3, length(s.tail) - length(s.must_behind)) || '}')) AS v(at, signs, other, most)
+                CROSS JOIN LATERAL regexp_split_to_table(v.signs, '') WITH ORDINALITY AS q(ch, i)
+                     -- What stands before the first sign of a term is looked at once, in lead and in signs_not_behind. For one look
+                     -- inside another, PostgreSQL needs up to ten times as long.
+                CROSS JOIN LATERAL (SELECT replace(coalesce(c_forms ->> q.ch, '\' || q.ch), CASE WHEN s.link = 'none' AND v.at = 'before' AND q.i = 1 THEN CASE q.ch WHEN '=' THEN '(?<!!)' ELSE c_halved END ELSE '' END, '') AS sign) f
+                CROSS JOIN LATERAL (SELECT CASE
+                       WHEN v.at = 'before' AND s.digits AND s.after_number
+                       THEN CASE q.ch WHEN ' ' THEN c_space || '+' WHEN '.' THEN sign WHEN ',' THEN '[()\[\]]*' || sign || '[()\[\]]*'
+                                      -- 20-30 is also found as 20--30, but -20-30 not, where the second hyphen could be a minus.
+                                      WHEN '-' THEN c_space || '*' || CASE WHEN v.signs ~ '--' OR s.after_minus THEN sign ELSE '(?:[' || c_hyphen || ']{2}|' || sign || ')' END || c_apart || '*'
+                                      ELSE c_space || '*' || CASE q.ch WHEN '+' THEN '[(\[]?' ELSE '' END || sign || c_apart || '*' END
+                       ELSE CASE WHEN (q.i > 1 OR v.at = 'behind') AND substr(v.signs, q.i::int - 1, 1) <> '-' THEN '(?:' || v.other || v.most || ')?' ELSE '' END
+                         || CASE WHEN substr(v.signs, q.i::int - 1, 1) ~ '[-⊖±]' OR s.link = 'none' AND q.i = 1 AND v.at = 'before' THEN '' WHEN q.ch IN ('.', ',') THEN '(?<![-' || c_dash || '])'
+                                 WHEN q.ch ~ ('[' || c_money || ']') THEN '(?<!' || c_debt || ')' ELSE '' END || sign   -- .5 is not -.5, nor $5 -$5
+                         || CASE WHEN q.ch IN ('.', ',') OR q.ch = '-' AND q.i = 1 OR NOT s.digits THEN '' ELSE c_apart || '*' END
+                     END AS pattern) p) e ON true
       WINDOW w AS (PARTITION BY source, item, position ORDER BY n)
     ), compiled AS (
+      -- What stands before a term is looked at last, where all of it was found. PostgreSQL forgets what it knew of a text at
+      -- each such look. One at each number made searches for values take a quarter longer, and searches for 40 long terms
+      -- that begin with a number three and a half times as long.
+      -- From its fourth part on, a term is looked at only where its first three stand. A step through a text takes longer the
+      -- more a pattern holds, even if that is never reached. Without this, those searches took a third longer.
       SELECT source, item, position,
-             string_agg(joint || (
-               -- Every character with its equals: the other case, a raised and a lowered digit, the micro sign for mu,
+             string_agg(CASE n WHEN 4 THEN '(?=' ELSE '' END || shape || CASE WHEN n > 1 THEN coalesce('(?<!(?:' || not_behind || ')' || number || ')', '') ELSE '' END || suffix, '' ORDER BY n)
+               || coalesce('(?<=' || max(lead) || string_agg(shape || suffix, '' ORDER BY n) || ')', '')
+               || coalesce('(?<!' || max(signs_not_behind) || string_agg(shape || suffix, '' ORDER BY n) || ')', '')
+               || coalesce('(?<!(?:' || c_surely_part || ')' || string_agg(shape || suffix, '' ORDER BY n) || ')(?:(?<=' || c_surely_alone || string_agg(shape || suffix, '' ORDER BY n)
+                        || ')|(?<!(?:' || max(not_behind) FILTER (WHERE n = 1) || ')' || string_agg(shape || suffix, '' ORDER BY n) || '))', '')
+               || max(CASE WHEN next IS NOT NULL THEN '' WHEN behind IS NOT NULL THEN '(?=' || behind || ')' WHEN NOT digits THEN '' WHEN dotted THEN '(?!' || c_name_goes_on || ')'
+                           -- phase 2 is also found in "phase 2/3", but aged 65 not in "aged 65 – 80".
+                           ELSE '(?!' || CASE WHEN must_before ~ '^[.,]$' THEN c_ranged || '(?![' || c_ranges || '.·⋅∙．]*' || c_space || ')' || c_upto || c_digit || '|' ELSE '' END || not_power || c_name_goes_on
+                                || ')(?:(?!' || closing || '(?:' || CASE link WHEN 'touch' THEN c_goes_on ELSE c_number_goes_on END || CASE WHEN length(stem) < 4 THEN c_group_goes_on ELSE '' END || '))|(?<!' || c_alone || CASE WHEN power THEN c_digit || '+' ELSE '' END || number || '))' END)
+               || CASE WHEN max(n) < 4 THEN '' ELSE substr(c_end, 2) || ')[' || c_word || ']*' END AS pattern,
+             count(*) FILTER (WHERE stem <> '×') AS parts
+        FROM shaped
+       CROSS JOIN LATERAL (SELECT digits AND coalesce(must_before ~ '^\^[-+]?$', false) AS power) x
+       CROSS JOIN LATERAL (
+               -- Every character with its equals: the other case, a raised and a lowered digit, the micro sign for mu, a triangle for delta,
                -- and the multiplication sign for an x that stands alone, and the reverse.
-               SELECT string_agg(CASE WHEN length(v.same) > 1 THEN '[' || v.same || ']' ELSE v.same END, '' ORDER BY q.i)
+               SELECT string_agg(CASE WHEN length(v.same) > 1 THEN '[' || v.same || ']' ELSE v.same END, '' ORDER BY q.i) AS plain,
+                      string_agg('[' || translate(ch, c_digits, c_raised) || translate(ch, c_digits, c_lowered) || ']', '' ORDER BY q.i) AS small
                  FROM regexp_split_to_table(stem, '') WITH ORDINALITY AS q(ch, i)
                 CROSS JOIN LATERAL (SELECT CASE WHEN match = 'acronym' THEN ch
                                                 WHEN strpos('σςΣ', ch) > 0 THEN 'σςΣ' WHEN strpos('ßẞ', ch) > 0 THEN 'ßẞ'
                                                 WHEN lower(ch) <> upper(ch) AND length(lower(ch)) = 1 AND length(upper(ch)) = 1 THEN lower(ch) || upper(ch)
                                                 ELSE ch END) AS c(cased)
-                CROSS JOIN LATERAL (SELECT c.cased || substr(c_raised, strpos(c_digits, ch), 1) || substr(c_lowered, strpos(c_digits, ch), 1)
-                                             || CASE WHEN strpos(c.cased, 'μ') > 0 THEN 'µ' WHEN stem IN ('x', 'X') THEN '×'
-                                                     WHEN ch = '×' THEN CASE match WHEN 'acronym' THEN 'x' ELSE 'xX' END ELSE '' END) AS v(same)
-             ) || suffix, '' ORDER BY n) AS pattern,
-             count(*) FILTER (WHERE stem <> '×') AS parts
-        FROM shaped GROUP BY source, item, position
+                CROSS JOIN LATERAL (SELECT CASE WHEN stem IN ('×', 'x', 'X') THEN CASE WHEN match = 'acronym' AND coalesce(previous, '') !~ '^[[:digit:]]' THEN '×' || translate(stem, '×', 'x') ELSE '×xX' END
+                                                ELSE c.cased || substr(c_raised, strpos(c_digits, ch), 1) || substr(c_lowered, strpos(c_digits, ch), 1) || CASE WHEN strpos(c.cased, 'μ') > 0 THEN 'µ' WHEN strpos(c.cased, 'Δ') > 0 THEN '∆△' ELSE '' END END) AS v(same)) c
+             -- 10⁶ is no 106: of several digits, all are raised or lowered or none is. A power may be written with raised
+             -- digits, with the sign, or in brackets as in older abstracts, 10(6).
+       CROSS JOIN LATERAL (SELECT CASE WHEN power THEN '(?:' || c_space || '*\^' || c_apart || '*' || sign || c_apart || '*' || stem || '|[(\[]' || sign || stem || '(?:[)\]]|(?=[.·⋅∙．]))|' || sign || translate(stem, c_digits, c_raised) || ')'
+                                       WHEN stem ~ '^[0-9]{2,}$' THEN '(?:' || stem || '|' || c.small || ')' ELSE c.plain END || closing AS number
+                             FROM (SELECT CASE right(must_before, 1) WHEN '^' THEN '' ELSE c_forms ->> right(must_before, 1) END AS sign) g) d
+       CROSS JOIN LATERAL (SELECT CASE WHEN power THEN '' ELSE joint END || number AS shape) e
+       GROUP BY source, item, position
     ), judged_terms AS (
-      -- Nothing to search for: no letters or digits, a single one, too many
-      -- parts, only common English words, letters that make one when written
-      -- together (SAM-e), or an acronym without capitals. One character can
-      -- stand for several, so the length is checked once more.
+      -- Cannot be searched for: no letters or digits, a single one, a number that
+      -- cannot be compared, too many parts, only common English words, letters
+      -- that make one when written together (SAM-e), or an acronym without
+      -- capitals. One character can stand for several, so the length is checked
+      -- once more.
       SELECT t.*, c.pattern,
-             c.pattern IS NULL OR c.parts > c_max_term_parts OR length(t.term) > c_max_term_length OR t.term !~ '[[:alnum:]].*[[:alnum:]]'
+             c.pattern IS NULL OR t.term ~ c_refused OR c.parts > c_max_term_parts OR length(t.term) > c_max_term_length OR t.term !~ '[[:alnum:]].*[[:alnum:]]'
                OR (t.match = 'words' AND (to_tsvector('english', regexp_replace(replace(t.inside, '×', 'x'), '[^[:alnum:]]+', ' ', 'g')) = ''
                                        OR to_tsvector('english', regexp_replace(replace(t.inside, '×', 'x'), '[^[:alnum:]]+', '', 'g')) = ''))
                OR (t.match = 'acronym' AND (t.term !~ '[[:upper:]]' OR t.term !~ '[[:upper:][:digit:]].*[[:upper:][:digit:]]')) AS unsearchable
@@ -805,10 +1051,12 @@ BEGIN
      WHERE v.content IS NOT NULL
   ), reasons AS (
     -- One term at a time over the whole page: PostgreSQL keeps few compiled
-    -- patterns, and going paper by paper would compile each one again.
+    -- patterns, and going paper by paper would compile each one again. A paper
+    -- with an excluded term is not found, so only required ones can be a reason.
     SELECT h.id, t.concept, h.field, jsonb_agg(t.ref ORDER BY t.n) FILTER (WHERE h.place <= c_reason_terms) AS refs
       FROM (SELECT x.id, x.field, t.n, t.ref, t.concept, row_number() OVER (PARTITION BY x.id, x.field, t.concept ORDER BY t.n) AS place
               FROM unnest(v_term_refs, v_term_concepts, v_term_patterns) WITH ORDINALITY AS t(ref, concept, pattern, n)
+              JOIN jsonb_array_elements(p_request -> 'concepts') AS r(v) ON r.v ->> 'ref' = t.concept AND r.v ->> 'role' = 'require'
              CROSS JOIN LATERAL (SELECT pf.id, pf.field FROM page_fields pf WHERE pf.content ~ (c_start || t.pattern || c_end) OFFSET 0) x) h
      CROSS JOIN LATERAL (SELECT h.n, h.ref, h.concept) t
      GROUP BY h.id, t.concept, h.field
@@ -842,10 +1090,9 @@ BEGIN
     'papers', (
       SELECT coalesce(jsonb_agg(jsonb_build_object(
                'id', g.id, 'title', left(g.title, 500), 'year', g.year, 'journal', left(g.journal, 200),
-               'authors', jsonb_build_object(
-                 'names', (SELECT coalesce(jsonb_agg(left(e.name, 120) ORDER BY e.n), '[]')
-                             FROM jsonb_array_elements_text(g.authors) WITH ORDINALITY AS e(name, n) WHERE e.n <= 3),
-                 'total', coalesce(jsonb_array_length(g.authors), 0)),
+               'authors', (SELECT jsonb_build_object('names', coalesce(jsonb_agg(left(e.name, 120) ORDER BY e.n) FILTER (WHERE e.n <= 3), '[]'), 'total', count(*))
+                             FROM (SELECT a.name, row_number() OVER (ORDER BY a.n) AS n   -- nothing keeps a JSON null out of the list
+                                     FROM jsonb_array_elements_text(g.authors) WITH ORDINALITY AS a(name, n) WHERE a.name IS NOT NULL) e),
                'assigned_study_type', left(g.study_type, 120),
                'recorded_types', (SELECT coalesce(jsonb_agg(left(e.type, 300) ORDER BY e.n), '[]')
                                     FROM jsonb_array_elements_text(g.recorded_types) WITH ORDINALITY AS e(type, n) WHERE e.n <= c_card_types),

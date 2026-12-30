@@ -249,6 +249,98 @@ describe("edits in general", () => {
   });
 });
 
+describe("quantities and comparisons in an edit", () => {
+  const exclude = (...alternatives: unknown[]) => ({ op: "add_concept", concept: { role: "exclude", alternatives } });
+  const add = (...alternatives: unknown[]) => ({ op: "add_concept", concept: require_(...alternatives) });
+  const start = (...operations: unknown[]) => applySearchEdit(createSearch(), editOf(createSearch(), operations));
+
+  it.each([
+    [["2.5 mg", "2\u20135 mg", "5 mg", "2:5 mg", "2/5 mg"]],
+    [["500 kcal", "1,500 kcal", "1.500 kcal", "1 500 kcal", "1500 kcal"]],
+    [["HbA1c > 7%", "HbA1c < 7%", "HbA1c \u2265 7%", "HbA1c \u2264 7%", "HbA1c 7%"]],
+    [["\u22655 mg", "\u22645 mg", ">5 mg", "<5 mg"]],
+    [["1:2 ratio", "1/2 ratio", "1.2 ratio"]],
+    [["HER2+", "HER2-", "HER2"]],
+  ])("keeps every one of %j as an alternative of its own", (all) => {
+    const outcome = start(add(...all.map((text) => term(text))));
+    expect(outcome.status === "applied" && outcome.warnings).toEqual([]);
+    expect(texts(applied(outcome))).toEqual([all]);
+  });
+
+  it.each([
+    [["2-5 mg", "2 \u2013 5 mg", "2\u22125 mg", "2\u20115mg"]],
+    [["\u22655 mg", ">= 5 mg", "> or = 5 mg", "\u2a7e 5-mg"]],
+    [["HbA1c > 7%", "hba1c>7 %"]],
+    [["GLP-1", "GLP\u20131", "glp1"]],
+    [["HER2-", "HER2\u2212", "HER2(-)"]],
+  ])("drops all but the first of %j, and says so", (all) => {
+    const outcome = start(add(...all.map((text) => term(text))));
+    expect(texts(applied(outcome))).toEqual([[all[0]]]);
+    expect(outcome.status === "applied" && outcome.warnings).toEqual(all.slice(1).map((_, i) => ({ code: "duplicate_term", path: `edit.operations[0].concept.alternatives[${i + 1}]` })));
+  });
+
+  it.each([
+    ["HbA1c > 7%", ["HbA1c < 7%", "HbA1c \u2265 7%", "HbA1c 7%"]],
+    ["\u22655 mg", ["\u22645 mg", "5 mg"]],
+    ["2.5 mg", ["2\u20135 mg", "5 mg"]],
+    ["1,500 kcal", ["500 kcal", "1500 kcal"]],
+    ["HER2+ breast cancer", ["HER2- breast cancer", "HER2 breast cancer"]],
+    ["CD4+CD25+ T cells", ["CD4+CD25- T cells"]],
+  ])("requires %s and excludes %j in one search", (wanted, others) => {
+    const state = applied(start(add(term(wanted)), exclude(...others.map((text) => term(text)))));
+    expect(state.plan.concepts.map((concept) => concept.role)).toEqual(["require", "exclude"]);
+    expect(texts(state)).toEqual([[wanted], others]);
+  });
+
+  it.each([
+    ["HbA1c > 7%", "HbA1c >7 %"],
+    ["2\u20135 mg", "2 - 5 mg"],
+    ["\u22655 mg", ">= 5 mg"],
+    ["HER2-", "HER2 (\u2212)"],
+  ])("still refuses to require %s and exclude %s, which is the same term", (wanted, same) => {
+    expect(issue(start(add(term(wanted)), exclude(term(same))))).toBe("plan.concepts.c1 conflicting_edit");
+  });
+
+  it("can be refined step by step, and no step changes an earlier state", () => {
+    const first = apply(createSearch(), add(term("semaglutide")), add(term("2.5 mg")));
+    const before = JSON.stringify(first);
+    const [, dose] = first.plan.concepts;
+    const wider = apply(first, { op: "add_alternatives", ref: dose.ref, alternatives: [term("2\u20135 mg"), term("5 mg")] });
+    expect(texts(wider)[1]).toEqual(["2.5 mg", "2\u20135 mg", "5 mg"]);
+    const again = applySearchEdit(wider, editOf(wider, [{ op: "add_alternatives", ref: dose.ref, alternatives: [term("2 - 5 mg")] }]));
+    expect(again.status === "applied" && again.warnings).toEqual([{ code: "duplicate_term", path: "edit.operations[0].alternatives[0]" }]);
+    const narrower = apply(wider, { op: "remove_alternatives", ref: dose.ref, alternatives: [wider.plan.concepts[1].alternatives[0].ref] });
+    expect(texts(narrower)[1]).toEqual(["2\u20135 mg", "5 mg"]);
+    expect(texts(restoreSearch(narrower, first))).toEqual([["semaglutide"], ["2.5 mg"]]);
+    expect(JSON.stringify(first)).toBe(before);
+    expect(() => Object.assign(first.plan.concepts[1].alternatives[0], { text: "5 mg" })).toThrow(TypeError);
+    expect(() => (wider.plan.concepts[1].alternatives as unknown[]).pop()).toThrow(TypeError);
+  });
+
+  it("are refused by place, never left out, where they could only be misread", () => {
+    const base = apply(createSearch(), add(term("semaglutide")));
+    for (const text of ["\u00bd dose", "1\u00bd tablets", "p < 5e-8", "- 5 kg", "HER2 -", "5\u202610 mg"]) {
+      const outcome = applySearchEdit(base, editOf(base, [add(term("weight loss"), term(text))]));
+      expect(issue(outcome)).toBe("edit.operations[0].concept.alternatives[1].text unsearchable_term");
+      expect(JSON.stringify(outcome)).not.toContain(text);
+    }
+    expect(texts(base)).toEqual([["semaglutide"]]);
+  });
+
+  it("search for words in a record. A condition on the participants is named as not applied", () => {
+    const wish = { kind: "participant_condition", words: "only in people whose HbA1c was above 7%" };
+    const edit = editOf(createSearch(), [add(term("HbA1c > 7%"))], { unsupported: [wish] });
+    // The literal term does not answer the wish, so nothing runs until the user has seen that.
+    expect(applySearchEdit(createSearch(), edit)).toEqual({ status: "unsupported", unsupported: [wish] });
+    const agreed = applied(applySearchEdit(createSearch(), edit, { acceptUnsupported: true }));
+    expect(agreed.plan.not_applied).toEqual([{ ref: "n3", ...wish }]);
+    const next = toSearchRequest(agreed);
+    if (next.status !== "ready") throw new Error(next.status);
+    expect(next.request.concepts).toEqual([{ ref: "c1", role: "require", alternatives: [{ ref: "a2", text: "HbA1c > 7%", match: "words", relation: "literal" }] }]);
+    expect(next.request.limits).toEqual({});
+  });
+});
+
 describe("values from the user's library", () => {
   const CANARY = "canary-4711";
   const withLocal = () => {
@@ -321,6 +413,9 @@ describe("the scope", () => {
     const outcome = toSearchRequest(none.state);
     expect(outcome.status === "ready" && outcome.request.scope).toEqual({ kind: "selection", paper_ids: [] });
     expect(issue(setLocalLimit(start, 0, { kind: "selection", paper_ids: [PAPER], complete: false }))).toBe("limit.complete incomplete_selection");
+    // A later selection takes the place of the earlier one.
+    const later = setLocalLimit(none.state, none.state.revision, { kind: "selection", paper_ids: [PAPER], complete: true });
+    expect(later.status === "applied" && later.state.local).toEqual([{ kind: "selection", paper_ids: [PAPER], complete: true }]);
   });
 
   it("keeps paging and the size of a request within bounds", () => {
