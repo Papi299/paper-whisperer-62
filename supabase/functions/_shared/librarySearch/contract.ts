@@ -90,6 +90,9 @@ export const LIBRARY_SEARCH_LIMITS = Object.freeze({
  * > 7%, < 7% and 7%, and "5 mg" is not found in "2.5 mg". Nothing is computed. A
  * term compares text: "HbA1c > 7%" finds papers that write this, and says nothing
  * about the values or the participants of a study.
+ *
+ * Both keep a plus or a minus at the end of a name: "ER+", "ER-" and "ER" are three
+ * terms. The last one also finds the texts of the other two.
  */
 export const TERM_MATCHES = Object.freeze(["words", "acronym"] as const);
 export type TermMatch = (typeof TERM_MATCHES)[number];
@@ -422,8 +425,8 @@ export const TERM_SIGNS = Object.freeze({
   /**
    * Signs that compare have to be in the text wherever they stand, and so do arrows, \u2640, \u2642 and nearly every sign of
    * mathematics that is not read as a hyphen, a slash, a star, a point, a colon or a bracket. Texts hold the wide and the
-   * small forms and marks that only look like one, a term no more. In a term, the two in a circle stand for a minus and a
-   * plus behind a name with a number, and the two in a square for -/- and +/+ (`plainTerm`).
+   * small forms and marks that only look like one, a term no more. In a term, three in a circle stand for a sign behind a name:
+   * \u2295 for a plus, \u2296 for a minus if the name has a number, and \u229d if it has none. The two in a square stand for -/- and +/+.
    */
   compare: "<\uff1c\ufe64\u02c2\u3008\u2329>\uff1e\ufe65\u02c3\u3009\u232a=\uff1d\ufe66\u207c\u208c~\uff5e\u301c\u02dc\u00b1\u00f7\u2640\u2642\\u2190-\\u2211\\u2213\\u2214\\u2216\\u221a-\\u2235\\u2237-\\u22c4\\u22c6-\\u22ff\\u2794-\\u27c4\\u27c7-\\u27e5\\u27f0-\\u27ff\\u2900-\\u2982\\u2999-\\u2bff",
   /** These are read as a word beside a number, and so are the last ones. There they have to be in the text as well. */
@@ -487,15 +490,50 @@ const plainTerm = (text: string) =>
     .replace(STATUS, "$1$2\u2296")
     .replace(/(\p{Nd}\p{L}+\p{White_Space}*\(?)\+/gu, "$1\u2295");
 
+/** Between a name without a number and its sign: a bracket that closes, as in Rh(D)-, a caret, or a bracket that opens. */
+const BEFORE_SIGN = "\\)?\\^?(?:\\p{White_Space}*\\(";
+const WORD = "[\\p{L}\\p{Nd}]";
+const GAP = `[\\p{White_Space}${TERM_SIGNS.unseen}]`;
+const AND = "(?:[aA][nN][dD](?:/[oO][rR])?|[oO][rR]|[tT][oO]|[vV][sS]\\.?|[vV][eE][rR][sS][uU][sS]|[aA][sS]|[bB][uU][tT]|[nN][oO][rR]|[tT][hH][aA][nN]|&)";
+/** Words up to the next sign, with their brackets and the numbers of names: "hepatitis C virus", "receptor (PR)", "GLP-1". */
+const RUN = `(?:[()\\p{L}\\p{Nd}\\p{White_Space}${TERM_SIGNS.unseen}]|-[0-9])*(?:[)\\p{L}\\p{Nd}]|-[0-9])`;
+const LISTED = `(?:[,/]${RUN}-)*`;
+/** Here a word ends, and it has no sign of its own, as PD-L1+ has one. */
+const UNSIGNED = `(?!-?${WORD}|\\)?\\^?(?:${GAP}*\\()?(?:[+\u2295\u2296\u229e\u229f]|-(?![(\\p{L}\\p{Nd}])))`;
+/**
+ * A minus right behind such a name counts as well: ER- tumours, HIV-, ER (-). A hyphen that joins is no minus, as in ER-positive,
+ * D(-)-lactate and "omega- 3", nor is one that waits for its word. That is so where a word with a hyphen follows in the list, "short-, mid- and
+ * long-term", "HIV- and hepatitis C virus-infected", and behind a small letter or a single one before any word without a sign of its own:
+ * "pre- and postoperative", "T- and B lymphocytes", but not "ER- and healthy". A Hebrew letter before a hyphen is a prefix.
+ */
+const LABEL_MINUS = new RegExp(
+  `((?:${WORD}\\(?\\p{Lu}|\\p{L}\\)?\\^)${BEFORE_SIGN})?|(?![\\u05d0-\\u05ea])\\p{L}${BEFORE_SIGN})?(?=-(?!${LISTED}(?:,?${GAP}+${AND}${GAP}+|${GAP}*/${GAP}*)\\(?${WORD}+(?:-${WORD}+)*\\)?${UNSIGNED})))` +
+    `-(?![-(]|${WORD}|\\)-${WORD}|[^\\p{L}\\p{Nd}\\p{White_Space}${TERM_SIGNS.unseen}),]*\\p{Nd}|${GAP}+(?:[0-9]|(?:[pP]osi|[nN]ega)tiv)|${LISTED}(?:,?${GAP}+${AND}${GAP}|/)${RUN}-\\p{L}${WORD}*(?:-${WORD}+)*${UNSIGNED})`,
+  "gu",
+);
+/**
+ * So does a plus: ER+ tumours, HIV (+), and both of ER+PR+. A plus between two words only separates them, as in TDF+FTC and
+ * "fat + sugar", and so does one in a compound, because Na+/K+-ATPase is also printed as Na/K-ATPase. Before a number a plus counts anyway.
+ */
+const LABEL_PLUS = new RegExp(
+  `((?![\\u05d0-\\u05ea])\\p{L}${BEFORE_SIGN}\\p{White_Space}*)?)\\+(?![^\\p{L}\\p{Nd}]*\\p{Nd}|\\)?(?:[/,+\\p{White_Space}]*\\p{L}+\\p{Nd}*\\^?\\(?\\+\\)?)*-\\p{L})` +
+    `(?=\\)?(?:${WORD}+\\^?\\(?[-+\u2295\u2296\u229d]\\)?)*(?![\\p{L}\\p{Nd}]))|((?![\\u05d0-\\u05ea])\\p{L}\\)?\\p{White_Space}+)\\+(?=[\\p{White_Space})${TERM_SIGNS.quote}]*$|[),/])`,
+  "gu",
+);
+/** A term with these signs. The name of an author or a journal does not get them. */
+const markedTerm = (text: string) => plainTerm(text).replace(LABEL_MINUS, "$1\u229d").replace(LABEL_PLUS, "$1$2\u2295");
+
 /**
  * Notations that cannot be compared: \u00bd, which Unicode's normal form writes with
  * the slash U+2044, so that 1\u00bd would become 11/2, 5e-8, whose sign would be a
  * hyphen, and points before a number, as that form also writes the "\u2026" of 5\u202610.
- * And a term that begins with "- 5" or ends with "HER2 -": with a blank on both sides,
- * or between it and its number, a minus is not told from a dash.
+ * And a term that begins with "- 5", ends with "HER2 -" or "ER -", or holds "( - )": with a
+ * blank on both sides, or between it and its number or name, a minus is not told from a dash.
+ * Nor is it from a hyphen in "ER- 5-year" and "HIV- 1": a capital, the sign, a blank and a number.
+ * In "HIV+ve" the sign is half of a word.
  */
 const COUNTED = TERM_SIGNS.compare + TERM_SIGNS.plus + TERM_SIGNS.percent + TERM_SIGNS.times + TERM_SIGNS.money;
-export const NOT_COMPARABLE = new RegExp(`\\u2044|[0-9][eE]-[0-9]|\\.\\.[-\\s.,(\\[${COUNTED}]*[0-9]|^[\\s(${TERM_SIGNS.quote}]*-\\s+[.,${TERM_SIGNS.money}]*[0-9]|[0-9]\\S*\\s+-[\\s)${TERM_SIGNS.quote}]*$`);
+export const NOT_COMPARABLE = new RegExp(`\\u2044|[0-9][eE]-[0-9]|\\.\\.[-\\s.,(\\[${COUNTED}]*[0-9]|^[\\s(${TERM_SIGNS.quote}]*-\\s+[.,${TERM_SIGNS.money}]*[0-9]|\\S\\s+-[\\s)${TERM_SIGNS.quote}]*$|\\(\\s+-\\s*\\)|(?:[A-Z]\\)?|[A-Za-z]\\)?\\^)-\\s+[0-9]|[-+]ve(?![A-Za-z])`);
 
 /**
  * The runs of letters and of digits in a term, as the database splits it. The two
@@ -534,7 +572,7 @@ const NOT_COMPARING = new RegExp(`[^${TERM_SIGNS.compare}]`, "gu");
 const NOT_COUNTED = new RegExp(`(?!-[${TERM_SIGNS.money}])[^${COUNTED}]`, "gu");
 /** A dash behind a comparison belongs to the number, as in "<= - 2.5", and so does a point, a comma or a dash right before it: "a change of -5", but not GLP-1, kg(-1), [3H]-5-HT or "20%,30 min". */
 const MINUS = new RegExp(`[${TERM_SIGNS.compare}][(\\p{White_Space}${TERM_SIGNS.unseen}]*-${SPACE}*$`, "u");
-const OF_THE_NUMBER = new RegExp(`(?:.\\.|[^-+\u2296\u2295\u229f\u229e${TERM_SIGNS.percent}${TERM_SIGNS.quote}],|[^-(+${TERM_SIGNS.unseen}]-|.[(+]-)$`, "su");
+const OF_THE_NUMBER = new RegExp(`(?:.\\.|[^-+\u2296\u229d\u2295\u229f\u229e${TERM_SIGNS.percent}${TERM_SIGNS.quote}],|[^-(+${TERM_SIGNS.unseen}]-|.[(+]-)$`, "su");
 /** So does a comparison. In "K+, 5 mM" the sign belongs to what stands before it. */
 const COMPARED = new RegExp(`[${TERM_SIGNS.compare}][(\\p{White_Space}${TERM_SIGNS.unseen}]*$`, "u");
 
@@ -577,7 +615,7 @@ const everyCase = (letter: string) => {
  * themselves, in braces: 2.5 mg, 2-5 mg and 2:5 mg have three keys.
  */
 export function termKey(term: ProposedTerm): string {
-  const text = plainTerm(term.text);
+  const text = markedTerm(term.text);
   const mixed = /[\p{L}\u00d7]/u.test(text) && /\p{Nd}/u.test(text);
   const head = /^[^\p{L}\p{Nd}]*/u.exec(text)?.[0] ?? "";
   const tail = /[^\p{L}\p{Nd}]*$/u.exec(text)?.[0] ?? "";
@@ -639,7 +677,7 @@ export function countCharacters(terms: readonly { readonly text: string; readonl
   let total = 0;
   const different = new Set<string>();
   for (const { text, match } of terms) {
-    for (const character of plainTerm(text)) {
+    for (const character of match ? markedTerm(text) : plainTerm(text)) {
       const lower = character.toLowerCase();
       total += 1;
       different.add(lower);

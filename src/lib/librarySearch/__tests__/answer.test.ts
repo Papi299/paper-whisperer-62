@@ -14,7 +14,7 @@ import {
 
 /**
  * What the database function really answers. Suite 041 compares its answers with
- * these four texts, field by field, so the reader is tested with the same shape.
+ * these five texts, field by field, so the reader is tested with the same shape.
  */
 const suite = readFileSync("supabase/tests/database/041_structured_library_search.test.sql", "utf8");
 const real = Object.fromEntries(Array.from(suite.matchAll(/\$(answer_\w+)\$([\s\S]*?)\$\1\$/g), ([, name, json]) => [name.replace("answer_", ""), json]));
@@ -51,12 +51,18 @@ const THIRD = "41000000-0000-0000-0002-000000000003";
 
 describe("the answers of the database function", () => {
   it("are read, whole and frozen", () => {
-    expect(Object.keys(real).sort()).toEqual(["found", "ids", "none", "terms"]);
+    expect(Object.keys(real).sort()).toEqual(["found", "ids", "none", "signs", "terms"]);
     for (const name of Object.keys(real)) {
       const read = readSearchAnswer(answer(name));
       expect([name, read]).toEqual([name, answer(name)]);
       expect(places(read).every((place) => Object.isFrozen(place.value))).toBe(true);
     }
+  });
+
+  it("name the papers that a sign behind a name finds", () => {
+    const read = readSearchAnswer(answer("signs"));
+    // ER+ or HIV- required, and "ER- breast cancer" excluded.
+    expect(read?.status === "ok" && read.papers.map((paper) => [paper.title, paper.matches.c2])).toEqual([["HIV- women", { title: ["a202"] }], ["ER+ breast cancer", { title: ["a201"] }]]);
   });
 
   it("may leave out what was not asked for, and what a record lacks", () => {

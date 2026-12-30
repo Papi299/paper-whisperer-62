@@ -301,6 +301,57 @@ describe("quantities and comparisons in an edit", () => {
     expect(issue(start(add(term(wanted)), exclude(term(same))))).toBe("plan.concepts.c1 conflicting_edit");
   });
 
+  describe.each(["words", "acronym"])("with a sign behind a name, as %s", (match) => {
+    const named = (text: string) => term(text, "literal", match);
+    it.each([
+      ["ER+", "ER-", "ER"],
+      ["ER+", "ER\u2212", "ER"],
+      ["HIV+", "HIV-", "HIV"],
+      ["HIV+", "HIV\u2212", "HIV"],
+      ["5-HT+", "5-HT-", "5-HT"],
+      ["5-HT+", "5-HT\u2212", "5-HT"],
+      ["ER(+)", "ER(-)", "ER"],
+      ["ER+ breast cancer", "ER- breast cancer", "ER breast cancer"],
+      ["ER(+) breast cancer", "ER(\u2212) breast cancer", "ER breast cancer"],
+    ])("keeps %s, %s and %s apart: as alternatives, required and excluded, and in a follow-up", (plus, minus, bare) => {
+      const all = [plus, minus, bare];
+      const together = start(add(...all.map(named)));
+      expect(together.status === "applied" && together.warnings).toEqual([]);
+      expect(texts(applied(together))).toEqual([all]);
+      for (const [wanted, other] of [[plus, minus], [minus, plus], [bare, plus], [bare, minus]]) {
+        const state = applied(start(add(named(wanted)), exclude(named(other))));
+        expect(state.plan.concepts.map(({ role, alternatives }) => [role, alternatives.map(({ text }) => text)])).toEqual([["require", [wanted]], ["exclude", [other]]]);
+        // The same in two steps. The first state stays as it was.
+        const first = apply(createSearch(), add(named(wanted)));
+        const wider = applySearchEdit(first, editOf(first, [{ op: "add_alternatives", ref: first.plan.concepts[0].ref, alternatives: [named(other)] }]));
+        expect(wider.status === "applied" && [wider.warnings, texts(wider.state)]).toEqual([[], [[wanted, other]]]);
+        expect(texts(apply(first, exclude(named(other))))).toEqual([[wanted], [other]]);
+        expect(texts(first)).toEqual([[wanted]]);
+      }
+    });
+
+    it.each([
+      ["ER-", "ER\u2212", "ER (-)"],
+      ["ER+", "ER\u207a", "ER(+)"],
+      ["HIV- cohort", "HIV\u2212 cohort", "HIV(-) cohort"],
+    ])("still takes %s, %s and %s for one term: it drops the repeats, and does not require and exclude it", (first, ...same) => {
+      const outcome = start(add(...[first, ...same].map(named)));
+      expect(texts(applied(outcome))).toEqual([[first]]);
+      expect(outcome.status === "applied" && outcome.warnings).toEqual(same.map((_, i) => ({ code: "duplicate_term", path: `edit.operations[0].concept.alternatives[${i + 1}]` })));
+      for (const text of same) expect(issue(start(add(named(first)), exclude(named(text))))).toBe("plan.concepts.c1 conflicting_edit");
+    });
+
+    it("refuses the whole edit where a minus could be a dash, names the term by its place and keeps the state", () => {
+      const base = apply(createSearch(), add(named("ER+")));
+      for (const text of ["ER -", "HIV \u2212", "5-HT -", "ER ( - ) tumours", "ER- 5-year survival"]) {
+        const outcome = applySearchEdit(base, editOf(base, [add(named("PR+")), exclude(named("HER2+"), named(text))]));
+        expect(issue(outcome)).toBe("edit.operations[1].concept.alternatives[1].text unsearchable_term");
+        expect(outcome).not.toHaveProperty("state");
+      }
+      expect(texts(base)).toEqual([["ER+"]]);
+    });
+  });
+
   it("can be refined step by step, and no step changes an earlier state", () => {
     const first = apply(createSearch(), add(term("semaglutide")), add(term("2.5 mg")));
     const before = JSON.stringify(first);

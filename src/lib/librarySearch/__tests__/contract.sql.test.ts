@@ -81,11 +81,11 @@ describe("the signs in a term", () => {
 
   it("are read alike in each of the forms that the database accepts for them in a text", () => {
     const forms = formsOfSigns();
-    expect(Array.from(forms.keys()).join("")).toBe(".,:/-'()+%=~®°*$¢£¥₩<>≤≥≠→±⊟⊞⊖⊕×");
+    expect(Array.from(forms.keys()).join("")).toBe(".,:/-'()+%=~®°*$¢£¥₩<>≤≥≠→±⊟⊞⊖⊝⊕×");
     const spelled = ["->", "-->", "–>", "!=", "+/-", "+/−", "⁺/⁻", "-/-", "−/−", "+/+", ">=", "≥", "> or =", ">/=", "<=", "< OR =", "</=", "''", "′′"];
     let compared = 0;
-    // The last three stand for something only behind a name, or between two numbers with blanks.
-    for (const [sign, form] of [...forms].slice(0, -3)) {
+    // The last four stand for something only behind a name, or between two numbers with blanks.
+    for (const [sign, form] of [...forms].slice(0, -4)) {
       for (const other of [...SINGLE, ...spelled].filter((text) => form.test(text))) {
         expect([other, key(`dose 2${other}5`)]).toEqual([other, key(`dose 2${sign}5`)]);
         compared += 1;
@@ -93,18 +93,20 @@ describe("the signs in a term", () => {
     }
     expect(compared).toBeGreaterThan(100);
     for (const dash of SINGLE.filter((sign) => forms.get("⊖")?.test(sign))) expect([dash, key(`CD45RA${dash} cells`)]).toEqual([dash, key("CD45RA- cells")]);
+    for (const dash of SINGLE.filter((sign) => forms.get("⊝")?.test(sign) && sign !== "⊖")) expect([dash, key(`ER${dash} cells`)]).toEqual([dash, key("ER- cells")]);
     for (const plus of SINGLE.filter((sign) => forms.get("⊕")?.test(sign))) expect([plus, key(`CD45RA${plus} cells`)]).toEqual([plus, key("CD45RA+ cells")]);
+    for (const plus of SINGLE.filter((sign) => forms.get("⊕")?.test(sign))) expect([plus, key(`ER${plus} cells`)]).toEqual([plus, key("ER+ cells")]);
   });
 
   it("are looked for in all of their forms by every list that has one of them", () => {
     // Where one list lacked the ring, "20˚-25 °C" held "-25 °C". Left out are the constants that read a term, where each sign has its
     // first form, those that only decide faster what the full pattern decides as well, those for headings, and those made of others.
-    const elsewhere = /^(from|to|refused|numbered|named|status|dotted|surely_\w+|\w+_headings)$/;
+    const elsewhere = /^(from|to|refused|numbered|named|status|before_sign|label_\w+|dotted|surely_\w+|\w+_headings)$/;
     const names = Array.from(sql.matchAll(/^ {2}c_(\w+)\s+constant text := (?!replace)/gm), ([, name]) => name).filter((name) => !elsewhere.test(name));
     expect(names.length).toBeGreaterThan(30);
     const lists = new Set(names.flatMap((name) => Array.from(constant(name).matchAll(/\[(?!:\w+:\])\^?((?:\\.|\[:\w+:\]|[^\]\\])*)\]/g), ([, list]) => list.replace(/\[:\w+:\]/g, ""))));
     expect(lists.size).toBeGreaterThan(40);
-    const families = [...formsOfSigns()].slice(0, -3).map(([sign, form]) => ({ sign, all: SINGLE.filter((other) => form.test(other)) }));
+    const families = [...formsOfSigns()].slice(0, -4).map(([sign, form]) => ({ sign, all: SINGLE.filter((other) => form.test(other)) }));
     const lacking = new Set<string>();
     for (const list of lists) {
       const holds = new RegExp(`[${list}]`, "u");

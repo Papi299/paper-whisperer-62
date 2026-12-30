@@ -72,7 +72,7 @@ $hlp$;
 INSERT INTO auth.users (id, email) VALUES ('41000000-0000-0000-0000-0000000000a1', 'search-tester@paperlume.test');
 INSERT INTO public.assistant_pilot_members (user_id) VALUES ('41000000-0000-0000-0000-0000000000a1');
 
-SELECT plan(523);
+SELECT plan(569);
 
 -- ══ 1. Terms ════════════════════════════════════════════════════════════════
 -- Each text is the title of one paper. A term must find exactly the texts in
@@ -221,7 +221,7 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('<GLP-1> | <GIP> or <PYY>', ARRAY['GLP-1 agonists', '<GIP> or <PYY>'], ARRAY['GLP-2 agonists', 'GIP or PYY', 'GIP> or <PYY']),
   ('a1 b2 c3 d4 e5', ARRAY['A1 B2 C3 D4 E5'], ARRAY['A1 B2 C3 D4']),   -- ten parts, the most a term may have
   ('obesity & hunger', ARRAY['Obesity & hunger'], ARRAY['Obesity', 'hunger & obesity']),
-  ('\m[a-z]+\M', ARRAY['m a-z m'], ARRAY['Oral SEMAGLUTIDE', 'Obesity']),
+  ('\m[a-z]+\M', ARRAY['m [a-z]+ m'], ARRAY['m a-z m', 'Oral SEMAGLUTIDE', 'Obesity']),
   -- Hebrew and mixed text. A prefix letter makes another word.
   ('תיאבון',   ARRAY['ויסות תיאבון ושובע', 'תיאבון־יתר'], ARRAY['התיאבון', 'Appetite']),
   ('ד"ש לחולים', ARRAY['ד״ש לחולים', 'ד"ש לחולים'], ARRAY['ד ולחולים']),
@@ -392,8 +392,8 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('CD4%',     ARRAY['CD4% at week 24', 'CD4 (%) at week 24'], ARRAY['CD4+% at week 24', 'CD4 count at week 24']),
   ('CD4+ T cells | Ca2+ influx', ARRAY['CD4⁺ T cells', 'CD4+T cells', 'CD4₊ T cells', 'CD4˖ T cells', 'Ca²⁺ influx', 'Ca(2+) influx'], ARRAY['CD4- T cells', 'CD4− T cells', 'CD8+ T cells', 'Ca3+ influx']),
   -- Behind a name that holds a number, a minus says something of it, unless a letter, a digit, a bracket or a second hyphen follows. So does a plus behind the letters of such a name.
-  ('HER2- | HER3(−) | HER4 (-) | 5-HT/NA-', ARRAY['5-HT/NA ratio', 'HER2- breast cancer', 'HER2− tumours', 'HER2⁻ cells', 'HER2(-) disease', 'HER2 (−) disease', 'HER2-/HR+ disease', 'HER3- tumours', 'HER4(-) tumours', 'HER2−—the most common type', 'HER2–—the most common type', 'HER2-–a receptor'],
-               ARRAY['HER2+ breast cancer', 'HER2(+) disease', 'HER2 testing', 'HER2-positive disease', 'HER2-negative disease', 'HER2 – a receptor', 'HER2--positive disease', 'HER2--a receptor', 'HER2——a receptor', 'HER2––a receptor', 'HER2――a receptor', 'HER2 -- a receptor', 'HER2-‐positive disease', 'HER2–- cells', 'HER2+/- cells', 'HER3 tumours', 'HER4+ tumours', 'HER2-(neu) disease', 'HER2-[89Zr] uptake', 'HER2 ' || chr(8206) || '- a receptor']),
+  ('HER2- | HER3(−) | HER4 (-) | 5-HT/NA-', ARRAY['5-HT/NA- cells', 'HER2- breast cancer', 'HER2− tumours', 'HER2⁻ cells', 'HER2(-) disease', 'HER2 (−) disease', 'HER2-/HR+ disease', 'HER3- tumours', 'HER4(-) tumours', 'HER2−—the most common type', 'HER2–—the most common type', 'HER2-–a receptor'],
+               ARRAY['5-HT/NA ratio', 'HER2+ breast cancer', 'HER2(+) disease', 'HER2 testing', 'HER2-positive disease', 'HER2-negative disease', 'HER2 – a receptor', 'HER2--positive disease', 'HER2--a receptor', 'HER2——a receptor', 'HER2––a receptor', 'HER2――a receptor', 'HER2 -- a receptor', 'HER2-‐positive disease', 'HER2–- cells', 'HER2+/- cells', 'HER3 tumours', 'HER4+ tumours', 'HER2-(neu) disease', 'HER2-[89Zr] uptake', 'HER2 ' || chr(8206) || '- a receptor']),
   ('CD45RA- T cells | CD11b(+) cells | CD4+CD25-', ARRAY['CD45RA- T cells', 'CD45RA(-) T cells', 'CD11b+ cells', 'CD11b⁺ cells', 'CD4+CD25- cells', 'CD4(+)CD25(-) cells'],
                ARRAY['CD45RA+ T cells', 'CD45RA T cells', 'CD11b- cells', 'CD11b cells', 'CD4+CD25+ cells', 'CD4-CD25- cells', 'CD4+CD25-depleted cells']),
   ('CD5(-) cells | CD6 (-) cells | CD7a (+) cells | CD8ab+ cells | CD9a+CD10b+ cells', ARRAY['CD5- cells', 'CD6- cells', 'CD7a+ cells', 'CD8ab(+) cells', 'CD9a+ CD10b+ cells'], ARRAY['CD5 cells', 'CD5+ cells', 'CD6 cells', 'CD7a cells', 'CD8ab cells', 'CD9a+CD10b cells']),
@@ -437,6 +437,34 @@ INSERT INTO terms (term, finds, passes) VALUES
   -- A minus before the next name with its own sign is no hyphen. And a blank may stand before the plus behind such letters.
   ('CD4^- T cells | CD45RA^(+) T cells | 2^(-ΔΔCt) method', ARRAY['CD4^- T cells', 'CD4- T cells', 'CD4(-) T cells', 'CD4⁻ T cells', 'CD45RA^+ T cells', 'CD45RA^(+) T cells', 'CD45RA+ T cells', '2^(-ΔΔCt) method'],
                ARRAY['CD4^+ T cells', 'CD4+ T cells', 'CD4 T cells', 'CD45RA^- T cells', 'CD45RA- T cells', 'CD45RA T cells']),
+  -- A sign at the end of a name counts without a number in the name as well. The bare name finds both.
+  ('ER+', ARRAY['ER+ tumours', 'ER⁺ tumours', 'ER(+) tumours', 'ER [+] tumours', 'ER + tumours', 'ER^+ tumours', 'ER+PR+ tumours', 'ER+/HER2- tumours', 'ER+ and ER- tumours'],
+          ARRAY['ER- tumours', 'ER− tumours', 'ER(-) tumours', 'ER tumours', 'ER-positive tumours', 'ER-negative tumours', 'ER+/- tumours', 'ER/PR+ tumours', 'ER−PR+ tumours']),
+  ('ER-', ARRAY['ER- tumours', 'ER− tumours', 'ER⁻ tumours', 'ER(-) tumours', 'ER (−) tumours', 'ER^- tumours', 'ER-, PR+ tumours', 'ER-/PR+ tumours', 'ER- and PR+ tumours', 'ER- and PD-L1+ tumours', 'ER+ and ER- tumours'],
+          ARRAY['ER+ tumours', 'ER(+) tumours', 'ER tumours', 'ER-positive tumours', 'ER-negative tumours', 'ER-/- mice', 'ER+/- mice', 'ER - a receptor', 'ER–a receptor', 'ER--a receptor', 'ER/PR- tumours',
+                'Estrogen receptor (ER)- and progesterone receptor (PR)-positive tumours', 'ER-/PR-/HER2-negative tumours', 'ER- positive tumours']),
+  ('ER', ARRAY['ER+ tumours', 'ER- tumours', 'ER(−) tumours', 'ER tumours', 'ER-positive tumours', 'ER+ and ER- tumours'], ARRAY['PR+ tumours']),
+  ('ER+ breast cancer', ARRAY['ER+ breast cancer', 'ER(+) breast cancer', 'ER + breast cancer'], ARRAY['ER- breast cancer', 'ER breast cancer', 'ER-positive breast cancer', 'ER+ and ER- breast cancer']),
+  ('ER− breast cancer', ARRAY['ER- breast cancer', 'ER (−) breast cancer', 'ER+ and ER- breast cancer'], ARRAY['ER+ breast cancer', 'ER breast cancer', 'ER-negative breast cancer']),
+  ('HIV+ | 5-HT+ | Rh(D)+', ARRAY['HIV+ women', '5-HT+ neurons', 'Rh(D)+ blood', 'Rh(D) (+) blood'], ARRAY['HIV- women', 'HIV women', 'HIV-1 infection', '5-HT- neurons', '5-HT uptake', 'Rh(D)- blood', 'Rh(D) blood']),
+  ('HIV- versus healthy women | ER+ or PR+ tumours | Cl^- and water', ARRAY['HIV- versus healthy women', 'HIV(−) versus healthy women', 'ER+ or PR+ tumours', 'Cl^- and water', 'Cl- and water'],
+          ARRAY['HIV versus healthy women', 'HIV+ versus healthy women', 'ER or PR tumours', 'ER+ or PR- tumours', 'Cl and water']),
+  -- In a text, a hyphen is no minus if a number or its word is still to come.
+  ('HIV- | 5-HT- | Rh(D)-', ARRAY['HIV- women', 'HIV- and healthy women', '5-HT− neurons', 'Rh(D)- blood', 'Rh(D) (-) blood'],
+          ARRAY['HIV+ women', 'HIV women', 'HIV-1 infection', 'HIV- 1 infection', 'HIV-infected women', 'HIV- and HCV-infected women', 'HIV-, HBV-, and HCV-infected women', 'HIV-/HCV-infected women', 'HIV- but not HCV-infected women', 'HIV- and COVID-19-related stigma', 'HIV- and HTLV-1-infected women', 'HIV- and hepatitis C virus-infected women', '5-HT+ neurons', '5-HT uptake', '5-HT-induced fever', 'Rh(D)+ blood', 'Rh(D)-negative blood']),
+  -- But if the next name has a sign of its own, the first one keeps its sign.
+  ('HBsAg- | Lin- | AQP4-IgG-', ARRAY['HBsAg-/anti-HBc+ donors', 'Lin-/c-Kit+ cells', 'AQP4-IgG-/MOG-IgG+ disease'], ARRAY['HBsAg+/anti-HBc+ donors', 'HBsAg-/anti-HBc-positive donors', 'Lin+/c-Kit+ cells', 'AQP4-IgG+/MOG-IgG+ disease']),
+  ('HBsAg-/anti-HBc+ donors | HBeAg- and HBeAg+ patients | ER+PR- tumours', ARRAY['HBsAg-/anti-HBc+ donors', 'HBsAg(-)/anti-HBc(+) donors', 'HBeAg- and HBeAg+ patients', 'ER+PR- tumours', 'ER+/PR- tumours'],
+          ARRAY['HBsAg+/anti-HBc+ donors', 'HBsAg/anti-HBc+ donors', 'HBeAg and HBeAg+ patients', 'HBeAg+ and HBeAg- patients', 'ER+PR+ tumours', 'ER-/PR- tumours', 'ER/PR- tumours']),
+  -- In a term, a hyphen that waits for its word is no minus either. And a plus between two words or in a compound only separates them.
+  ('short- and long-term outcomes | SHORT-, MID- AND LATE-TERM effects | T-/B-cell ratio | omega- 3', ARRAY['Short- and long-term outcomes', 'Short and long-term outcomes', 'Short-, mid- and late-term effects', 'T-/B-cell ratio', 'T/B-cell ratio', 'T/B cell ratio', 'Omega-3 index'],
+          ARRAY['Short+ and long-term outcomes', 'Omega index']),
+  ('pre- and postoperative care | peri-/postmenopausal women | T- and B lymphocytes | (R)- and (S)-ketamine | GIP- and GLP-1-based therapies | HIV- and hepatitis C virus-infected women | ER- positive tumours',
+          ARRAY['Pre and postoperative care', 'Peri/postmenopausal women', 'T and B lymphocytes', 'R- and S-ketamine', 'GIP and GLP-1-based therapies', 'HIV and hepatitis C virus-infected women', 'ER-positive tumours'], ARRAY['ER+ positive tumours']),
+  -- Before a number, a sign counts where a bracket or a comma shows that the hyphen does not join the two. Digits of other scripts are no such number, here as in TypeScript.
+  ('ER(-) 5-year survival | HIV-,30 patients | HIV+, 40 patients | D(-)-3-hydroxybutyrate | ER- ٣ cells', ARRAY['ER(-) 5-year survival', 'ER- ٣ cells', 'HIV-,30 patients', 'HIV−, 30 patients', 'HIV+,40 patients', 'D(-)-3-hydroxybutyrate', 'D-3-hydroxybutyrate'],
+          ARRAY['ER(+) 5-year survival', 'ER 5-year survival', 'ER+ ٣ cells', 'ER ٣ cells', 'HIV+, 30 patients', 'HIV, 30 patients', 'HIV-, 40 patients', 'HIV, 40 patients']),
+  ('Na+/K+-ATPase | Na+K+-ATPase | NAD+-dependent enzymes | TDF+FTC | D(-)-lactate', ARRAY['Na+/K+-ATPase', 'Na+K+-ATPase', 'Na(+),K(+)-ATPase', 'Na/K-ATPase', 'NAD+-dependent enzymes', 'NAD-dependent enzymes', 'TDF+FTC', 'TDF/FTC', 'D(-)-lactate', 'D-lactate'], ARRAY['Na-ATPase', 'NAD dependents', 'FTC']),
   ('CD3^-CD56^+ NK cells | CD11b^+Gr-1^+ MDSC', ARRAY['CD3^-CD56^+ NK cells', 'CD3-CD56+ NK cells', 'CD11b^+Gr-1^+ MDSC', 'CD11b+Gr-1+ MDSC'], ARRAY['CD3^+CD56^+ NK cells', 'CD3+CD56+ NK cells', 'CD11b^-Gr-1^+ MDSC', 'CD11b-Gr-1+ MDSC']),
   ('CD8^+ CD28^- T cells | HER2^- 14 patients', ARRAY['CD8^+ CD28^- T cells', 'CD8+ CD28- T cells', 'CD8⁺ CD28⁻ T cells', 'HER2^- 14 patients', 'HER2- 14 patients'], ARRAY['CD8+ CD28+ T cells', 'CD8- CD28- T cells', 'CD8 CD28 T cells', 'CD8+ CD28 T cells', 'HER2^+ 14 patients', 'HER2 14 patients']),
   ('HER2^-(n = 12) | Cl^- channels', ARRAY['HER2^-(n = 12)', 'HER2(n = 12)', 'Cl^- channels', 'Cl- channels'], ARRAY['HER2^+(n = 12)', 'Cl 2 channels']),
@@ -560,9 +588,9 @@ SELECT is(
   NULL, 'excluded, each of these terms removes exactly the texts it finds and leaves the others');
 
 -- Whatever signs a text has between two parts, a term copied from it finds it: 509 strings of signs, each between two numbers, a word and a
--- number, a name and a number, a number and a word, and the two halves of a name.
+-- number, a name and a number, a number and a word, the two halves of a name, and a name and a word. Only "IL- 20" is refused, as "HIV- 1" is below.
 CREATE TEMP TABLE copied AS
-SELECT row_number() OVER () AS n, signs, ARRAY(SELECT a || signs || b FROM (VALUES ('dose 5', '15 mg'), ('intake', '16 mg'), ('HER2', '17 mg'), ('trial 18', 'patients'), ('CD19', 'cells'), ('IL', '20')) AS v(a, b)) AS texts
+SELECT row_number() OVER () AS n, signs, ARRAY(SELECT a || signs || b FROM (VALUES ('dose 5', '15 mg'), ('intake', '16 mg'), ('HER2', '17 mg'), ('trial 18', 'patients'), ('CD19', 'cells'), ('IL', '20'), ('ER', 'cells')) AS v(a, b) WHERE a || signs || b <> 'IL- 20') AS texts
   FROM (SELECT DISTINCT a || b || c AS signs
           FROM unnest(ARRAY['', ')', '%', '+', '-']) a, unnest(ARRAY['', ' ', ', ', ',', '; ', ': ', '. ', ' = ', '>', ' ≥ ', ' – ', '/', ' ± ', '×', ' + ', ' → ', '*']) b, unnest(ARRAY['', '(', '[', '-', '~', '$']) c) s;
 INSERT INTO public.papers (user_id, title) SELECT '41000000-0000-0000-0000-0000000000a1', t FROM copied, unnest(texts) t;
@@ -577,11 +605,11 @@ SELECT is(
 -- A term with nothing left to look for stops the search and is named. SAM-e would
 -- find every "same". The last one is over-long: each of its signs stands for six
 -- letters. Of ½ and 5e-8 Unicode and the search would make other numbers. Beside
--- a blank, as in "- 80" and "HER2 -", a minus could be a dash. And points before
--- a number can stand for a range or for words that were left out.
+-- a blank, as in "- 80", "HER2 -" and "ER -", a minus could be a dash, and in "HIV+ve"
+-- the sign is half of a word. And points before a number can stand for a range or for words that were left out.
 SELECT is(pg_temp.ask(pg_temp.request(pg_temp.concepts('semaglutide', 'obesity | ' || bad)))::text,
   '{"terms": ["a202"], "status": "unsearchable_terms", "version": 1}', 'nothing to look for in "' || bad || '": the term is named and nothing is searched')
-FROM unnest(ARRAY['%%%', 'x', 'of the', 'at ×', 'SAM-e', '=an', '=Hb', '=25', 'a1 b2 c3 d4 e5 f', repeat('㌖', 14), '½ dose', '1½ dose', 'p < 5e-8', '3.0E−4 M', '- 80 °C', '(– .5 kg)', '- $500', 'HER2 -', '(HER2 -)', '"HER2 -"', '“- 80 °C”', 'BMI 30 –', '5…10 mg', '5 ... 10 mg', '−10…−5 °C', '5…<10 mg', '5…, 10 mg', 'From $5... ($10)']) WITH ORDINALITY AS b(bad, n) ORDER BY n;
+FROM unnest(ARRAY['%%%', 'x', 'of the', 'at ×', 'SAM-e', '=an', '=Hb', '=25', 'a1 b2 c3 d4 e5 f', repeat('㌖', 14), '½ dose', '1½ dose', 'p < 5e-8', '3.0E−4 M', '- 80 °C', '(– .5 kg)', '- $500', 'HER2 -', '(HER2 -)', '"HER2 -"', 'ER -', '(HIV −)', '5-HT -', 'ER ( - ) tumours', 'ER- 5-year survival', 'HIV− 1', 'HIV+ve', 'HIV -ve women', 'ER (+ve)', '“- 80 °C”', 'BMI 30 –', '5…10 mg', '5 ... 10 mg', '−10…−5 °C', '5…<10 mg', '5…, 10 mg', 'From $5... ($10)']) WITH ORDINALITY AS b(bad, n) ORDER BY n;
 
 DELETE FROM public.papers WHERE user_id = '41000000-0000-0000-0000-0000000000a1';
 
@@ -743,8 +771,8 @@ SELECT pg_temp.paper(key, more::jsonb) FROM (VALUES ('n1', '{"authors": ["Ola No
   -- PubMed's own files put the family name first, a CSV file of PubMed gives two authors as one, and a BibTeX file breaks lines.
   ('n4', '{"authors": ["Doe J, Smith A", "Roe K; Miller B", "Poe JAM, Hill C", "ABC -- (Study Group)", "Trial (Europe) -- (Study Group)"]}'),
   ('n5', '{"authors": ["Smith, John", "Ada\n            Lee", "Li, Jun", "MA, L.", "Grant Jr., T.", "Macdonald, K.", "Kovalʹ, Olena"]}')) AS p(key, more);
-SELECT is((SELECT string_agg(n || ' = ' || pg_temp.found_set(pg_temp.request('[]', jsonb_build_object('authors', jsonb_build_object('names', jsonb_build_array(n))))), '; ' ORDER BY i) FROM unnest(ARRAY['Larsen', 'Ingrid Larsen', 'M Larsen', 'O''Brien', 'Larsen I', 'Nordmann Ingrid', 'Smith A', 'J Smith', 'j. smith', 'K Miller', 'JAM Hill', 'Smith John', 'Ada Lee', 'Li Jun', 'Grant Jr T', 'Mac Donald', 'LI Jun', 'MA, L', 'Doe J, Smith A', 'Roe K; Miller B', 'ABC -- (Study Group)', 'Trial (Europe) -- (Study Group)', 'Kovalʹ, Olena', 'Angelo', 'Ma X', 'ma x', 'Ma X P']) WITH ORDINALITY AS v(n, i)),
-  'Larsen = n1 n2; Ingrid Larsen = n1; M Larsen = n2; O''Brien = n2; Larsen I = ; Nordmann Ingrid = ; Smith A = n4; J Smith = ; j. smith = ; K Miller = ; JAM Hill = ; Smith John = n5; Ada Lee = n5; Li Jun = n5; Grant Jr T = n5; Mac Donald = ; LI Jun = n5; MA, L = n5; Doe J, Smith A = n4; Roe K; Miller B = n4; ABC -- (Study Group) = n4; Trial (Europe) -- (Study Group) = n4; Kovalʹ, Olena = n5; Angelo = n3; Ma X = n1; ma x = n1; Ma X P = ',
+SELECT is((SELECT string_agg(n || ' = ' || pg_temp.found_set(pg_temp.request('[]', jsonb_build_object('authors', jsonb_build_object('names', jsonb_build_array(n))))), '; ' ORDER BY i) FROM unnest(ARRAY['Larsen', 'Ingrid Larsen', 'M Larsen', 'O''Brien', 'Larsen I', 'Nordmann Ingrid', 'Smith A', 'J Smith', 'j. smith', 'K Miller', 'JAM Hill', 'Smith John', 'Ada Lee', 'Li Jun', 'Grant Jr T', 'Mac Donald', 'LI Jun', 'MA, L', 'Doe J, Smith A', 'Roe K; Miller B', 'ABC -- (Study Group)', 'Trial (Europe) -- (Study Group)', 'Kovalʹ, Olena', 'Angelo', 'Ma X', 'ma x', 'Ma X P', 'Larsen-']) WITH ORDINALITY AS v(n, i)),
+  'Larsen = n1 n2; Ingrid Larsen = n1; M Larsen = n2; O''Brien = n2; Larsen I = ; Nordmann Ingrid = ; Smith A = n4; J Smith = ; j. smith = ; K Miller = ; JAM Hill = ; Smith John = n5; Ada Lee = n5; Li Jun = n5; Grant Jr T = n5; Mac Donald = ; LI Jun = n5; MA, L = n5; Doe J, Smith A = n4; Roe K; Miller B = n4; ABC -- (Study Group) = n4; Trial (Europe) -- (Study Group) = n4; Kovalʹ, Olena = n5; Angelo = n3; Ma X = n1; ma x = n1; Ma X P = ; Larsen- = n1 n2',
   'the parts of a name are looked for side by side as they are stored, whatever sign stands between them, and never across two authors unless the name has their comma');
 CREATE TEMP TABLE journals (key text, name text);
 INSERT INTO journals VALUES ('n6', 'Journal of applied physiology (Bethesda, Md. : 1985)'), ('n7', 'Journal of Clinical Endocrinology {&} Metabolism'), ('n8', 'Nutrition, metabolism, and cardiovascular diseases : NMCD'), ('n9', 'F1000Research');
@@ -1032,6 +1060,43 @@ SELECT is(
   $answer_ids${"version": 1, "status": "unavailable_reference", "unavailable": {
     "projects": ["41000000-0000-0000-0002-0000000000d1", "41000000-0000-0000-0002-0000000000d2"], "tags": ["41000000-0000-0000-0002-0000000000d3"], "papers": ["41000000-0000-0000-0002-0000000000d4"]}}$answer_ids$::jsonb,
   'a whole answer: ids that name nothing here, by kind');
+
+-- A sign behind a name, with the ids of the papers. Paper 4 has both signs. Each row is asked with the terms as words and as acronyms.
+SELECT pg_temp.clear();
+INSERT INTO public.papers (id, user_id, title, abstract)
+SELECT ('41000000-0000-0000-0002-0000000000' || lpad(n::text, 2, '0'))::uuid, '41000000-0000-0000-0000-0000000000a1', title, 'A cohort.' FROM unnest(ARRAY[
+  'ER+ breast cancer', 'ER− breast cancer', 'ER breast cancer', 'ER+ versus ER- breast cancer', 'Gastric cancer', 'HIV+ women', 'HIV- women', 'HIV in women', '5-HT+ neurons', '5-HT- neurons', '5-HT uptake']) WITH ORDINALITY AS t(title, n);
+CREATE FUNCTION pg_temp.numbers(p_request jsonb) RETURNS text LANGUAGE sql AS $hlp$
+  SELECT CASE WHEN a ->> 'status' = 'ok' THEN (SELECT string_agg(i.n::text, ' ' ORDER BY i.n) FROM jsonb_array_elements(a -> 'papers') AS p(v) CROSS JOIN LATERAL (SELECT right(p.v ->> 'id', 2)::int AS n) i) ELSE a::text END
+    FROM pg_temp.ask(p_request) a
+$hlp$;
+SELECT is(concat_ws(' | ', pg_temp.numbers(pg_temp.request(pg_temp.concepts(VARIADIC q.concepts))),
+                    pg_temp.numbers(pg_temp.request(pg_temp.concepts(VARIADIC ARRAY(SELECT regexp_replace(c, '(^!?|[|] )(?=[A-Z0-9])', '\1=', 'g') FROM unnest(q.concepts) WITH ORDINALITY AS u(c, i) ORDER BY i))))),
+          concat_ws(' | ', q.papers, q.papers), 'signs: ' || array_to_string(q.concepts, ', ') || ' finds papers ' || q.papers)
+FROM (VALUES
+  (1, ARRAY['ER+'], '1 4'), (2, ARRAY['ER-'], '2 4'), (3, ARRAY['ER'], '1 2 3 4'), (4, ARRAY['ER(+)'], '1 4'), (5, ARRAY['ER (−)'], '2 4'),
+  (6, ARRAY['HIV+'], '6'), (7, ARRAY['HIV−'], '7'), (8, ARRAY['HIV'], '6 7 8'), (9, ARRAY['5-HT+'], '9'), (10, ARRAY['5-HT-'], '10'), (11, ARRAY['5-HT'], '9 10 11'),
+  (12, ARRAY['ER+ breast cancer'], '1'), (13, ARRAY['ER- breast cancer'], '2 4'), (14, ARRAY['ER breast cancer'], '2 3 4'),
+  (15, ARRAY['ER+ | ER-'], '1 2 4'), (16, ARRAY['ER+', 'ER-'], '4'), (17, ARRAY['ER+', '!ER-'], '1'), (18, ARRAY['ER−', '!ER+'], '2'),
+  (19, ARRAY['cohort', '!ER+'], '2 3 5 6 7 8 9 10 11'), (20, ARRAY['cohort', '!ER-'], '1 3 5 6 7 8 9 10 11'), (21, ARRAY['cohort', '!HIV+ | 5-HT-'], '1 2 3 4 5 7 8 9 11'),
+  (22, ARRAY['cohort', '!ER- breast cancer'], '1 3 5 6 7 8 9 10 11')) AS q(n, concepts, papers) ORDER BY q.n;
+SELECT is(
+  pg_temp.ask(pg_temp.request(pg_temp.concepts('cohort', 'ER+ | HIV-', '!ER- breast cancer'))),
+  $answer_signs${
+    "version": 1, "status": "ok", "scope": {"kind": "library", "papers": 11}, "total": 2,
+    "constraints": [
+      {"kind": "concept", "ref": "c1", "role": "require", "alone": 11, "without": 2, "unrecorded": 0},
+      {"kind": "concept", "ref": "c2", "role": "require", "alone": 3, "without": 9, "unrecorded": 0},
+      {"kind": "concept", "ref": "c3", "role": "exclude", "alone": 9, "without": 3, "unrecorded": 0}],
+    "study_design": null, "indexed_age": null, "missing": {"of": 2, "year": 2, "abstract": 0, "headings": 2, "study_design": 2},
+    "page": {"limit": 100, "offset": 0, "returned": 2},
+    "papers": [
+      {"id": "41000000-0000-0000-0002-000000000007", "title": "HIV- women", "year": null, "journal": null, "authors": {"names": [], "total": 0}, "assigned_study_type": null,
+       "recorded_types": [], "study_design": null, "indexed_age": null, "matches": {"c1": {"abstract": ["a101"]}, "c2": {"title": ["a202"]}}},
+      {"id": "41000000-0000-0000-0002-000000000001", "title": "ER+ breast cancer", "year": null, "journal": null, "authors": {"names": [], "total": 0}, "assigned_study_type": null,
+       "recorded_types": [], "study_design": null, "indexed_age": null, "matches": {"c1": {"abstract": ["a101"]}, "c2": {"title": ["a201"]}}}],
+    "ordered_ids": null, "facets": null
+  }$answer_signs$::jsonb, 'a whole answer: one sign required beside a broad topic, and the other one excluded');
 
 -- ══ 7. Ranking ══════════════════════════════════════════════════════════════
 SELECT pg_temp.clear();

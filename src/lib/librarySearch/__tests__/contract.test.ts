@@ -322,6 +322,21 @@ describe("numbers and comparisons in a term", () => {
     [["tax of 5\u00a2", "tax of $5", "tax of 5"]],
     [["\u2206BMI", "BMI"]],
     [["TNF\u22d8IL-6", "TNF\u22d9IL-6", "TNF<IL-6", "TNF IL-6"]],
+    // A sign at the end of a name counts without a number in it too.
+    [["ER+", "ER-", "ER", "ER+/-"]],
+    [["HIV+", "HIV-", "HIV", "HIV-1"]],
+    [["5-HT+", "5-HT-", "5-HT"]],
+    [["ER(+)", "ER(-)", "ER"]],
+    [["Rh(D)+", "Rh(D)-", "Rh(D)"]],
+    [["ER+ breast cancer", "ER- breast cancer", "ER breast cancer", "ER-positive breast cancer"]],
+    [["ER (+) breast cancer", "ER (\u2212) breast cancer", "ER breast cancer"]],
+    [["HR+/HER2- tumours", "HR-/HER2- tumours", "HR/HER2- tumours"]],
+    [["ER+PR- tumours", "ER+PR+ tumours", "ER/PR- tumours"]],
+    [["HBeAg- and HBeAg+ patients", "HBeAg and HBeAg+ patients", "HBeAg+ and HBeAg- patients"]],
+    [["HBsAg-/anti-HBc+ donors", "HBsAg+/anti-HBc+ donors", "HBsAg/anti-HBc+ donors"]],
+    // Before a number too, where the bracket or a comma shows that the hyphen does not join the two.
+    [["ER(+) 5-year survival", "ER(-) 5-year survival", "ER 5-year survival"]],
+    [["ER+, 5 years", "ER-, 5 years", "ER, 5 years"]],
   ])("tells apart %j", (terms) => {
     for (const match of ["words", "acronym"] as const) expect(new Set(terms.map((text) => key(text, match))).size).toBe(terms.length);
   });
@@ -447,8 +462,29 @@ describe("numbers and comparisons in a term", () => {
     [["37 \u00b0C", "37 \u2218C", "37 \u25e6C"]],
     [["10^4.5 TCID50", "10^ 4.5 TCID50"]],
     [["dose; 5 mg", "dose \u27e85 mg\u27e9"]],
+    [["ER-", "er-", "ER\u2212", "ER\u2011", "ER\u207b", "ER(-)", "ER (\u2212)", "ER^-", "\"ER-\""]],
+    [["ER+", "er+", "ER\u207a", "ER(+)", "ER [+]", "ER +", "ER^+", "(ER +)"]],
+    [["ER- breast cancer", "ER\u2212 breast cancer", "ER(-) breast cancer", "ER^- breast cancer"]],
+    [["ER+PR+ tumours", "ER+ PR+ tumours", "ER(+)/PR(+) tumours"]],
   ])("reads as one term %j", (terms) => {
     expect(new Set(terms.map((text) => key(text))).size).toBe(1);
+  });
+
+  it("takes no hyphen that joins, and no plus between two words or in a compound, for the sign of a name", () => {
+    const signs = (text: string) => key(text).match(/[\u2295\u229d]/gu)?.join("") ?? "";
+    for (const text of [
+      "ER-positive", "T-cell", "D(-)-lactate", "D(-)-3-hydroxybutyrate", "(-)-epicatechin", "omega- 3", "US-$500", "ER--a receptor", "ER - a receptor",
+      // Each of these hyphens waits for its word, in a list as well.
+      "short- and long-term", "SHORT- AND LONG-TERM", "pre- and postoperative care", "short-, mid- and long-term", "low- to high-risk", "short- vs. long-term", "T-/B-cell", "HIV- and/or HCV-infected",
+      "(ER)- and progesterone receptor (PR)-positive", "HIV- and hepatitis C virus-infected", "HIV- and HTLV-1-infected", "GIP- and GLP-1-based therapies", "(R)- and (S)-ketamine",
+      "pre- but not postoperative", "peri-/postmenopausal", "T- and B lymphocytes", "ER- positive tumours",
+      "\u05d0\u05d9- \u05e1\u05e4\u05d9\u05e7\u05d4",
+      "TDF+FTC", "TDF+FTC+EFV", "fat + sugar", "IFN-\u03b3+IL-4", "K+-ATPase", "K(+)-dependent", "Na+/K+-ATPase", "Na+K+-ATPase", "Na+,K+-ATPase", "(Na+ + K+)-ATPase", "K+, 5 mM",
+    ]) expect([text, signs(text)]).toEqual([text, ""]);
+    for (const [text, expected] of [
+      ["HIV- and healthy controls", "\u229d"], ["ER- versus normal tissue", "\u229d"], ["Cl^- and water", "\u229d"], ["Cl^- and K^+ channels", "\u229d\u2295"], ["ER- and PR- tumours", "\u229d\u229d"], ["ER-, PR- and HER2+ tumours", "\u229d\u229d"], ["ER- and PR + HER2", "\u229d"], ["ER- versus ER+", "\u229d\u2295"], ["ER-/PR+", "\u229d\u2295"], ["ER- and PD-L1+ tumours", "\u229d"], ["Lin-/c-Kit+ cells", "\u229d\u2295"], ["HBsAg-/anti-HBc+", "\u229d\u2295"], ["HBeAg- and HBeAg+", "\u229d\u2295"], ["ER(-) 5-year survival", "\u229d"], ["ER- (5%)", "\u229d"], ["ER-,5 years", "\u229d"], ["ER- \u0663 cells", "\u229d"],
+      ["ER+PR+HER2-", "\u2295\u2295"], ["ER+/PR+", "\u2295\u2295"], ["IFN-\u03b3+TNF-\u03b1+ T cells", "\u2295\u2295"], ["HLA-DR-", "\u229d"], ["ER+++", "\u2295"], ["K+ channel", "\u2295"],
+    ]) expect([text, signs(text)]).toEqual([text, expected]);
   });
 
   it("reads an X behind a digit as the multiplication sign, and elsewhere as a letter whose case counts in an acronym", () => {
@@ -469,8 +505,8 @@ describe("numbers and comparisons in a term", () => {
 
   it("refuses the notations that it could only misread, and no other number", () => {
     // Unicode writes 1\u00bd as 11/2, and the sign of an exponent would be a hyphen. A minus beside a blank could be a dash.
-    for (const text of ["\u00bd dose", "1\u00bd dose", "\u2153 of patients", "p < 5e-8", "5E\u22128 threshold", "- 80 \u00b0C", "- $500 saved", "\u2212\u00a05 kg", " (\u2013 .5 kg)", "HER2 -", "(HER2 -)", "\"HER2 -\"", "\u201c- 80 \u00b0C\u201d", "BMI 30 \u2013", "5\u202610 mg", "5 ... 10 mg", "zinc\u2026 5", "p = 0..05", "\u221210\u2026\u22125 \u00b0C", "5\u2026<10 mg", "5 ... \u00b110 mg", "from $5... ($10)"]) expect([text, isSearchableTerm(text, "words")]).toEqual([text, false]);
-    for (const text of ["5 mg", "2.5 mg", "1/2 dose", "HbA1c > 7%", "1,500 kcal", "2.5e+6 cells", "p < 5 \u00d7 10\u207b\u2078", "CYP2E1", "25(OH)D", "4 \u00d7 4 min", "COVID-19", "-80 \u00b0C", "-$500 saved", "10(6) cells", "36(+6) weeks", "< - 5 kg", "GLP - 1", "HER2-", "HER2 (-)", "\"HER2-\"", "5-HT/NA-", "HER2\ufeff-", "Lep -", "IL-6 (T cells -)", "GLP-1\u2026", "zinc \u2026 iron", "GLP-1\u2026 at -5 \u00b0C"]) expect([text, isSearchableTerm(text, "words")]).toEqual([text, true]);
+    for (const text of ["\u00bd dose", "1\u00bd dose", "\u2153 of patients", "p < 5e-8", "5E\u22128 threshold", "- 80 \u00b0C", "- $500 saved", "\u2212\u00a05 kg", " (\u2013 .5 kg)", "HER2 -", "(HER2 -)", "\"HER2 -\"", "ER -", "(HIV \u2212)", "5-HT -", "Lep -", "IL-6 (T cells -)", "ER ( - ) tumours", "ER- 5-year survival", "HIV\u2212 1", "Rh(D)- 5", "Cl^- 5 mM", "HIV+ve", "HIV -ve women", "ER (+ve)", "ER\u2212ve", "\u201c- 80 \u00b0C\u201d", "BMI 30 \u2013", "5\u202610 mg", "5 ... 10 mg", "zinc\u2026 5", "p = 0..05", "\u221210\u2026\u22125 \u00b0C", "5\u2026<10 mg", "5 ... \u00b110 mg", "from $5... ($10)"]) expect([text, isSearchableTerm(text, "words")]).toEqual([text, false]);
+    for (const text of ["5 mg", "2.5 mg", "1/2 dose", "HbA1c > 7%", "1,500 kcal", "2.5e+6 cells", "p < 5 \u00d7 10\u207b\u2078", "CYP2E1", "25(OH)D", "4 \u00d7 4 min", "COVID-19", "-80 \u00b0C", "-$500 saved", "10(6) cells", "36(+6) weeks", "< - 5 kg", "GLP - 1", "HER2-", "HER2 (-)", "\"HER2-\"", "5-HT/NA-", "HER2\ufeff-", "ER-", "ER (-)", "ER +", "ER ( + )", "ER - a receptor", "ER(-) 5-year survival", "omega- 3", "5 mg- 10 mg", "HIV-vector", "GLP-1\u2026", "zinc \u2026 iron", "GLP-1\u2026 at -5 \u00b0C"]) expect([text, isSearchableTerm(text, "words")]).toEqual([text, true]);
   });
 });
 
