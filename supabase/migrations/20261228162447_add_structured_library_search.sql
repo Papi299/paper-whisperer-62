@@ -269,9 +269,9 @@ DECLARE
   c_marked  constant text := '(?:[[:alpha:]]+[-' || c_dash || ']?[0-9][0-9.·⋅∙．]*[[:alpha:]]*(?:[' || c_slash || '][0-9]+)?|[[:alpha:]]*[A-Z][[:alpha:]]*)[(\[^]?';
   c_marker  constant text := '(?:' || c_marked || '[-' || c_dash || '])*' || c_marked || '(?:[' || c_plus || ']|[-' || c_dash || '](?![' || c_word || ']))';
   c_spread  constant text := '(?:[±∓]|[' || c_plus || '][' || c_slash || '][-' || c_dash || ']|[-' || c_dash || '][' || c_slash || '][' || c_plus || '])';
-  -- Behind a name without a number, a hyphen is no minus if its word is still to come, in a list and behind other words as well: "HIV- and HCV-infected",
+  -- Behind a name such as ER or HIV, a hyphen is no minus if its word is still to come, in a list and behind other words as well: "HIV- and HCV-infected",
   -- "(ER)- and progesterone receptor (PR)-positive". But in "ER- and PD-L1+" and "Lin-/c-Kit+" the next name has a sign of its own.
-  c_and     constant text := '(?:[aA][nN][dD](?:/[oO][rR])?|[oO][rR]|[tT][oO]|[vV][sS]\.?|[vV][eE][rR][sS][uU][sS]|[aA][sS]|[bB][uU][tT]|[nN][oO][rR]|[tT][hH][aA][nN]|&)';
+  c_and     constant text := '(?:[aA][nN][dD](?:/[oO][rR])?|[oO][rR]|[tT][oO]|[vV][sS]\.?|[vV][eE][rR][sS][uU][sS]|[aA][sS]|[bB][uU][tT]|[nN][oO][rR]|[rR][aA][tT][hH][eE][rR]|[tT][hH][aA][nN]|&)';
   c_run     constant text := '(?:[()\[\]' || c_blank || c_unseen || c_word || ']|[-' || c_dash || ']' || c_digit || ')*(?:[)\]' || c_word || ']|[-' || c_dash || ']' || c_digit || ')';
   c_unsigned constant text := '(?![-' || c_dash || ']?[' || c_word || ']|[)\]]?\^?(?:' || c_space || '*[(\[])?(?:[⊕⊖⊞⊟' || c_plus || ']|[-' || c_dash || '](?![(\[' || c_word || '])))';
   c_listed_words constant text := '(?:[,，' || c_slash || ']' || c_run || '[-' || c_dash || '])*';
@@ -286,7 +286,7 @@ DECLARE
     '≠', '(?:≠|![' || c_same || '])', '→', '(?:[→⟶➔➜➝➞⮕]|[-' || c_dash || ']{1,2}[' || c_more || '])',
     '±', '(?:[(\[])?' || c_spread, '⊟', '(?:⊟|[-' || c_dash || '][' || c_slash || '][-' || c_dash || '])', '⊞', '(?:⊞|[' || c_plus || '][' || c_slash || '][' || c_plus || '])',
     '⊖', '(?<![-' || c_dash || c_blank || c_unseen || c_slash || '])(?!\u2013{2}|\u2014{2}|\u2015{2})[-⊖' || c_dash || '](?:(?![' || c_hyphen || '(\[' || c_word || ']|' || c_twofold || ')|(?=' || c_marker || '))',
-    '⊝', '(?<![-' || c_dash || c_blank || c_unseen || c_slash || '])(?!\u2013{2}|\u2014{2}|\u2015{2})[-⊖⊝' || c_dash || '](?![' || c_hyphen || '(\[' || c_word || ']|' || c_twofold || '|' || c_misprint || '|' || c_waits || ')',
+    '⊝', '(?<![-' || c_dash || c_blank || c_unseen || c_slash || '])(?!\u2013{2}|\u2014{2}|\u2015{2})[-⊖⊝' || c_dash || '](?![' || c_hyphen || c_word || ']|[(\[](?![[:alpha:]]+[)\]]?[-' || c_dash || c_plus || '](?![' || c_word || ']))|' || c_twofold || '|' || c_misprint || '|' || c_waits || ')',
     '⊕', c_halved || '[⊕' || c_plus || '](?!' || c_twofold || ')', '×', '(?:×|' || c_space || '[xX](?![' || c_word || ']))');
   -- A number is found only whole. It is a part of another one if a digit and a joining sign stand
   -- before or behind it, as in 2.5, 2-5, 2~5, 1:5, 1/5, 1,500, 1''500 and 36+6, or if it has a minus or a
@@ -323,17 +323,17 @@ DECLARE
   -- letter, digit, bracket or second hyphen follows: HER2-, CD45RA- T cells. Where the minus ends the term, a blank may stand before that
   -- number: "CD 5-". But in "5- and 10-year" the hyphen is one that waits for its word.
   c_status  constant text := '(' || c_numbered || '[[:alpha:]]*(?:[[:space:]]*\()?)-(?![-[:alnum:](])|([[:digit:]][[:alpha:]]*(?:[[:space:]]*\()?)-(?=[[:space:])' || c_quote || ']*$)';
-  -- A sign right behind a name without a number, in brackets or behind a caret as well, counts too: ER- tumours, HIV+, Rh(D)-, ER (-). A
-  -- hyphen that joins is no minus, as in ER-positive, D(-)-lactate and "omega- 3", nor is one that waits for its word: see `c_waits`. And behind
-  -- a small letter or a single one it also waits before any word without a sign of its own: "pre- and postoperative" and "T- and B lymphocytes",
-  -- but not "ER- and healthy". A Hebrew letter before a hyphen is a prefix. A plus between two words only separates them, as in TDF+FTC and
-  -- "fat + sugar", and so does one in a compound, because Na+/K+-ATPase is also printed as Na/K-ATPase. But ER+PR+ is ER+ PR+. Before a
-  -- number a plus counts anyway.
+  -- A sign right behind any other name, in brackets or behind a caret as well, counts too: ER- tumours, HIV+, 5-HT-, Rh(D)-, ER (-), and T-(N)-,
+  -- where the bracket holds a name with a sign of its own. A hyphen that joins is no minus, as in ER-positive, D(-)-lactate and "omega- 3", nor
+  -- is one that waits for its word: see `c_waits`. And behind a small letter or a single one it also waits before any word without a sign of its
+  -- own: "pre- and postoperative" and "T- and B lymphocytes", but not "ER- and healthy". A Hebrew letter before a hyphen is a prefix. A plus
+  -- between two words only separates them, as in TDF+FTC and "fat + sugar", and so does one in a compound, because Na+/K+-ATPase is also printed
+  -- as Na/K-ATPase, and Ca++-ATPase as Ca-ATPase. But ER+PR+ is ER+ PR+. Before a number a plus counts anyway.
   c_before_sign constant text := '\)?\^?(?:[[:space:]]*\(';
   c_label_minus constant text := '((?:[[:alnum:]]\(?[[:upper:]]|[[:alpha:]]\)?\^)' || c_before_sign || ')?|(?![\u05d0-\u05ea])[[:alpha:]]' || c_before_sign || ')?(?=-(?!' || c_listed_words
                               || '(?:,?' || c_space || '+' || c_and || c_space || '+|' || c_space || '*/' || c_space || '*)\(?[[:alnum:]]+(?:-[[:alnum:]]+)*\)?' || c_unsigned || ')))'
-                              || '-(?![-(]|[[:alnum:]]|\)-[[:alnum:]]|[^[:alnum:]' || c_blank || c_unseen || '),]*[[:digit:]]|' || c_misprint || '|' || c_waits || ')';
-  c_label_plus  constant text := '((?![\u05d0-\u05ea])[[:alpha:]]' || c_before_sign || '[[:space:]]*)?)\+(?![^[:alnum:]]*[[:digit:]]|\)?(?:[/,+[:space:]]*[[:alpha:]]+[[:digit:]]*\^?\(?\+\)?)*-[[:alpha:]])'
+                              || '-(?!-|\((?![[:alpha:]]+\)?[-+](?![[:alnum:]]))|[[:alnum:]]|\)-[[:alnum:]]|[^[:alnum:]' || c_blank || c_unseen || '),]*[[:digit:]]|' || c_misprint || '|' || c_waits || ')';
+  c_label_plus  constant text := '((?![\u05d0-\u05ea])[[:alpha:]]' || c_before_sign || '[[:space:]]*)?)\+(?![^[:alnum:]]*[[:digit:]]|\)?(?:[/,+[:space:]]*[[:alpha:]]+[[:digit:]]*\^?\(?\+\)?)*\+*\)?-[[:alpha:]])'
                               || '(?=\)?(?:[[:alnum:]]+\^?\(?[-+⊕⊖⊝]\)?)*(?![[:alnum:]]))|((?![\u05d0-\u05ea])[[:alpha:]]\)?[[:space:]]+)\+(?=[[:space:])' || c_quote || ']*$|[),/])';
   c_alone   constant text := '(?:^|[\u05d0-\u05ea]|[^-' || c_name || c_inner || ']|[-' || c_dash || ']{2}|(?:^|[^' || c_digits || c_raised || c_lowered || '])[' || c_slash || c_point || c_colon || '])[-' || c_dash || ']?(?:' || c_digit || '+[-' || c_inner || '])*';
   c_listed  constant text := '[^-' || c_dash || c_plus || '][' || c_slash || ']';   -- behind it a minus or a plus is that of the next number, -238/-308, but not in +/-5 or apoE-/-8-week-old
@@ -543,9 +543,11 @@ BEGIN
   -- (so GLP-1, GLP 1 and GLP1 are one term), at least one is needed between two
   -- words, and other punctuation stands for any one to three signs. What the
   -- term itself has there is always accepted, so that it finds a text it was
-  -- copied from. At a number, and for a comparison anywhere, the signs themselves
-  -- have to be there (NUMBERS, above): 2.5 is neither 2-5 nor a part of 12.5, and
-  -- > 7 is neither < 7 nor 7. This compares text. Nothing is computed or converted,
+  -- copied from. At a number, for a comparison anywhere and for a sign right behind
+  -- a name, the signs themselves have to be there (NUMBERS, above): 2.5 is neither
+  -- 2-5 nor a part of 12.5, > 7 is neither < 7 nor 7, and ER- is neither ER+ nor ER.
+  -- So a term that was cut off at a hyphen, "with ER-" from "with ER- or basal-like",
+  -- does not find that text. This compares text. Nothing is computed or converted,
   -- and what a term says is no evidence about the values or the participants of a
   -- study. `words` ignores letter case and a regular English plural;
   -- `acronym` keeps letter case. After an acronym, a number and a last part of
@@ -581,7 +583,7 @@ BEGIN
              -- Beside the letters of such a name a plus counts too: CD45RA+ T cells, also printed as CD45RA + T cells.
        CROSS JOIN LATERAL (SELECT regexp_replace(regexp_replace(w.term, c_status, '\1\2⊖', 'g'), '([[:digit:]][[:alpha:]]+[[:space:]]*\(?)\+', '\1⊕', 'g') AS term) s
              -- These two patterns are long, so only a term with such a sign meets them.
-       CROSS JOIN LATERAL (SELECT CASE WHEN g.match <> 'name' AND s.term ~ '[[:alpha:])^(]-(?![-([:alnum:]])' THEN regexp_replace(s.term, c_label_minus, '\1⊝', 'g') ELSE s.term END AS term) m
+       CROSS JOIN LATERAL (SELECT CASE WHEN g.match <> 'name' AND s.term ~ '[[:alpha:])^(]-(?![-[:alnum:]])' THEN regexp_replace(s.term, c_label_minus, '\1⊝', 'g') ELSE s.term END AS term) m
        CROSS JOIN LATERAL (SELECT CASE WHEN g.match <> 'name' AND m.term LIKE '%+%' THEN regexp_replace(m.term, c_label_plus, '\1\2⊕', 'g') ELSE m.term END AS term) n
     ), parts AS (
       SELECT t.source, t.item, t.position, t.match, x.mixed, p.n, p.m[2] AS part, p.m[2] ~ '^[[:digit:]]' AS digits,
@@ -723,8 +725,9 @@ BEGIN
                               ('behind', s.must_behind, CASE WHEN s.digits THEN c_free ELSE c_free_at_word END, '{1,' || greatest(3, length(s.tail) - length(s.must_behind)) || '}')) AS v(at, signs, other, most)
                 CROSS JOIN LATERAL regexp_split_to_table(v.signs, '') WITH ORDINALITY AS q(ch, i)
                      -- What stands before the first sign of a term is looked at once, in lead and in signs_not_behind. For one look
-                     -- inside another, PostgreSQL needs up to ten times as long.
-                CROSS JOIN LATERAL (SELECT replace(replace(coalesce(c_forms ->> q.ch, '\' || q.ch), CASE WHEN q.ch = '⊝' AND v.at = 'before' AND s.part !~ ('^' || c_and || '$') AND s.own !~ '&' THEN '|' || c_waits ELSE '' END, ''), CASE WHEN s.link = 'none' AND v.at = 'before' AND q.i = 1 THEN CASE q.ch WHEN '=' THEN '(?<!!)' ELSE c_halved END ELSE '' END, '') AS sign) f
+                     -- inside another, PostgreSQL needs up to ten times as long. And whether a hyphen waits is asked only where the sign ends the
+                     -- term. Inside a term, its own next words decide that, so "ER- and basal" is found before "tumours in middle-aged women".
+                CROSS JOIN LATERAL (SELECT replace(replace(coalesce(c_forms ->> q.ch, '\' || q.ch), CASE WHEN q.ch = '⊝' AND v.at = 'before' THEN '|' || c_waits ELSE '' END, ''), CASE WHEN s.link = 'none' AND v.at = 'before' AND q.i = 1 THEN CASE q.ch WHEN '=' THEN '(?<!!)' ELSE c_halved END ELSE '' END, '') AS sign) f
                 CROSS JOIN LATERAL (SELECT CASE
                        WHEN v.at = 'before' AND s.digits AND s.after_number
                        THEN CASE q.ch WHEN ' ' THEN c_space || '+' WHEN '.' THEN sign WHEN ',' THEN '[()\[\]]*' || sign || '[()\[\]]*'

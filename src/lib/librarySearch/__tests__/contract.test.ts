@@ -334,6 +334,8 @@ describe("numbers and comparisons in a term", () => {
     [["ER+PR- tumours", "ER+PR+ tumours", "ER/PR- tumours"]],
     [["HBeAg- and HBeAg+ patients", "HBeAg and HBeAg+ patients", "HBeAg+ and HBeAg- patients"]],
     [["HBsAg-/anti-HBc+ donors", "HBsAg+/anti-HBc+ donors", "HBsAg/anti-HBc+ donors"]],
+    [["HBsAg-/HBeAg- donors", "HBsAg+/HBeAg- donors", "HBsAg/HBeAg- donors"]],
+    [["A+T-(N)-", "A+T+(N)-", "A-T-(N)-", "A+T-(N)+", "A+T(N)-"]],
     // Before a number too, where the bracket or a comma shows that the hyphen does not join the two.
     [["ER(+) 5-year survival", "ER(-) 5-year survival", "ER 5-year survival"]],
     [["ER+, 5 years", "ER-, 5 years", "ER, 5 years"]],
@@ -473,17 +475,18 @@ describe("numbers and comparisons in a term", () => {
   it("takes no hyphen that joins, and no plus between two words or in a compound, for the sign of a name", () => {
     const signs = (text: string) => key(text).match(/[\u2295\u229d]/gu)?.join("") ?? "";
     for (const text of [
-      "ER-positive", "T-cell", "D(-)-lactate", "D(-)-3-hydroxybutyrate", "(-)-epicatechin", "omega- 3", "US-$500", "ER--a receptor", "ER - a receptor",
+      "ER-positive", "T-cell", "D(-)-lactate", "D(-)-3-hydroxybutyrate", "(-)-epicatechin", "poly-(ADP-ribose) polymerase", "omega- 3", "US-$500", "ER--a receptor", "ER - a receptor",
       // Each of these hyphens waits for its word, in a list as well.
-      "short- and long-term", "SHORT- AND LONG-TERM", "pre- and postoperative care", "short-, mid- and long-term", "low- to high-risk", "short- vs. long-term", "T-/B-cell", "HIV- and/or HCV-infected",
+      "short- and long-term", "SHORT- AND LONG-TERM", "pre- and postoperative care", "short-, mid- and long-term", "low- to high-risk", "low- or high-dose", "short- vs. long-term", "short- vs long-term", "short- versus long-term",
+      "short- as well as long-term", "short- rather than long-term", "neither pre- nor postoperative", "T-/B-cell", "HIV- and/or HCV-infected", "HIV- & HCV-infected",
       "(ER)- and progesterone receptor (PR)-positive", "HIV- and hepatitis C virus-infected", "HIV- and HTLV-1-infected", "GIP- and GLP-1-based therapies", "(R)- and (S)-ketamine",
       "pre- but not postoperative", "peri-/postmenopausal", "T- and B lymphocytes", "ER- positive tumours",
       "\u05d0\u05d9- \u05e1\u05e4\u05d9\u05e7\u05d4",
-      "TDF+FTC", "TDF+FTC+EFV", "fat + sugar", "IFN-\u03b3+IL-4", "K+-ATPase", "K(+)-dependent", "Na+/K+-ATPase", "Na+K+-ATPase", "Na+,K+-ATPase", "(Na+ + K+)-ATPase", "K+, 5 mM",
+      "TDF+FTC", "TDF+FTC+EFV", "fat + sugar", "IFN-\u03b3+IL-4", "K+-ATPase", "K(+)-dependent", "Na+/K+-ATPase", "Na+K+-ATPase", "Na+,K+-ATPase", "Na(+)/K(+)-ATPase", "(Na+ + K+)-ATPase", "Na+/Ca2+-exchanger", "Ca++-ATPase", "K+, 5 mM",
     ]) expect([text, signs(text)]).toEqual([text, ""]);
     for (const [text, expected] of [
-      ["HIV- and healthy controls", "\u229d"], ["ER- versus normal tissue", "\u229d"], ["Cl^- and water", "\u229d"], ["Cl^- and K^+ channels", "\u229d\u2295"], ["ER- and PR- tumours", "\u229d\u229d"], ["ER-, PR- and HER2+ tumours", "\u229d\u229d"], ["ER- and PR + HER2", "\u229d"], ["ER- versus ER+", "\u229d\u2295"], ["ER-/PR+", "\u229d\u2295"], ["ER- and PD-L1+ tumours", "\u229d"], ["Lin-/c-Kit+ cells", "\u229d\u2295"], ["HBsAg-/anti-HBc+", "\u229d\u2295"], ["HBeAg- and HBeAg+", "\u229d\u2295"], ["ER(-) 5-year survival", "\u229d"], ["ER- (5%)", "\u229d"], ["ER-,5 years", "\u229d"], ["ER- \u0663 cells", "\u229d"],
-      ["ER+PR+HER2-", "\u2295\u2295"], ["ER+/PR+", "\u2295\u2295"], ["IFN-\u03b3+TNF-\u03b1+ T cells", "\u2295\u2295"], ["HLA-DR-", "\u229d"], ["ER+++", "\u2295"], ["K+ channel", "\u2295"],
+      ["HIV- and healthy controls", "\u229d"], ["ER- versus normal tissue", "\u229d"], ["Cl^- and water", "\u229d"], ["Cl^- and K^+ channels", "\u229d\u2295"], ["ER- and PR- tumours", "\u229d\u229d"], ["ER-, PR- and HER2+ tumours", "\u229d\u229d"], ["ER- and PR + HER2", "\u229d"], ["ER- versus ER+", "\u229d\u2295"], ["ER-/PR+", "\u229d\u2295"], ["ER- and PD-L1+ tumours", "\u229d"], ["Lin-/c-Kit+ cells", "\u229d\u2295"], ["HBsAg-/anti-HBc+", "\u229d\u2295"], ["HBeAg- and HBeAg+", "\u229d\u2295"], ["HBsAg-/HBeAg- donors", "\u229d\u229d"], ["A+T-(N)-", "\u2295\u229d\u229d"], ["ER(-) 5-year survival", "\u229d"], ["ER- (5%)", "\u229d"], ["ER-,5 years", "\u229d"], ["ER- \u0663 cells", "\u229d"],
+      ["ER+PR+HER2-", "\u2295\u2295"], ["ER+/PR+", "\u2295\u2295"], ["IFN-\u03b3+TNF-\u03b1+ T cells", "\u2295\u2295"], ["HLA-DR-", "\u229d"], ["ER+++", "\u2295"], ["K+ channel", "\u2295"], ["ER +, PR + tumours", "\u2295"],
     ]) expect([text, signs(text)]).toEqual([text, expected]);
   });
 

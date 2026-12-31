@@ -562,7 +562,7 @@ FROM (VALUES
   ('public.get_duplicate_papers()',                                    'search_path=public',          '3c914811a9b8c75b9df834e1cf51e1e0'),
   ('public.get_keyword_options(uuid,uuid[],integer,integer,text[])',   'search_path=public',          '531010c10d84ee94c7c1e00d65a2e7f5'),
   ('public.safe_bulk_insert_papers(uuid,jsonb)',                       'search_path=public, pg_temp', '119925245a5c3c8529ada3d2e10fba96'),
-  ('public.search_library_structured(jsonb)',                          'search_path=public, pg_temp,enable_memoize=off,enable_seqscan=off,plan_cache_mode=force_custom_plan', '9cd9ff4fd3eb29e861b2e7c3ccc3a209'),
+  ('public.search_library_structured(jsonb)',                          'search_path=public, pg_temp,enable_memoize=off,enable_seqscan=off,plan_cache_mode=force_custom_plan', '41af6b399c9e66140266af1b081719c2'),
   ('public.search_papers(uuid,text,integer,integer)',                  'search_path=public',          '1a72d57a585779644c00636f0da3b253'),
   ('public.search_papers_short(uuid,text)',                            'search_path=public',          'ce353564edcb73a5466092e84d0b8d1b')
 ) AS e(sig, path, body_md5)

@@ -72,7 +72,7 @@ $hlp$;
 INSERT INTO auth.users (id, email) VALUES ('41000000-0000-0000-0000-0000000000a1', 'search-tester@paperlume.test');
 INSERT INTO public.assistant_pilot_members (user_id) VALUES ('41000000-0000-0000-0000-0000000000a1');
 
-SELECT plan(569);
+SELECT plan(572);
 
 -- ══ 1. Terms ════════════════════════════════════════════════════════════════
 -- Each text is the title of one paper. A term must find exactly the texts in
@@ -99,7 +99,7 @@ INSERT INTO terms (term, finds, passes) VALUES
   ('vitamin D3 trials | phase 3 trials', ARRAY['Vitamin D3 trials', 'Vitamin D(3) trials', 'Phase 3 trials'], ARRAY['Vitamin D (3 trials)', 'Phase (3 trials)']),
   ('PNPLA3 I148M | 5-HT2C | 25-OH-D', ARRAY['PNPLA3 (I148M)', '5-HT (2C) receptors', 'Serum 25 (OH) D'], ARRAY['PNPLA3 (148M)', '5-HT, 2C', '5-HT (2A) receptors']),
   ('neuropeptide Y 3-36', ARRAY['Neuropeptide Y (3-36)', 'Neuropeptide Y 3-36', 'Neuropeptide Y3-36'], ARRAY['Neuropeptide Y (13-36)', 'Neuropeptide Y, 3-36']),
-  -- What the term itself has there is always accepted, so a term copied from a paper finds it.
+  -- What the term itself has there is always accepted, so a term copied from a paper finds it. Only a term that was cut off at a hyphen may not (ER-, below).
   ('glucagon-like peptide-1 (GLP-1)', ARRAY['Glucagon-like peptide-1 (GLP-1)', 'Glucagon-like peptide 1 [GLP-1]'], ARRAY['Glucagon-like peptide-1', 'Glucagon-like peptide-1, GLP-1']),
   ('25(OH)D',  ARRAY['Serum 25(OH)D', 'Serum 25 (OH) D', 'Serum 25-OH-D'], ARRAY['Vitamin D at 25', 'Serum 25, OH, D']),
   ('vitamin D(3) | =CYP3 [A]', ARRAY['Vitamin D (3)', 'Vitamin D3', 'CYP3 (A)', 'CYP3A'], ARRAY['Vitamin D, 3 times', 'CYP3 As a Target']),
@@ -442,7 +442,7 @@ INSERT INTO terms (term, finds, passes) VALUES
           ARRAY['ER- tumours', 'ER− tumours', 'ER(-) tumours', 'ER tumours', 'ER-positive tumours', 'ER-negative tumours', 'ER+/- tumours', 'ER/PR+ tumours', 'ER−PR+ tumours']),
   ('ER-', ARRAY['ER- tumours', 'ER− tumours', 'ER⁻ tumours', 'ER(-) tumours', 'ER (−) tumours', 'ER^- tumours', 'ER-, PR+ tumours', 'ER-/PR+ tumours', 'ER- and PR+ tumours', 'ER- and PD-L1+ tumours', 'ER+ and ER- tumours'],
           ARRAY['ER+ tumours', 'ER(+) tumours', 'ER tumours', 'ER-positive tumours', 'ER-negative tumours', 'ER-/- mice', 'ER+/- mice', 'ER - a receptor', 'ER–a receptor', 'ER--a receptor', 'ER/PR- tumours',
-                'Estrogen receptor (ER)- and progesterone receptor (PR)-positive tumours', 'ER-/PR-/HER2-negative tumours', 'ER- positive tumours']),
+                'Estrogen receptor (ER)- and progesterone receptor (PR)-positive tumours', 'ER-/PR-/HER2-negative tumours', 'ER- positive tumours', 'ER- negative tumours', 'ER-(alpha) knockout']),
   ('ER', ARRAY['ER+ tumours', 'ER- tumours', 'ER(−) tumours', 'ER tumours', 'ER-positive tumours', 'ER+ and ER- tumours'], ARRAY['PR+ tumours']),
   ('ER+ breast cancer', ARRAY['ER+ breast cancer', 'ER(+) breast cancer', 'ER + breast cancer'], ARRAY['ER- breast cancer', 'ER breast cancer', 'ER-positive breast cancer', 'ER+ and ER- breast cancer']),
   ('ER− breast cancer', ARRAY['ER- breast cancer', 'ER (−) breast cancer', 'ER+ and ER- breast cancer'], ARRAY['ER+ breast cancer', 'ER breast cancer', 'ER-negative breast cancer']),
@@ -451,11 +451,17 @@ INSERT INTO terms (term, finds, passes) VALUES
           ARRAY['HIV versus healthy women', 'HIV+ versus healthy women', 'ER or PR tumours', 'ER+ or PR- tumours', 'Cl and water']),
   -- In a text, a hyphen is no minus if a number or its word is still to come.
   ('HIV- | 5-HT- | Rh(D)-', ARRAY['HIV- women', 'HIV- and healthy women', '5-HT− neurons', 'Rh(D)- blood', 'Rh(D) (-) blood'],
-          ARRAY['HIV+ women', 'HIV women', 'HIV-1 infection', 'HIV- 1 infection', 'HIV-infected women', 'HIV- and HCV-infected women', 'HIV-, HBV-, and HCV-infected women', 'HIV-/HCV-infected women', 'HIV- but not HCV-infected women', 'HIV- and COVID-19-related stigma', 'HIV- and HTLV-1-infected women', 'HIV- and hepatitis C virus-infected women', '5-HT+ neurons', '5-HT uptake', '5-HT-induced fever', 'Rh(D)+ blood', 'Rh(D)-negative blood']),
+          ARRAY['HIV+ women', 'HIV women', 'HIV-1 infection', 'HIV- 1 infection', 'HIV-infected women', 'HIV- and HCV-infected women', 'HIV-, HBV-, and HCV-infected women', 'HIV-/HCV-infected women', 'HIV- or HCV-infected women', 'HIV- but not HCV-infected women', 'HIV- rather than HCV-infected women', 'HIV- and COVID-19-related stigma', 'HIV- and HTLV-1-infected women', 'HIV- and hepatitis C virus-infected women', '5-HT+ neurons', '5-HT uptake', '5-HT-induced fever', 'Rh(D)+ blood', 'Rh(D)-negative blood']),
   -- But if the next name has a sign of its own, the first one keeps its sign.
   ('HBsAg- | Lin- | AQP4-IgG-', ARRAY['HBsAg-/anti-HBc+ donors', 'Lin-/c-Kit+ cells', 'AQP4-IgG-/MOG-IgG+ disease'], ARRAY['HBsAg+/anti-HBc+ donors', 'HBsAg-/anti-HBc-positive donors', 'Lin+/c-Kit+ cells', 'AQP4-IgG+/MOG-IgG+ disease']),
   ('HBsAg-/anti-HBc+ donors | HBeAg- and HBeAg+ patients | ER+PR- tumours', ARRAY['HBsAg-/anti-HBc+ donors', 'HBsAg(-)/anti-HBc(+) donors', 'HBeAg- and HBeAg+ patients', 'ER+PR- tumours', 'ER+/PR- tumours'],
           ARRAY['HBsAg+/anti-HBc+ donors', 'HBsAg/anti-HBc+ donors', 'HBeAg and HBeAg+ patients', 'HBeAg+ and HBeAg- patients', 'ER+PR+ tumours', 'ER-/PR- tumours', 'ER/PR- tumours']),
+  ('HBsAg-/HBeAg- donors', ARRAY['HBsAg-/HBeAg- donors', 'HBsAg(−)/HBeAg(−) donors'], ARRAY['HBsAg+/HBeAg- donors', 'HBsAg/HBeAg- donors', 'HBsAg-/HBeAg+ donors']),
+  -- A name in brackets may have the next sign.
+  ('A+T-(N)-', ARRAY['A+T-(N)- participants', 'A+/T-/(N)- participants', 'A(+)T(−)(N)(−) participants'], ARRAY['A+T+(N)- participants', 'A-T-(N)- participants', 'A+T-(N)+ participants', 'A+T(N)- participants']),
+  -- Inside a term, its own next words tell what a hyphen is. So such a term finds the text that it was copied from, whatever follows there.
+  ('ER-/PR tumours | HIV- and HCV | LDL- and HDL cholesterol', ARRAY['ER-/PR tumours and HER2-positive disease', 'HIV- and HCV coinfection', 'HIV- and HCV-infected women', 'LDL- and HDL cholesterol in middle-aged men'],
+          ARRAY['ER/PR tumours', 'ER+/PR tumours', 'HIV and HCV coinfection', 'HIV+ and HCV coinfection', 'LDL and HDL cholesterol']),
   -- In a term, a hyphen that waits for its word is no minus either. And a plus between two words or in a compound only separates them.
   ('short- and long-term outcomes | SHORT-, MID- AND LATE-TERM effects | T-/B-cell ratio | omega- 3', ARRAY['Short- and long-term outcomes', 'Short and long-term outcomes', 'Short-, mid- and late-term effects', 'T-/B-cell ratio', 'T/B-cell ratio', 'T/B cell ratio', 'Omega-3 index'],
           ARRAY['Short+ and long-term outcomes', 'Omega index']),
@@ -464,7 +470,7 @@ INSERT INTO terms (term, finds, passes) VALUES
   -- Before a number, a sign counts where a bracket or a comma shows that the hyphen does not join the two. Digits of other scripts are no such number, here as in TypeScript.
   ('ER(-) 5-year survival | HIV-,30 patients | HIV+, 40 patients | D(-)-3-hydroxybutyrate | ER- ٣ cells', ARRAY['ER(-) 5-year survival', 'ER- ٣ cells', 'HIV-,30 patients', 'HIV−, 30 patients', 'HIV+,40 patients', 'D(-)-3-hydroxybutyrate', 'D-3-hydroxybutyrate'],
           ARRAY['ER(+) 5-year survival', 'ER 5-year survival', 'ER+ ٣ cells', 'ER ٣ cells', 'HIV+, 30 patients', 'HIV, 30 patients', 'HIV-, 40 patients', 'HIV, 40 patients']),
-  ('Na+/K+-ATPase | Na+K+-ATPase | NAD+-dependent enzymes | TDF+FTC | D(-)-lactate', ARRAY['Na+/K+-ATPase', 'Na+K+-ATPase', 'Na(+),K(+)-ATPase', 'Na/K-ATPase', 'NAD+-dependent enzymes', 'NAD-dependent enzymes', 'TDF+FTC', 'TDF/FTC', 'D(-)-lactate', 'D-lactate'], ARRAY['Na-ATPase', 'NAD dependents', 'FTC']),
+  ('Na+/K+-ATPase | Na+K+-ATPase | Ca++-ATPase | NAD+-dependent enzymes | TDF+FTC | D(-)-lactate', ARRAY['Ca++-ATPase', 'Ca-ATPase', 'Na+/K+-ATPase', 'Na+K+-ATPase', 'Na(+),K(+)-ATPase', 'Na/K-ATPase', 'NAD+-dependent enzymes', 'NAD-dependent enzymes', 'TDF+FTC', 'TDF/FTC', 'D(-)-lactate', 'D-lactate'], ARRAY['Na-ATPase', 'NAD dependents', 'FTC']),
   ('CD3^-CD56^+ NK cells | CD11b^+Gr-1^+ MDSC', ARRAY['CD3^-CD56^+ NK cells', 'CD3-CD56+ NK cells', 'CD11b^+Gr-1^+ MDSC', 'CD11b+Gr-1+ MDSC'], ARRAY['CD3^+CD56^+ NK cells', 'CD3+CD56+ NK cells', 'CD11b^-Gr-1^+ MDSC', 'CD11b-Gr-1+ MDSC']),
   ('CD8^+ CD28^- T cells | HER2^- 14 patients', ARRAY['CD8^+ CD28^- T cells', 'CD8+ CD28- T cells', 'CD8⁺ CD28⁻ T cells', 'HER2^- 14 patients', 'HER2- 14 patients'], ARRAY['CD8+ CD28+ T cells', 'CD8- CD28- T cells', 'CD8 CD28 T cells', 'CD8+ CD28 T cells', 'HER2^+ 14 patients', 'HER2 14 patients']),
   ('HER2^-(n = 12) | Cl^- channels', ARRAY['HER2^-(n = 12)', 'HER2(n = 12)', 'Cl^- channels', 'Cl- channels'], ARRAY['HER2^+(n = 12)', 'Cl 2 channels']),

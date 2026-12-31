@@ -490,33 +490,35 @@ const plainTerm = (text: string) =>
     .replace(STATUS, "$1$2\u2296")
     .replace(/(\p{Nd}\p{L}+\p{White_Space}*\(?)\+/gu, "$1\u2295");
 
-/** Between a name without a number and its sign: a bracket that closes, as in Rh(D)-, a caret, or a bracket that opens. */
+/** Between any other name, such as ER or Rh(D), and its sign: a bracket that closes, a caret, or a bracket that opens. */
 const BEFORE_SIGN = "\\)?\\^?(?:\\p{White_Space}*\\(";
 const WORD = "[\\p{L}\\p{Nd}]";
 const GAP = `[\\p{White_Space}${TERM_SIGNS.unseen}]`;
-const AND = "(?:[aA][nN][dD](?:/[oO][rR])?|[oO][rR]|[tT][oO]|[vV][sS]\\.?|[vV][eE][rR][sS][uU][sS]|[aA][sS]|[bB][uU][tT]|[nN][oO][rR]|[tT][hH][aA][nN]|&)";
+const AND = "(?:[aA][nN][dD](?:/[oO][rR])?|[oO][rR]|[tT][oO]|[vV][sS]\\.?|[vV][eE][rR][sS][uU][sS]|[aA][sS]|[bB][uU][tT]|[nN][oO][rR]|[rR][aA][tT][hH][eE][rR]|[tT][hH][aA][nN]|&)";
 /** Words up to the next sign, with their brackets and the numbers of names: "hepatitis C virus", "receptor (PR)", "GLP-1". */
 const RUN = `(?:[()\\p{L}\\p{Nd}\\p{White_Space}${TERM_SIGNS.unseen}]|-[0-9])*(?:[)\\p{L}\\p{Nd}]|-[0-9])`;
 const LISTED = `(?:[,/]${RUN}-)*`;
 /** Here a word ends, and it has no sign of its own, as PD-L1+ has one. */
 const UNSIGNED = `(?!-?${WORD}|\\)?\\^?(?:${GAP}*\\()?(?:[+\u2295\u2296\u229e\u229f]|-(?![(\\p{L}\\p{Nd}])))`;
 /**
- * A minus right behind such a name counts as well: ER- tumours, HIV-, ER (-). A hyphen that joins is no minus, as in ER-positive,
- * D(-)-lactate and "omega- 3", nor is one that waits for its word. That is so where a word with a hyphen follows in the list, "short-, mid- and
- * long-term", "HIV- and hepatitis C virus-infected", and behind a small letter or a single one before any word without a sign of its own:
- * "pre- and postoperative", "T- and B lymphocytes", but not "ER- and healthy". A Hebrew letter before a hyphen is a prefix.
+ * A minus right behind such a name counts as well: ER- tumours, HIV-, 5-HT-, ER (-), and T-(N)-, where the bracket holds a name
+ * with a sign of its own. A hyphen that joins is no minus, as in ER-positive, D(-)-lactate and "omega- 3", nor is one that waits
+ * for its word. That is so where a word with a hyphen follows in the list, "short-, mid- and long-term", "HIV- and hepatitis C
+ * virus-infected", and behind a small letter or a single one before any word without a sign of its own: "pre- and postoperative",
+ * "T- and B lymphocytes", but not "ER- and healthy". A Hebrew letter before a hyphen is a prefix.
  */
-const LABEL_MINUS = new RegExp(
+export const LABEL_MINUS = new RegExp(
   `((?:${WORD}\\(?\\p{Lu}|\\p{L}\\)?\\^)${BEFORE_SIGN})?|(?![\\u05d0-\\u05ea])\\p{L}${BEFORE_SIGN})?(?=-(?!${LISTED}(?:,?${GAP}+${AND}${GAP}+|${GAP}*/${GAP}*)\\(?${WORD}+(?:-${WORD}+)*\\)?${UNSIGNED})))` +
-    `-(?![-(]|${WORD}|\\)-${WORD}|[^\\p{L}\\p{Nd}\\p{White_Space}${TERM_SIGNS.unseen}),]*\\p{Nd}|${GAP}+(?:[0-9]|(?:[pP]osi|[nN]ega)tiv)|${LISTED}(?:,?${GAP}+${AND}${GAP}|/)${RUN}-\\p{L}${WORD}*(?:-${WORD}+)*${UNSIGNED})`,
+    `-(?!-|\\((?!\\p{L}+\\)?[-+](?!${WORD}))|${WORD}|\\)-${WORD}|[^\\p{L}\\p{Nd}\\p{White_Space}${TERM_SIGNS.unseen}),]*\\p{Nd}|${GAP}+(?:[0-9]|(?:[pP]osi|[nN]ega)tiv)|${LISTED}(?:,?${GAP}+${AND}${GAP}|/)${RUN}-\\p{L}${WORD}*(?:-${WORD}+)*${UNSIGNED})`,
   "gu",
 );
 /**
  * So does a plus: ER+ tumours, HIV (+), and both of ER+PR+. A plus between two words only separates them, as in TDF+FTC and
- * "fat + sugar", and so does one in a compound, because Na+/K+-ATPase is also printed as Na/K-ATPase. Before a number a plus counts anyway.
+ * "fat + sugar", and so does one in a compound, because Na+/K+-ATPase is also printed as Na/K-ATPase, and Ca++-ATPase as
+ * Ca-ATPase. Before a number a plus counts anyway.
  */
-const LABEL_PLUS = new RegExp(
-  `((?![\\u05d0-\\u05ea])\\p{L}${BEFORE_SIGN}\\p{White_Space}*)?)\\+(?![^\\p{L}\\p{Nd}]*\\p{Nd}|\\)?(?:[/,+\\p{White_Space}]*\\p{L}+\\p{Nd}*\\^?\\(?\\+\\)?)*-\\p{L})` +
+export const LABEL_PLUS = new RegExp(
+  `((?![\\u05d0-\\u05ea])\\p{L}${BEFORE_SIGN}\\p{White_Space}*)?)\\+(?![^\\p{L}\\p{Nd}]*\\p{Nd}|\\)?(?:[/,+\\p{White_Space}]*\\p{L}+\\p{Nd}*\\^?\\(?\\+\\)?)*\\+*\\)?-\\p{L})` +
     `(?=\\)?(?:${WORD}+\\^?\\(?[-+\u2295\u2296\u229d]\\)?)*(?![\\p{L}\\p{Nd}]))|((?![\\u05d0-\\u05ea])\\p{L}\\)?\\p{White_Space}+)\\+(?=[\\p{White_Space})${TERM_SIGNS.quote}]*$|[),/])`,
   "gu",
 );

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { AGE_INDEXING, AGE_RULE_FINDS, AGE_RULES, DESIGN_EVIDENCE, DESIGN_LIMIT_FINDS, LIBRARY_SEARCH_LIMITS, LOCAL_LIMIT_KINDS, NOT_COMPARABLE, OPEN_LIMIT_KINDS, STUDY_DESIGNS, TERM_RELATIONS, TERM_SIGNS, termKey } from "@/lib/librarySearch";
+import { AGE_INDEXING, AGE_RULE_FINDS, AGE_RULES, DESIGN_EVIDENCE, DESIGN_LIMIT_FINDS, LABEL_MINUS, LABEL_PLUS, LIBRARY_SEARCH_LIMITS, LOCAL_LIMIT_KINDS, NOT_COMPARABLE, OPEN_LIMIT_KINDS, STUDY_DESIGNS, TERM_RELATIONS, TERM_SIGNS, termKey } from "@/lib/librarySearch";
 
 /**
  * The database function is the authority and repeats the contract's bounds and
@@ -96,6 +96,28 @@ describe("the signs in a term", () => {
     for (const dash of SINGLE.filter((sign) => forms.get("⊝")?.test(sign) && sign !== "⊖")) expect([dash, key(`ER${dash} cells`)]).toEqual([dash, key("ER- cells")]);
     for (const plus of SINGLE.filter((sign) => forms.get("⊕")?.test(sign))) expect([plus, key(`CD45RA${plus} cells`)]).toEqual([plus, key("CD45RA+ cells")]);
     for (const plus of SINGLE.filter((sign) => forms.get("⊕")?.test(sign))) expect([plus, key(`ER${plus} cells`)]).toEqual([plus, key("ER+ cells")]);
+  });
+
+  it("are given to the same names in a term", () => {
+    const CLASSES: Record<string, string> = { alnum: "\\p{L}\\p{Nd}", alpha: "\\p{L}", upper: "\\p{Lu}", digit: "\\p{Nd}", space: "\\p{White_Space}" };
+    const pattern = (name: string) => new RegExp(constant(name).replace(/\[:(\w+):\]/g, (_, kind) => CLASSES[kind]), "gu");
+    const [minus, plus] = [pattern("label_minus"), pattern("label_plus")];
+    // A name with its sign, what follows it, and the next name with or without a sign: "ER- rather than PR-positive".
+    const next = ["", "PR", "PR+", "PR-", "PR -", "(PR)-positive", "PD-L1+", "B-cell", "pre-", "(N)-", "(N)", "positive", "5", "\u0663", "K+-ATPase", "++-ATPase", "PR, HCV- and C virus-infected"];
+    let signed = 0;
+    for (const name of ["ER", "Hb", "T", "Rh(D)", "(ER)", "5-HT", "HER2", "\u05d0\u05d9"]) {
+      for (const sign of ["-", "+", "(-)", " (+)", " -", " +", "^-", "^+", "--", "++", "-)"]) {
+        for (const between of ["", " ", ",", ", ", "/", " / ", "(", "-", " (", " and ", ", and ", " AND/OR ", " or ", " nor ", " to ", " vs. ", " versus ", " as well as ", " but not ", " rather than ", " & ", " in "]) {
+          for (const other of next) {
+            const text = name + sign + between + other;
+            const here = text.replace(LABEL_MINUS, "$1\u229d").replace(LABEL_PLUS, "$1$2\u2295");
+            expect([text, text.replace(minus, "$1\u229d").replace(plus, "$1$2\u2295")]).toEqual([text, here]);
+            if (here !== text) signed += 1;
+          }
+        }
+      }
+    }
+    expect(signed).toBeGreaterThan(10_000);
   });
 
   it("are looked for in all of their forms by every list that has one of them", () => {
