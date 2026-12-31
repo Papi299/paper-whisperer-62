@@ -1849,7 +1849,7 @@ The rows sit after the seven live rows and before the two retired Claude 5.5 row
 
 ### 6.27 `20261224231518` (the Gemini Hydrogen-only cutover, `GEMINI-HYDROGEN-ONLY-001D`) — PREPARED, NOT APPLIED; only after the Hydrogen default has passed its canary (§19.4 step 6)
 
-> **Update, 2026-12-28.** A read-only check found this version in the Production ledger (109 rows), so it is no longer pending. The text below is kept as it was written before that. The only file a push would apply now is §6.28's.
+> **Update, 2026-12-28.** A read-only check found this version in the Production ledger (109 rows), so it is no longer pending. The text below is kept as it was written before that. The only file a push would still have applied then was §6.28's. That one was applied on 2026-12-31, and no file is pending now.
 
 **Status: PREPARED, NOT APPLIED.** The file is `supabase/migrations/20261224231518_cutover_gemini_hydrogen_only_catalog_models.sql`. It is applied only at §19.4 step 6: after the three deploys (step 2), the Hydrogen preference canary (step 3), and `GEMINI_MODEL=gemini-4-hydrogen` with its system-default canary (step 4). The system default is the environment value, not a catalog row (C34), so a cutover applied earlier would retire the Flash rows while a Flash model kept serving every request that follows the default. Since the staging is applied, this is the only pending migration, and a plain `supabase db push` applies it.
 
@@ -1904,22 +1904,24 @@ It moves no preference and deletes no row. The result is eleven rows, four of th
 
 The eleven live suites that pin the catalog (`011`, `012`, `016`, `018`, `019`, `028`, `029`, `034`, `035`, `036` and `037`) now expect the Hydrogen-only head, and so does `runCatalogCutoverLane`. Suite `037` as it stood at `67c43e14` is frozen under `supabase/tests/catalog_checkpoints/20261224120807/`, pinned by SHA-256, and `runClaude56CutoverLane` runs that copy. No checkpoint copy changed. The lane has no CI result recorded yet (§19.8).
 
-### 6.28 `20261228162447` (Ask PaperLume: structured library search and the tester table, C65) — PREPARED, NOT APPLIED
+### 6.28 `20261228162447` (Ask PaperLume: structured library search and the tester table, C65) — APPLIED 2026-12-31 by `001B4`, checked the same day by `001B5`
+
+**Status: APPLIED in Production on 2026-12-31. No further push is needed.** No tester is enrolled, and nothing in the app or in an Edge Function calls the search. What was done and seen is in the record below. The steps under Before, Apply and After are kept as they were written for this rollout.
 
 **What it does.** One additive transaction: the table `assistant_pilot_members`, created empty, and the functions `can_use_assistant_pilot()` and `search_library_structured(jsonb)`. No existing object or row changes. What the search does is in [ask-paperlume-search.md](ask-paperlume-search.md).
 
 **No ordering constraint.** Nothing in the app and no Edge Function calls either function yet. The service and the interface that will do so come later, and must follow this migration.
 
-**Locks.** On Supabase, a `CREATE POLICY` run by `postgres` takes ACCESS EXCLUSIVE locks on the auth, storage and realtime tables named in `supautils.policy_grants` (23 tables on the local stack) and keeps them until the transaction ends. Every migration that creates a policy does this. A sign-in waits for that moment; measured locally, it lasts about 10 ms. The file waits at most 500 ms for a lock. That is shorter than PostgreSQL's deadlock check (1 s), so when the file and a sign-in wait for each other, the file gives way: it fails with `55P03` and changes nothing. Apply it at a quiet moment. If it gives way, read the ledger and decide on a new attempt.
+**Locks.** On Supabase, a `CREATE POLICY` run by `postgres` takes ACCESS EXCLUSIVE locks on the auth, storage and realtime tables named in `supautils.policy_grants` (23 tables on the local stack) and keeps them until the transaction ends. Every migration that creates a policy does this. A sign-in waits for that moment. On the local stack the locks were held for about 10 ms. `supabase db push` sends one statement after the other, so over a network they last longer: for Production, about 5 s is a rough estimate from the duration of the push and the number of statements that follow the `CREATE POLICY`. Neither the real time there nor its effect on sign-ins was measured. The file waits at most 500 ms to get a lock, which does not limit how long it holds one. Those 500 ms are shorter than PostgreSQL's deadlock check (1 s), so when the file and a sign-in wait for each other, the file gives way: it fails with `55P03` and changes nothing. The plan was therefore to apply it at a quiet moment and, had it given way, to read the ledger before deciding on a new attempt.
 
-**Before.** Each step from here on needs its own authorization.
+**Before** (done on 2026-12-31). Each step from here on needs its own authorization. This still holds for enrolling a tester and for a rollback.
 
 1. Read the ledger again. On 2026-12-28 a read-only check found 109 rows, `20261224231518` included. Confirm that neither the table nor the functions exist, and that `SHOW deadlock_timeout` is 1 s (see Locks).
 2. From a checkout of the merge, `supabase db push --linked --dry-run` must list exactly `20261228162447_add_structured_library_search.sql`. Anything else means stop.
 
-**Apply.** One `supabase db push --linked --yes`, never retried automatically. The file refuses to commit if the table, its policy, its grants or the functions are not the reviewed ones.
+**Apply** (done once, on 2026-12-31). One `supabase db push --linked --yes`, never retried automatically. The file refuses to commit if the table, its policy, its grants or the functions are not the reviewed ones.
 
-**After.** Read-only: ledger 110; the table empty, with row-level security enabled and forced and `authenticated` holding `SELECT` alone; both functions `SECURITY INVOKER` and executable by `authenticated` alone. Then two calls through the Data API, `POST /rest/v1/rpc/search_library_structured`, each with the account's own session and this body:
+**After** (done). Read-only: ledger 110; the table empty, with row-level security enabled and forced and `authenticated` holding `SELECT` alone; both functions `SECURITY INVOKER` and executable by `authenticated` alone. Then two calls through the Data API, `POST /rest/v1/rpc/search_library_structured`, each with the account's own session and this body:
 
 ```json
 { "p_request": { "version": 1, "scope": { "kind": "library" }, "concepts": [],
@@ -1928,6 +1930,12 @@ The eleven live suites that pin the catalog (`011`, `012`, `016`, `018`, `019`, 
 ```
 
 As the owner, `total` must equal the dashboard's count for those years. As an account that is neither owner nor tester, the call must fail with `42501 assistant_pilot_not_enabled`.
+
+**Record.** All times are UTC, on 2026-12-31.
+
+- **Migration (`001B4`).** PR #415 merged at 04:58:23 as `742fb3ac`. Supabase CLI 2.111.0 worked from a clean export of that merge. Its dry run (05:53:41 to 05:53:49) listed exactly this file, and one push (06:04:51 to 06:05:09) applied it. The ledger went from **109** migrations, the last `20261224231518`, to **110**, the last `20261228162447`. At 06:06:15 the table, its policy and grants and both functions were the reviewed ones, and the table was empty. A last dry run (06:06:38 to 06:06:45) listed nothing.
+- **Search (`001B5`).** The body above was sent once in each of two signed-in sessions, and their roles were read from the server first. The owner's call, sent at 15:13:56, returned 200 and an answer that the reader in `answer.ts` accepts. Its `total` equals the number that the dashboard showed for 2020 to 2024, which an exact count of the same papers confirmed. The call of an account that is neither owner nor tester, sent at 15:14:34, returned 403 with `42501` and `assistant_pilot_not_enabled`, and no search data. At 15:15:16 the tester table was still empty, the ledger still ended with `20261228162447`, and `authenticated` still had its statement timeout of 8 s.
+- **What this does not show.** It was one search by years alone, for a single paper per page. Topics, exclusions, follow-ups, the access of an enrolled tester, response times and load were not tried in Production.
 
 **Enrolling a tester.** Last of all: a row admits the account at once to everything that asks `can_use_assistant_pilot()`, the later service included. An operator runs one statement in the SQL editor for each approved account:
 
@@ -3899,7 +3907,7 @@ Every 100 input tokens over 2,500 add $0.0002 for A and $0.0004 for B at list pr
 >
 > **What remains is a plan.** `GEMINI-HYDROGEN-ONLY-001D` prepares the Hydrogen-only cutover (§6.27), its reverse (§19.6) and the `gemini-4-hydrogen` fallback (§19.1). None of it is applied or deployed. Each step of §19.4 needs its own authorization, and a failed step stops the rollout. Production as `001C` read it (13:33–13:41Z): ledger 108, with `20261224231518` not recorded; 11 catalog rows, 7 selectable (the four Flash rows, Claude Sonnet 5.6, Claude Opus 5.6 and GPT-6.2 Sol); v40, v25 and v12; `GEMINI_MODEL` = `gemini-3.5-flash`; no saved preference on a Google model; billing not enabled (an indirect reading).
 >
-> **Update, 2026-12-28.** A read-only check found `20261224231518` in the Production ledger (109 rows), so the cutover is no longer pending. This section is kept as it was written before that. In particular, a plain dry run no longer lists exactly the cutover, as §19.3 and §19.4 say: it lists §6.28's file.
+> **Update, 2026-12-28.** A read-only check found `20261224231518` in the Production ledger (109 rows), so the cutover is no longer pending. This section is kept as it was written before that. In particular, a plain dry run no longer lists exactly the cutover, as §19.3 and §19.4 say. It listed §6.28's file until that was applied on 2026-12-31, and has listed nothing since.
 >
 > *History: the abandoned two-model plan.* `GEMINI-MODEL-UPGRADE-001A` planned one cutover that opened Gemini Helium at 10 and Gemini Hydrogen at 20, with Helium as the system default. That file was never applied anywhere persistent, and on 2026-12-25 the Hydrogen-only file replaced it under the same version (§6.27).
 

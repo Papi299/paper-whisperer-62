@@ -2553,7 +2553,7 @@ Both directions are reproduced in PR 2's DB lane, `runClaude56CutoverLane` in `s
 
 ### C65. Ask PaperLume starts as a search of the user's own library, for the owner and named testers; a model proposes and PaperLume executes (2026-12-28)
 
-**Status: the owner decided the first release and the pilot on 2026-12-28. `PAPERLUME-AI-RESEARCH-ASSISTANT-001B` prepares the search underneath; it is not applied to Production, and nothing calls it.** The contract is [ask-paperlume-search.md](ask-paperlume-search.md). The rollout is [deployment.md](deployment.md) §6.28, each step under its own authorization.
+**Status: the owner decided the first release and the pilot on 2026-12-28. The search underneath, built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001B`, has been in Production since 2026-12-31 and passed its two checks there. No tester is enrolled, no assistant service or interface exists, and nothing calls the search.** The contract is [ask-paperlume-search.md](ask-paperlume-search.md), and the rollout record [deployment.md](deployment.md) §6.28. The decision itself is unchanged: each further step needs its own authorization.
 
 **Context.** The read-only assessment `001A` looked at how an assistant could help people find papers in their library. The dashboard's search box requires every word, knows no alternatives and returns at most 1,000 papers, so it cannot carry a conversation that adds synonyms, narrows a result and reports how many papers it rests on.
 
