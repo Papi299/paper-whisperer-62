@@ -4957,6 +4957,8 @@ Decision **C64**, with 2026-12-25 addenda to **C34**, **C35**, **C41**, **C46**,
 
 ## 2026-12-28 — PAPERLUME-AI-RESEARCH-ASSISTANT-001B: structured library search and the assistant's tester table — **PREPARED; NOT APPLIED**
 
+> **Applied on 2026-12-31: see the entry below.** This entry is kept as written.
+
 Decision **C65**. The contract is [ask-paperlume-search.md](ask-paperlume-search.md) and the runbook [deployment.md](deployment.md) §6.28. A read-only check on 2026-12-28 found the Production ledger at 109 rows with `20261224231518` recorded, so this is the only file a push would apply.
 
 - **Migration `20261228162447_add_structured_library_search.sql`.** Additive, in one transaction. It creates `assistant_pilot_members` (empty; row-level security forced; an account reads its own row and no client writes), `can_use_assistant_pilot()` and `search_library_structured(jsonb)`, both `SECURITY INVOKER` and executable by `authenticated` only. It changes no existing object or row. Its last block refuses to commit if the table, its policy, its grants or the two functions are not the reviewed ones.
@@ -4965,3 +4967,12 @@ Decision **C65**. The contract is [ask-paperlume-search.md](ask-paperlume-search
 - **Tests.** New pgTAP suites `040_assistant_pilot_access` (plan 41) and `041_structured_library_search` (plan 572). Suites `003`, `008` and `015` list the new table and functions.
 - **Migration lanes.** `runGeminiStagingLane` and `runGeminiCutoverLane` assumed that the Hydrogen-only cutover is the newest file. Where they read the whole repository folder, they now read a tree that ends at it, with every exact check kept. The new `runLibrarySearchUpgradeLane` upgrades a populated database from `20261224231518` and compares the result with a clean replay.
 - **Generated types.** `src/integrations/supabase/types.ts` gains the table and the two functions.
+
+## 2026-12-31 — PAPERLUME-AI-RESEARCH-ASSISTANT-001B4/001B5: structured library search (`20261228162447`) — **APPLIED / CHECKED IN PRODUCTION**
+
+Decision **C65**. What the migration adds is in [the entry of 2026-12-28](#2026-12-28--paperlume-ai-research-assistant-001b-structured-library-search-and-the-assistants-tester-table--prepared-not-applied), and the full record in [deployment.md](deployment.md) §6.28. All times are UTC.
+
+- **Applied once (`001B4`).** From a clean export of the merge of PR #415 (`742fb3ac4f429f31364fa4fa6ee2f6eb91d950a7`), Supabase CLI 2.111.0 listed exactly this file in a dry run and applied it between 06:04:51 and 06:05:09: ledger **109 → 110**. The schema was the reviewed one at 06:06:15, and nothing was pending afterwards.
+- **Locks.** Creating the policy locks the sign-in tables until the migration commits. That took about 10 ms on the local stack. For Production, about 5 s is a rough estimate; the real time and its effect on sign-ins were not measured.
+- **Checked with two real sessions (`001B5`).** One search for 2020 to 2024 each: the owner's total equals the dashboard's count, and an account that is neither owner nor tester is refused with `42501 assistant_pilot_not_enabled`.
+- **Where this leaves the pilot.** No tester is enrolled, and no assistant service or interface has shipped. The open points are in [ask-paperlume-search.md](ask-paperlume-search.md) §15.
