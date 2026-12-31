@@ -2548,3 +2548,42 @@ Both directions are reproduced in PR 2's DB lane, `runClaude56CutoverLane` in `s
 - a 403 or 429 refusal from the free tier, or a decision to enable billing;
 - Google changing Hydrogen's levels, default thinking level, price or caching terms, announcing a shutdown, or changing the unpaid tier's data terms;
 - a saved Flash or Helium preference before the cutover ([deployment.md](deployment.md) §19.5).
+
+## Ask PaperLume (2026-12-28)
+
+### C65. Ask PaperLume starts as a search of the user's own library, for the owner and named testers; a model proposes and PaperLume executes (2026-12-28)
+
+**Status: the owner decided the first release and the pilot on 2026-12-28. `PAPERLUME-AI-RESEARCH-ASSISTANT-001B` prepares the search underneath; it is not applied to Production, and nothing calls it.** The contract is [ask-paperlume-search.md](ask-paperlume-search.md). The rollout is [deployment.md](deployment.md) §6.28, each step under its own authorization.
+
+**Context.** The read-only assessment `001A` looked at how an assistant could help people find papers in their library. The dashboard's search box requires every word, knows no alternatives and returns at most 1,000 papers, so it cannot carry a conversation that adds synonyms, narrows a result and reports how many papers it rests on.
+
+**Decided by the owner.**
+
+- **First release:** conversational library search, follow-ups, relevant saved presets and proposals for new presets. Answers based on reading abstracts come later.
+- **Pilot:** the owner and internal testers approved by name. Each searches only their own library. A manager is not a tester by role, and a tester gets no management right and no quota exemption.
+- **Models:** the assistant will have its own model and reasoning choice from the active catalog. Analyze and Suggest keep their existing shared settings.
+- **No public rollout is approved.**
+
+**How the search is built.**
+
+- **A model never runs a search and never sees library values.** It proposes an edit in words. PaperLume validates it and adds what the user picked, and the database checks the result again. Picked values live in a separate container that no prompt is built from.
+- **One read-only function, `search_library_structured`,** `SECURITY INVOKER` (C49) with the caller's own row-level security, no account argument and no dynamic SQL.
+- **Membership in its own table, `assistant_pilot_members`.** A row in `internal_user_access` assigns a role, and one in `user_entitlements` decides plan, models and quota, so either would grant more than the use of one feature. The owner qualifies by role.
+- **The answer states what the record states.** A study design counts only when PubMed's publication types say so; a mention is "unconfirmed". A missing age heading is never proof of adulthood. What no stored field can answer comes back as unsupported instead of as a guess.
+- **A term compares text, and a number in it keeps its meaning** (corrected on 2026-12-30 by `001B1`). A number is found only whole and with the signs of the term: 2.5 mg, 2–5 mg and ≥5 mg are three terms. A plus or a minus right behind a name counts too (`001B2`): ER+, ER- and ER are three terms, and the last finds all of them. Nothing is computed, points and commas are not interpreted, and a notation that cannot be compared safely is refused by name. "HbA1c > 7%" is never a statement about participants.
+- **A preset promises the same papers only where nothing can cut its list short** (also `001B1`). That it applies the same rule is a separate statement. The dashboard's text, keyword, Project and Tag filters pass through lists of paper ids. Those for text and keywords can be cut off, and all four can grow too long for one request. Sorted by a column, its pages can also skip papers that share a value, so the promise holds for the default order. None of that behavior was changed.
+- **No index, extension, embedding or background job was added.** Representative searches met the 1.5 s target without one (measured, [ask-paperlume-search.md](ask-paperlume-search.md) §11).
+
+**Consequences.**
+
+- One new table and two functions. Existing search, presets, AI preferences, catalog and quotas are unchanged.
+- Enrolling or revoking a tester is an operator step in SQL. No client can do it.
+- The two Gemini migration lanes now stop at their own version, so later migrations no longer break them.
+- The assistant service must check the pilot and the model right before it contacts a provider, and must protect against double sends and cost ([ask-paperlume-search.md](ask-paperlume-search.md) §15).
+
+**Trigger to revisit:**
+
+- a library of more than 10,000 papers, or searches slower than 1.5 s at the 95th percentile in use: measure again before adding storage or an index;
+- any wish to open the feature beyond accounts approved by name, which is a launch decision and not a pilot step;
+- testers who miss papers because of spelling variants or synonyms that the proposer does not list;
+- a change to PubMed's publication types or age headings.

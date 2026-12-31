@@ -61,7 +61,8 @@
 --     (EVIDENCE-RECORDS-001A2) added and the six
 --     `20261017155445_add_evidence_records_field_review_rebase_rpcs.sql`
 --     (EVIDENCE-RECORDS-001A3) added — the only write path to the evidence
---     tables, which section C keeps SELECT-only.
+--     tables, which section C keeps SELECT-only. Section J also pins the two
+--     functions of the assistant pilot (C65); suite 040 owns their behaviour.
 
 BEGIN;
 
@@ -118,6 +119,9 @@ $fn$;
 CREATE TEMP TABLE acl_expected (relname text PRIMARY KEY, auth_privs text NOT NULL, svc_privs text NOT NULL);
 INSERT INTO acl_expected (relname, auth_privs, svc_privs) VALUES
   ('ai_model_catalog',            'SELECT',                            ''),
+  -- PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65). Pilot membership: a tester may
+  -- read their own row, and only an operator writes one.
+  ('assistant_pilot_members',     'SELECT',                            ''),
   -- AI-MULTI-PROVIDER-001D. Server-written telemetry: no browser role holds
   -- anything, and service_role holds INSERT alone — it can append an event but
   -- never read one back, rewrite, delete or truncate the record.
@@ -179,7 +183,7 @@ CREATE TEMP TABLE acl_relation_allowlist (relname text PRIMARY KEY, why text NOT
 -- deliberately — section K fails on it until it is.
 CREATE TEMP TABLE acl_invoker_public_exec_allowlist (sig text PRIMARY KEY, why text NOT NULL);
 
-SELECT plan(147);
+SELECT plan(151);
 
 -- ══ A. Inventory and classification guards ══════════════════════════════════
 SELECT is(
@@ -391,24 +395,25 @@ SELECT is(
 -- location, the FK-PROOF-001 section J rule and the value digest — also pinned
 -- in section L. Seventeen since ANTHROPIC-MODEL-UPGRADE-001D added the
 -- preference guard's trigger function (C62), owner-only and pinned in suite
--- 037. Ordered under the "C" collation so the expected string does not
--- depend on the database's default collation (which sorts `search_papers_short`
--- first).
+-- 037. Nineteen since PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65) added the
+-- pilot check and the structured search, pinned in section J. Ordered under the
+-- "C" collation so the expected string does not depend on the database's
+-- default collation (which sorts `search_papers_short` first).
 SELECT is(
   (SELECT coalesce(string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text COLLATE "C"), '')
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public' AND NOT p.prosecdef),
   'attachment_cleanup_path_is_safe(uuid,text,uuid), bulk_update_keywords(jsonb), '
-  || 'bulk_update_study_types(jsonb), evidence_locate_quote(text[],text), evidence_normalize_v1(text), '
+  || 'bulk_update_study_types(jsonb), can_use_assistant_pilot(), evidence_locate_quote(text[],text), evidence_normalize_v1(text), '
   || 'evidence_records_assert_writable(), evidence_state_reference_problems(text,integer,integer,integer), '
   || 'evidence_value_digest(uuid,uuid), '
   || 'filter_papers_by_keywords(uuid,text[]), '
   || 'get_duplicate_papers(), get_keyword_options(uuid,uuid[],integer,integer,text[]), '
-  || 'safe_bulk_insert_papers(uuid,jsonb), '
+  || 'safe_bulk_insert_papers(uuid,jsonb), search_library_structured(jsonb), '
   || 'search_papers(uuid,text,integer,integer), search_papers_short(uuid,text), '
   || 'set_updated_at(), update_updated_at_column(), '
   || 'user_ai_preferences_require_selectable_model()',
-  'ACL-H1 the SECURITY INVOKER routine inventory in public is exactly the classified seventeen');
+  'ACL-H1 the SECURITY INVOKER routine inventory in public is exactly the classified nineteen');
 
 SELECT is(
   (SELECT coalesce(string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text), '')
@@ -512,7 +517,7 @@ SELECT ok(
   AND has_table_privilege(to_regrole('postgres')::oid, 'public.paper_tags'::regclass, 'DELETE'),
   'ACL-I7 the assignment RPCs'' definer (postgres) still holds INSERT and DELETE on both junctions');
 
--- ══ J. The authenticated SECURITY INVOKER RPCs (C49, C52, C53) ══════════════
+-- ══ J. The authenticated SECURITY INVOKER RPCs (C49, C52, C53, C65) ═════════
 -- DB-INVOKER-EXECUTE-HARDENING-001A converted five caller-scoped read RPCs to
 -- SECURITY INVOKER, so for them the table matrix above is no longer a separate
 -- concern: `authenticated`'s SELECT on `papers` / `synonym_pool` (section C) and
@@ -524,7 +529,9 @@ SELECT ok(
 -- `papers`, its USAGE on `papers_insert_order_seq` (section C) and the
 -- caller-owned INSERT and SELECT policies. Those three keep the
 -- `public, pg_temp` path C50 gave them while they were SECURITY DEFINER; the
--- five read RPCs are at `public`. Each is
+-- five read RPCs are at `public`. The two assistant functions (C65) were
+-- created as SECURITY INVOKER at `public, pg_temp`; their boundary is
+-- `authenticated`'s SELECT on the library tables and on its own pilot row. Each is
 -- pinned exactly — owner, security mode, search_path, body digest, stored ACL,
 -- and which of the four roles that matter can execute it — in one readable
 -- line, so a failure names the attribute that moved. Relation ACL expectations
@@ -550,17 +557,19 @@ SELECT is(
 FROM (VALUES
   ('public.bulk_update_keywords(jsonb)',                               'search_path=public, pg_temp', 'c002702d05a14e7febd00feaf1e97786'),
   ('public.bulk_update_study_types(jsonb)',                            'search_path=public, pg_temp', '6086d69c0915c8a7c67089556b40041b'),
+  ('public.can_use_assistant_pilot()',                                 'search_path=public, pg_temp', 'c3ac8ad57ff5291e8909ee1c94db9ff3'),
   ('public.filter_papers_by_keywords(uuid,text[])',                   'search_path=public',          'b2f5a8e58589a5a094a7074c5ed9bb2d'),
   ('public.get_duplicate_papers()',                                    'search_path=public',          '3c914811a9b8c75b9df834e1cf51e1e0'),
   ('public.get_keyword_options(uuid,uuid[],integer,integer,text[])',   'search_path=public',          '531010c10d84ee94c7c1e00d65a2e7f5'),
   ('public.safe_bulk_insert_papers(uuid,jsonb)',                       'search_path=public, pg_temp', '119925245a5c3c8529ada3d2e10fba96'),
+  ('public.search_library_structured(jsonb)',                          'search_path=public, pg_temp,enable_memoize=off,enable_seqscan=off,plan_cache_mode=force_custom_plan', '41af6b399c9e66140266af1b081719c2'),
   ('public.search_papers(uuid,text,integer,integer)',                  'search_path=public',          '1a72d57a585779644c00636f0da3b253'),
   ('public.search_papers_short(uuid,text)',                            'search_path=public',          'ce353564edcb73a5466092e84d0b8d1b')
 ) AS e(sig, path, body_md5)
 ORDER BY e.sig;
 
 -- The class as a set: the SECURITY INVOKER routines `authenticated` can execute
--- and `anon` cannot are exactly these eight. (The two updated_at trigger
+-- and `anon` cannot are exactly these ten. (The two updated_at trigger
 -- functions are owner-only since C56 — section K — so they are not in this
 -- class.)
 SELECT is(
@@ -569,12 +578,12 @@ SELECT is(
     WHERE n.nspname = 'public' AND NOT p.prosecdef
       AND has_function_privilege(to_regrole('authenticated')::oid, p.oid, 'EXECUTE')
       AND NOT has_function_privilege(to_regrole('anon')::oid, p.oid, 'EXECUTE')),
-  'bulk_update_keywords(jsonb), bulk_update_study_types(jsonb), '
+  'bulk_update_keywords(jsonb), bulk_update_study_types(jsonb), can_use_assistant_pilot(), '
   || 'filter_papers_by_keywords(uuid,text[]), get_duplicate_papers(), '
   || 'get_keyword_options(uuid,uuid[],integer,integer,text[]), '
-  || 'safe_bulk_insert_papers(uuid,jsonb), '
+  || 'safe_bulk_insert_papers(uuid,jsonb), search_library_structured(jsonb), '
   || 'search_papers(uuid,text,integer,integer), search_papers_short(uuid,text)',
-  'ACL-J2 the authenticated-only SECURITY INVOKER RPCs are exactly the five caller-scoped read RPCs, the two bulk metadata writes and the bulk import');
+  'ACL-J2 the authenticated-only SECURITY INVOKER RPCs are exactly the five caller-scoped read RPCs, the two bulk metadata writes, the bulk import, the pilot check and the structured search');
 
 -- ══ K. Function EXECUTE: no PUBLIC, owner-only trigger functions, default deny ══
 -- DB-DEFAULT-FUNCTION-EXECUTE-HARDENING-001A (C56). Direct (the stored ACL, PUBLIC

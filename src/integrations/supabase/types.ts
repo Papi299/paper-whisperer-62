@@ -156,6 +156,21 @@ export type Database = {
         }
         Relationships: []
       }
+      assistant_pilot_members: {
+        Row: {
+          created_at: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       attachment_cleanup_queue: {
         Row: {
           created_at: string
@@ -1609,6 +1624,7 @@ export type Database = {
       }
       bulk_update_keywords: { Args: { updates: Json }; Returns: undefined }
       bulk_update_study_types: { Args: { updates: Json }; Returns: undefined }
+      can_use_assistant_pilot: { Args: never; Returns: boolean }
       clear_current_user_ai_model: {
         Args: never
         Returns: {
@@ -1856,6 +1872,7 @@ export type Database = {
         Args: { p_papers: Json; p_user_id: string }
         Returns: Json
       }
+      search_library_structured: { Args: { p_request: Json }; Returns: Json }
       search_papers: {
         Args: {
           p_limit?: number

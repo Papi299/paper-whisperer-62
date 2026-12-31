@@ -9586,9 +9586,18 @@ async function runGeminiStagingRefusalControl(container, c) {
  * version: it applies every pending file. The reviewed answer is a push tree —
  * scripts/build-migration-push-tree.mjs copies config.toml and the migrations
  * up to and including one version into a new folder, with a checksum manifest
- * — and `db push --workdir <tree>`. The staging lane pushes through one onto
- * its populated database; the cutover lane applies the cutover with the plain
- * push the runbook's cutover step runs.
+ * — and `db push --workdir <tree>`. The staging lane pushes the staging through
+ * one onto its populated database.
+ *
+ * PAPERLUME-AI-RESEARCH-ASSISTANT-001B: both lanes also replay what `supabase
+ * db push` did when the cutover was the newest migration — the push that would
+ * apply both files, and the plain push the runbook's cutover step ran. A
+ * migration added since joins any push from the repository folder, so those runs
+ * go through `atCutover`: a tree that ends at the cutover, the repository as it
+ * stood then. Every dry-run and the push it previews take the same tree, and
+ * what they list is still compared exactly. `gpAssertLaterStaysOut` is the
+ * control: from the same database the repository folder itself would push the
+ * later migrations too.
  */
 const GP_TREE_SCRIPT = "scripts/build-migration-push-tree.mjs";
 
@@ -9630,7 +9639,56 @@ async function gpLedger(container) {
 
 const gpSame = (got, want) => JSON.stringify(got) === JSON.stringify(want);
 
-async function runGeminiStagingLane() {
+/** The repository folder's migrations, in order: what a push from it can apply. */
+const gpRepositoryMigrations = () =>
+  readdirSync(resolve(ROOT, "supabase/migrations")).filter((f) => /^\d{14}_.+\.sql$/.test(f)).sort();
+
+/**
+ * Run `lane(tree)` with a push tree through `through`, and remove the tree when
+ * the lane has settled. The tree is checked against the repository folder
+ * first: the same files up to that version, byte for byte, and none after it.
+ */
+async function withPushTree(through, tag, lane) {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-local-push-tree-"));
+  try {
+    const tree = join(dir, `through-${through}`);
+    const built = await runCapture(process.execPath, [resolve(ROOT, GP_TREE_SCRIPT), "--through", through, "--out", tree]);
+    if (built.code !== 0) throw new Error(`${tag}: the push tree through ${through} could not be built:\n${c6Tail(built)}`);
+    const want = gpRepositoryMigrations().filter((f) => f.slice(0, 14) <= through);
+    const got = readdirSync(join(tree, "supabase", "migrations")).sort();
+    if (!gpSame(got, want) || !want.at(-1)?.startsWith(`${through}_`)) {
+      throw new Error(`${tag}: the tree holds ${got.length} migration file(s), not the ${want.length} up to ${through}.`);
+    }
+    for (const f of [...want.map((m) => `migrations/${m}`), "config.toml"]) {
+      if (!readFileSync(join(tree, "supabase", f)).equals(readFileSync(resolve(ROOT, "supabase", f)))) {
+        throw new Error(`${tag}: supabase/${f} in the tree is not byte-identical to the repository's.`);
+      }
+    }
+    return await lane(tree);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The isolation control: `historical` is what the tree that ends at the cutover
+ * just listed. From the same database a dry-run of the repository folder must
+ * list exactly those files and then every later migration, so the tree — not
+ * the ledger, and not a filter on the CLI's output — is what keeps them out.
+ */
+async function gpAssertLaterStaysOut(tag, historical) {
+  const later = gpRepositoryMigrations().filter((f) => f.slice(0, 14) > G1_VERSION);
+  if (later.length === 0) throw new Error(`${tag}: no migration follows ${G1_VERSION}, so the isolation control would prove nothing.`);
+  const today = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "a dry-run of the repository folder");
+  if (!gpSame(today, [...historical, ...later])) {
+    throw new Error(`${tag}: a dry-run of the repository folder lists ${JSON.stringify(today)}, expected ${JSON.stringify([...historical, ...later])}.`);
+  }
+  log(`${tag}: control — from the same database the repository folder would also push ${later.length} later migration(s) ` +
+    `(${later.join(", ")}); the tree that ends at ${G1_VERSION} is what keeps them out.`);
+}
+
+/** `atCutover`: the push tree that ends at the cutover (see GP_TREE_SCRIPT). */
+async function runGeminiStagingLane(atCutover) {
   const tag = "Gemini staging lane";
   log("running Gemini Helium/Hydrogen catalog staging lane (GEMINI-MODEL-UPGRADE-001A)…");
   for (const rel of [GS_MIGRATION, G1_MIGRATION, GP_TREE_SCRIPT, ...GS_SUITES.map(([suite]) => suite)]) {
@@ -9654,12 +9712,14 @@ async function runGeminiStagingLane() {
   if ((await gpLedger(container)) !== `${GS_BASELINE_VERSION}|0|0`) {
     throw new Error(`${tag}: the baseline ledger is ${await gpLedger(container)}, expected ${GS_BASELINE_VERSION}|0|0.`);
   }
-  // The problem the push tree solves: from here a plain push applies BOTH files.
-  const plain = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "a plain dry-run");
+  // The problem the push tree solves: with the cutover as the newest file, a
+  // plain push from here applies BOTH files.
+  const plain = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", atCutover]), tag, "a dry-run of the repository as at the cutover");
   if (!gpSame(plain, [stagingFile, cutoverFile])) {
-    throw new Error(`${tag}: a plain dry-run lists ${JSON.stringify(plain)}, expected the staging and the cutover.`);
+    throw new Error(`${tag}: a dry-run of the repository as at the cutover lists ${JSON.stringify(plain)}, expected the staging and the cutover.`);
   }
-  log(`${tag}: a plain \`db push\` would apply both ${stagingFile} and ${cutoverFile}.`);
+  log(`${tag}: with the cutover as the newest file, \`db push\` would apply both ${stagingFile} and ${cutoverFile}.`);
+  await gpAssertLaterStaysOut(tag, [stagingFile, cutoverFile]);
 
   // ── 2. Populate everything the migration must not touch ───────────────────
   // One extra account has no preference: staging must not invent one. It holds
@@ -9766,28 +9826,29 @@ async function runGeminiStagingLane() {
   }
 
   // ── 5. The cutover's own push, refused while a Flash preference is saved ──
-  // A plain dry-run now lists the cutover alone. Pushed onto this database,
-  // where eight saved preferences still name a Flash model, the real CLI path
-  // refuses it by its aggregate and records and changes nothing.
-  const rest = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "the later plain dry-run");
-  if (!gpSame(rest, [cutoverFile])) throw new Error(`${tag}: after the staging, a plain dry-run lists ${JSON.stringify(rest)}, expected the cutover alone.`);
-  const refused = await runCapture("supabase", ["db", "push", "--local", "--yes"]);
+  // A dry-run of the repository as at the cutover now lists the cutover alone.
+  // Pushed from that same tree onto this database, where eight saved
+  // preferences still name a Flash model, the real CLI path refuses it by its
+  // aggregate and records and changes nothing.
+  const rest = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", atCutover]), tag, "the later dry-run of the repository as at the cutover");
+  if (!gpSame(rest, [cutoverFile])) throw new Error(`${tag}: after the staging, that dry-run lists ${JSON.stringify(rest)}, expected the cutover alone.`);
+  const refused = await runCapture("supabase", ["db", "push", "--local", "--workdir", atCutover, "--yes"]);
   const flashRefusal = G1_RETIRED_REFUSAL(8,
     `${G1_F35} at Automatic: 1, ${G1_F35} at minimal: 1, ${G1_F36} at Automatic: 1, ${G1_F36} at high: 1, ` +
     `${G1_F37} at Automatic: 1, ${G1_F37} at low: 1, ${G1_F38} at Automatic: 1, ${G1_F38} at medium: 1`);
-  if (refused.code === 0) throw new Error(`${tag}: the cutover's plain push succeeded while Flash preferences were saved.`);
+  if (refused.code === 0) throw new Error(`${tag}: the cutover's push succeeded while Flash preferences were saved.`);
   if (!flashRefusal.test(`${refused.out}\n${refused.err}`)) {
-    throw new Error(`${tag}: the cutover's plain push failed, but not with the Flash-preference refusal:\n${c6Tail(refused)}`);
+    throw new Error(`${tag}: the cutover's push failed, but not with the Flash-preference refusal:\n${c6Tail(refused)}`);
   }
   if ((await gpLedger(container)) !== `${GS_VERSION}|1|0`) {
     throw new Error(`${tag}: the refused push left the ledger at ${await gpLedger(container)}, expected ${GS_VERSION}|1|0.`);
   }
   assertGsSame("the refused cutover push changed something.", after, await gsState(container));
-  log(`${tag}: a plain dry-run then lists the cutover alone, and its push is refused while eight saved preferences name a Flash model — nothing recorded, nothing changed.`);
+  log(`${tag}: a dry-run of that tree then lists the cutover alone, and its push is refused while eight saved preferences name a Flash model — nothing recorded, nothing changed.`);
 
-  log(`${tag} OK: ${GS_REFUSAL_CASES.length} refusal controls; a plain push would apply both files, the tree pushes the staging alone ` +
-    "onto the populated database exactly, a tree through the cutover would push it, the cutover's own push is refused while a " +
-    "Flash preference is saved, and suite 038 passes.");
+  log(`${tag} OK: ${GS_REFUSAL_CASES.length} refusal controls; with the cutover as the newest file a push would apply both files, the ` +
+    "staging tree pushes the staging alone onto the populated database exactly, a tree through the cutover would push it, the cutover's " +
+    "own push is refused while a Flash preference is saved, no later migration joins any of them, and suite 038 passes.");
 }
 
 
@@ -10486,9 +10547,10 @@ async function finishG1Racers(container, started, tag) {
  * The real apply, raced, through the ledger gate the Claude 5.6 lane uses: the
  * CLI's ledger INSERT, in the migration's transaction after the cutover block,
  * waits on an advisory lock this lane holds, so the cutover is complete but
- * uncommitted.
+ * uncommitted. The push takes the tree the lane's dry-run listed, and is waited
+ * for on every path out of here, so the caller may then remove that tree.
  */
-async function runG1RacedApply(container) {
+async function runG1RacedApply(container, atCutover) {
   const tag = "Gemini cutover lane";
   const gate = await dockerPsql(container,
     "CREATE FUNCTION lane_g1.gate() RETURNS trigger LANGUAGE plpgsql AS $f$\n" +
@@ -10505,7 +10567,7 @@ async function runG1RacedApply(container) {
     coord.child.stdin.write(`SELECT pg_advisory_lock(${G1_GATE_KEY});\nSELECT 'GATE_HELD';\n`);
     await waitUntil(() => /GATE_HELD/.test(coord.readOut()), PROBE_COORD_ACQUIRE_MS, `${tag}: the gate session never took the advisory lock.`);
     let done = null;
-    attempt = runCapture("supabase", ["db", "push", "--local", "--yes"]).then((r) => (done = r));
+    attempt = runCapture("supabase", ["db", "push", "--local", "--workdir", atCutover, "--yes"]).then((r) => (done = r));
     let migPid = null;
     await waitUntil(async () => {
       if (done) throw new Error(`${tag}: the migration ended before reaching the ledger gate (code ${done.code}):\n${c6Tail(done)}`);
@@ -10598,8 +10660,11 @@ async function runG1RacedReverse(container, reverseText) {
   }
 }
 
-/** The lane. Resets to a migration checkpoint, so it runs with the replay lanes. */
-async function runGeminiCutoverLane() {
+/**
+ * The lane. Resets to a migration checkpoint, so it runs with the replay lanes.
+ * `atCutover`: the push tree that ends at the cutover (see GP_TREE_SCRIPT).
+ */
+async function runGeminiCutoverLane(atCutover) {
   const tag = "Gemini cutover lane";
   log("running Gemini Hydrogen-only catalog cutover lane (GEMINI-HYDROGEN-ONLY-001D)…");
   for (const rel of [G1_MIGRATION, G1_REVERSE, G1_SUITE, G1_REVERSED_SUITE]) {
@@ -10620,12 +10685,16 @@ async function runGeminiCutoverLane() {
   if (start !== `${G1_BASELINE_VERSION}|11|7|0`) {
     throw new Error(`${tag}: the checkpoint is ${start}, expected ${G1_BASELINE_VERSION}|11|7|0 (ledger|rows|open rows|cutover applied).`);
   }
-  // From the staged checkpoint the ordinary push applies the cutover alone: the
-  // command the runbook's cutover step runs, and the one raced below.
-  const pending = gpDryRunList(await runCapture("supabase", GP_DRY_RUN), tag, "a plain dry-run");
-  if (!gpSame(pending, [G1_MIGRATION.split("/").pop()])) {
-    throw new Error(`${tag}: from the staged checkpoint a plain dry-run lists ${JSON.stringify(pending)}, expected the cutover alone.`);
+  // From the staged checkpoint, with the cutover as the newest file, a push
+  // applies the cutover alone: what the runbook's cutover step ran, and what is
+  // raced below from the same tree.
+  const cutoverFile = G1_MIGRATION.split("/").pop();
+  const pending = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", atCutover]), tag, "a dry-run of the repository as at the cutover");
+  if (!gpSame(pending, [cutoverFile])) {
+    throw new Error(`${tag}: from the staged checkpoint that dry-run lists ${JSON.stringify(pending)}, expected the cutover alone.`);
   }
+  log(`${tag}: from the staged checkpoint, with the cutover as the newest file, \`db push\` would apply ${cutoverFile} alone.`);
+  await gpAssertLaterStaysOut(tag, [cutoverFile]);
 
   // ── 2. Populate: every shape the cutover must leave alone ─────────────────
   const lit = (v) => (v === null ? "NULL" : `'${v}'`);
@@ -10691,14 +10760,14 @@ async function runGeminiCutoverLane() {
   for (const c of G1_ROLLBACK_CASES) await runG1RollbackControl(container, c);
   for (const c of G1_LOCK_CASES) await runG1LockControl(container, c, forwardText);
 
-  // ── 4. The real file, by the plain \`db push\`, with callers racing it ──────
+  // ── 4. The real file, by the push listed in step 1, with callers racing it ─
   const before = await g1State(container);
   for (const table of C6_TABLES) {
     if (before.some((line) => line.startsWith(`rows|${table}|0|`))) throw new Error(`${tag}: ${table} is empty, so "unchanged" would prove nothing about it.`);
   }
   const guardBefore = c6GuardLines(before);
   if (guardBefore.length !== 2) throw new Error(`${tag}: the guard is not in place before the cutover (${guardBefore.join(" ; ") || "missing"}).`);
-  await runG1RacedApply(container);
+  await runG1RacedApply(container, atCutover);
   const ledger = await dbScalar(container,
     `SELECT max(version) || '|' || count(*) FILTER (WHERE version = '${G1_VERSION}') FROM supabase_migrations.schema_migrations;`);
   if (ledger !== `${G1_VERSION}|1`) throw new Error(`${tag}: the ledger after the apply is ${ledger}, expected ${G1_VERSION}|1.`);
@@ -10891,6 +10960,148 @@ async function runGeminiCutoverLane() {
     `${G1_REVERSE_RACERS.length} the reversal, populated cutover and reversal exact, suite 039 and the reversed-state suite pass.`);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65) — the library search, added to a
+// database in use
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Suites 040 and 041 test the search on a clean replay. This lane takes the path
+// a database in use takes. It stops at 20261224231518, the newest migration
+// before this one, stores accounts and papers there, and pushes the new file
+// through the real CLI. It proves that
+//   - the push lists and applies that file alone;
+//   - it adds one empty table and two functions, and changes nothing else that
+//     LS_STATE_SQL reads: rows, objects and grants in `public`, the policies of
+//     every schema, publications, default grants and the accounts;
+//   - the search answers from papers stored before it existed, for the owner and
+//     for a tester while enrolled, each from their own library, and for nobody
+//     else;
+//   - the catalog is the one a clean replay to the same version leaves.
+const LS_MIGRATION = "supabase/migrations/20261228162447_add_structured_library_search.sql";
+const LS_VERSION = LS_MIGRATION.split("/").pop().split("_")[0];
+const LS_UID = (n) => `15eac400-0000-4000-8000-00000000000${n}`;
+const LS_PAPER = (n) => `15eac400-0000-4000-8000-0000000000a${n}`;
+
+/** The state lines the migration may add, by kind and object. None may leave or change. */
+const LS_ADDED = [
+  "col|assistant_pilot_members.created_at", "col|assistant_pilot_members.user_id",
+  "con|assistant_pilot_members_pkey", "con|assistant_pilot_members_user_id_fkey",
+  "fn|can_use_assistant_pilot()", "fn|search_library_structured(jsonb)",
+  "idx|assistant_pilot_members_pkey", "pol|public.assistant_pilot_members",
+  "rel|assistant_pilot_members", "rel|assistant_pilot_members_pkey",
+  "rows|assistant_pilot_members",
+];
+
+/** The state the push is compared on, one line for each item: `kind|object|…`. */
+const LS_STATE_SQL = [
+  "SELECT 'rows|' || c.relname || '|' || (xpath('/row/h/text()', query_to_xml(format(" +
+    "'SELECT count(*) || '':'' || md5(COALESCE(string_agg(t::text, ''|'' ORDER BY t::text), '''')) AS h FROM public.%I t', c.relname), " +
+    "false, true, '')))[1]::text FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r';",
+  "SELECT 'rel|' || c.relname || '|' || c.relkind::text || '|' || c.relrowsecurity || '|' || c.relforcerowsecurity || '|' || " +
+    "COALESCE(c.relacl::text, '') FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace;",
+  "SELECT 'col|' || c.relname || '.' || a.attname || '|' || format_type(a.atttypid, a.atttypmod) || '|' || a.attnotnull || '|' || " +
+    "COALESCE(a.attacl::text, '') || '|' || COALESCE(pg_get_expr(d.adbin, d.adrelid), '') FROM pg_attribute a " +
+    "JOIN pg_class c ON c.oid = a.attrelid LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum " +
+    "WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped;",
+  "SELECT 'con|' || conname || '|' || conrelid::regclass || '|' || pg_get_constraintdef(oid) FROM pg_constraint " +
+    "WHERE connamespace = 'public'::regnamespace;",
+  "SELECT 'idx|' || indexname || '|' || indexdef FROM pg_indexes WHERE schemaname = 'public';",
+  "SELECT 'pol|' || schemaname || '.' || tablename || '|' || policyname || '|' || md5(p::text) FROM pg_policies p;",
+  "SELECT 'trg|' || tgrelid::regclass || '|' || tgname || '|' || tgenabled::text || '|' || md5(pg_get_triggerdef(oid)) " +
+    "FROM pg_trigger WHERE NOT tgisinternal;",
+  "SELECT 'fn|' || p.oid::regprocedure || '|' || md5(pg_get_functiondef(p.oid)) || '|' || COALESCE(p.proacl::text, '') " +
+    "FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind <> 'a';",
+  "SELECT 'type|' || t.typname || '|' || t.typtype::text || '|' || COALESCE((SELECT string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) " +
+    "FROM pg_enum e WHERE e.enumtypid = t.oid), '') FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND t.typtype IN ('e', 'd');",
+  "SELECT 'schema|' || nspname || '|' || COALESCE(nspacl::text, '') FROM pg_namespace WHERE nspname !~ '^pg_(temp|toast)';",
+  "SELECT 'pub|' || pubname || '|' || schemaname || '.' || tablename FROM pg_publication_tables;",
+  "SELECT 'rows|auth.users|' || count(*) || ':' || md5(COALESCE(string_agg(u::text, '|' ORDER BY u::text), '')) FROM auth.users u;",
+  "SELECT 'def|' || defaclrole::regrole || ':' || defaclnamespace || ':' || defaclobjtype::text || '|' || defaclacl::text FROM pg_default_acl;",
+].join("\n");
+
+/** Whether caller `n` may use the pilot, and what one search over the library gives them. */
+const lsAsk = (container, n) => solCalls(container, LS_UID(n), [
+  "SELECT public.can_use_assistant_pilot()::text",
+  "SELECT concat_ws(':', a->>'status', a->>'total', a->'papers'->0->>'id') FROM public.search_library_structured('" +
+    JSON.stringify({
+      version: 1, scope: { kind: "library" }, limits: {},
+      concepts: [{ ref: "c1", role: "require", alternatives: [{ ref: "a2", text: "semaglutide", match: "words", relation: "literal" }] }],
+      page: { limit: 25, offset: 0 }, include: { facets: false, ordered_ids: 0 },
+    }) + "'::jsonb) a",
+]);
+
+/** `atSearch`: the push tree that ends at this migration, so a later one never joins the push. */
+async function runLibrarySearchUpgradeLane(atSearch) {
+  const tag = "library search lane";
+  log("running structured library search upgrade lane (PAPERLUME-AI-RESEARCH-ASSISTANT-001B)…");
+
+  // ── 1. The checkpoint before it, in use: four accounts, one paper each ────
+  // The papers are alike, so a search that crossed an account would count more
+  // than one.
+  const code = await runInherit("supabase", ["db", "reset", "--local", "--no-seed", "--version", G1_VERSION]);
+  if (code !== 0) throw new Error(`${tag}: \`supabase db reset --version ${G1_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const [owner, manager, ordinary, tester] = [1, 2, 3, 4];
+  const seeded = await dockerPsql(container, [owner, manager, ordinary, tester].flatMap((n) => [
+    `INSERT INTO auth.users (id, email) VALUES ('${LS_UID(n)}','ls-${n}@paperlume.test');`,
+    "INSERT INTO public.papers (id, user_id, title, abstract, keywords, mesh_terms, year) VALUES " +
+      `('${LS_PAPER(n)}','${LS_UID(n)}','Semaglutide and appetite','A stored abstract.','["Obesity"]','["Humans"]',2024);`,
+  ]).concat(`INSERT INTO public.internal_user_access (user_id, role) VALUES ('${LS_UID(owner)}','owner'), ('${LS_UID(manager)}','manager');`).join("\n"));
+  if (seeded.code !== 0) throw new Error(`${tag}: seeding failed: ${seeded.err.trim() || "(no stderr)"}`);
+  const before = await aclDump(container, LS_STATE_SQL);
+
+  // ── 2. The push: that file alone, and nothing else changed ────────────────
+  const file = LS_MIGRATION.split("/").pop();
+  const pending = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", atSearch]), tag, "a dry-run from the checkpoint");
+  if (!gpSame(pending, [file])) throw new Error(`${tag}: from ${G1_VERSION} a dry-run lists ${JSON.stringify(pending)}, expected ${file} alone.`);
+  const pushed = await runCapture("supabase", ["db", "push", "--local", "--workdir", atSearch, "--yes"]);
+  if (pushed.code !== 0) throw new Error(`${tag}: \`db push\` failed on the populated database:\n${c6Tail(pushed)}`);
+  const ledger = await dbScalar(container, "SELECT max(version) || '|' || count(*) FROM supabase_migrations.schema_migrations;");
+  const recorded = gpRepositoryMigrations().filter((f) => f.slice(0, 14) <= LS_VERSION).length;
+  if (ledger !== `${LS_VERSION}|${recorded}`) throw new Error(`${tag}: after the push the ledger is ${ledger}, expected ${LS_VERSION}|${recorded}.`);
+  const after = await aclDump(container, LS_STATE_SQL);
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  const cameObjects = came.map((line) => line.split("|").slice(0, 2).join("|")).sort();
+  if (gone.length > 0 || !gpSame(cameObjects, [...LS_ADDED].sort())) {
+    throw new Error(`${tag}: the push changed more than it may.\n  gone:  ${gone.join(" ; ") || "none"}\n  added: ${came.join(" ; ") || "none"}`);
+  }
+  if (!came.some((line) => line.startsWith("rows|assistant_pilot_members|0:"))) throw new Error(`${tag}: the migration enrolled somebody.`);
+  log(`${tag}: from ${G1_VERSION} \`db push\` listed and applied ${file} alone — one empty table and two functions added; ` +
+    `the other ${before.length} lines of state (rows, relations, columns, constraints, indexes, triggers, types and functions in public, ` +
+    "every policy, publication and default grant, and the accounts) unchanged.");
+
+  // ── 3. The search answers from papers stored before it existed ────────────
+  const refused = "false,ERR:42501";
+  const expect = async (n, who, want) => {
+    const got = await lsAsk(container, n);
+    if (got !== want) throw new Error(`${tag}: ${who} got "${got}", expected "${want}" (eligible,search).`);
+  };
+  const membership = async (sql) => {
+    const r = await dockerPsql(container, sql);
+    if (r.code !== 0) throw new Error(`${tag}: the operator's statement failed: ${r.err.trim() || "(no stderr)"}`);
+  };
+  await expect(owner, "the owner", `true,ok:1:${LS_PAPER(owner)}`);
+  await expect(manager, "a manager", refused);
+  await expect(ordinary, "an ordinary account", refused);
+  await expect(tester, "a tester before enrollment", refused);
+  await membership(`INSERT INTO public.assistant_pilot_members (user_id) VALUES ('${LS_UID(tester)}');`);
+  await expect(tester, "an enrolled tester", `true,ok:1:${LS_PAPER(tester)}`);
+  await expect(manager, "a manager after somebody else was enrolled", refused);
+  await membership(`DELETE FROM public.assistant_pilot_members WHERE user_id = '${LS_UID(tester)}';`);
+  await expect(tester, "a revoked tester", refused);
+  if (!gpSame(await aclDump(container, LS_STATE_SQL), after)) throw new Error(`${tag}: searching, enrolling and revoking left something behind.`);
+  log(`${tag}: the owner, and a tester while enrolled, each found their own stored paper alone; a manager, an ordinary account and a revoked tester were refused.`);
+
+  // ── 4. The same catalog as a clean replay to this version ─────────────────
+  const upgraded = await captureCatalog(container);
+  const replay = await runInherit("supabase", ["db", "reset", "--local", "--no-seed", "--version", LS_VERSION]);
+  if (replay !== 0) throw new Error(`${tag}: \`supabase db reset --version ${LS_VERSION}\` failed.`);
+  const clean = await captureCatalog(await resolveLocalDbContainer());
+  if (clean !== upgraded) throw new Error(`${tag}: the upgraded catalog differs from a clean replay's.\n  upgraded: ${upgraded}\n  replayed: ${clean}`);
+  log(`${tag} OK: upgraded from ${G1_VERSION} and replayed from nothing, the catalog is the same.`);
+}
+
 
 /** Every grant in public and every default-privilege entry, as order-free canonical lines. */
 const SVC_CANONICAL_STATE_SQL = [
@@ -11053,9 +11264,11 @@ async function assertNoResidue(container, pgtapBefore, catalogBefore) {
     "(SELECT count(*) FROM public.evidence_source_snapshots) + (SELECT count(*) FROM public.evidence_arms) + " +
     "(SELECT count(*) FROM public.evidence_outcomes) + (SELECT count(*) FROM public.evidence_field_values) + " +
     "(SELECT count(*) FROM public.evidence_field_anchors) + (SELECT count(*) FROM public.evidence_events)) || '|' || " +
+    // PAPERLUME-AI-RESEARCH-ASSISTANT-001B: a row here opens the assistant pilot to an account.
+    "(SELECT count(*) FROM public.assistant_pilot_members) || '|' || " +
     "(SELECT count(*) FROM pg_locks WHERE locktype='advisory');")).split("|").map((s) => parseInt(s, 10));
   if (counts.some((c) => c !== 0)) {
-    throw new Error(`residue detected (users|papers|projects|tags|presets|attachments|entitlements|counters|storage|access|cleanup|tombstone|usage_events|evidence|advisory = ${counts.join("|")}).`);
+    throw new Error(`residue detected (users|papers|projects|tags|presets|attachments|entitlements|counters|storage|access|cleanup|tombstone|usage_events|evidence|pilot_members|advisory = ${counts.join("|")}).`);
   }
   const pgtapAfter = await pgtapState(container);
   if (pgtapAfter !== pgtapBefore) {
@@ -11254,12 +11467,19 @@ async function cmdDbTests() {
     // checkpoint: the Gemini staging, pushed alone through a push tree
     // (scripts/build-migration-push-tree.mjs) onto a populated database after
     // its refusal controls, with the cutover's own push refused while a Flash
-    // preference is saved; and the cutover from the staged checkpoint by a
-    // plain push, raced and populated, with its refusal, rollback and lock
-    // controls and the reviewed reversal in supabase/rollbacks/. Both run
+    // preference is saved; and the cutover from the staged checkpoint, raced
+    // and populated, with its refusal, rollback and lock controls and the
+    // reviewed reversal in supabase/rollbacks/. Both push the repository as it
+    // stood at the cutover, so no migration added since joins them. Both run
     // before the Phase-D lane for its final reset.
-    await runGeminiStagingLane();
-    await runGeminiCutoverLane();
+    await withPushTree(G1_VERSION, "Gemini staging lane", runGeminiStagingLane);
+    await withPushTree(G1_VERSION, "Gemini cutover lane", runGeminiCutoverLane);
+
+    // PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65). Resets once to the Hydrogen-only
+    // checkpoint and pushes the library search onto a database in use, then
+    // replays cleanly to the same version. It runs before the Phase-D lane for its
+    // final reset.
+    await withPushTree(LS_VERSION, "library search lane", runLibrarySearchUpgradeLane);
 
     // AI-MODEL-CATALOG-REFRESH-001D (C59). Resets to the staged nine-row
     // baseline and replays forward nine times (once populated, seven refusal

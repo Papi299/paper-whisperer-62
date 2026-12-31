@@ -37,7 +37,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 describe("HTML sink guard — this repository", () => {
   const report = scanRepository(ROOT);
 
-  it("reads the production source of the web app, its Worker and the extension", () => {
+  it("reads the production source of the web app, its Worker, the shared search code and the extension", () => {
     const { scripts, html, assets, excludedTests } = report.sources;
     expect(scripts).toEqual(
       expect.arrayContaining([
@@ -46,6 +46,7 @@ describe("HTML sink guard — this repository", () => {
         "src/App.tsx",
         "src/main.tsx",
         "src/workers/normalization.worker.ts",
+        "supabase/functions/_shared/librarySearch/contract.ts",
       ]),
     );
     expect(html).toEqual(expect.arrayContaining(["extension/popup.html", "index.html"]));
@@ -610,6 +611,7 @@ describe("HTML sink guard — finding the source", () => {
       "src/main.tsx": `export const main = 1;`,
       "extension/popup.html": `<!doctype html><html><body><script type="module" src="./src/popup.ts"></script></body></html>`,
       "extension/src/popup.ts": `export const popup = 1;`,
+      "supabase/functions/_shared/librarySearch/state.ts": `export const state = 1;`,
     };
     for (const [file, text] of Object.entries({ ...defaults, ...files })) {
       if (text === null) continue;
@@ -648,7 +650,7 @@ describe("HTML sink guard — finding the source", () => {
   it("lists files by repository path, in the same order every time", () => {
     const tree = plant({ "src/z.ts": "export {};", "src/a/b.tsx": "export {};", "src/a.ts": "export {};", "src/styles.css": "p {}" });
     const sources = discoverSources(tree);
-    expect(sources.scripts).toEqual(["extension/src/popup.ts", "src/a.ts", "src/a/b.tsx", "src/main.tsx", "src/z.ts"]);
+    expect(sources.scripts).toEqual(["extension/src/popup.ts", "src/a.ts", "src/a/b.tsx", "src/main.tsx", "src/z.ts", "supabase/functions/_shared/librarySearch/state.ts"]);
     expect(sources.html).toEqual(["extension/popup.html", "index.html"]);
     expect(sources.assets).toEqual(["public/robots.txt", "src/styles.css"]);
     expect(discoverSources(tree)).toEqual(sources);
@@ -667,7 +669,7 @@ describe("HTML sink guard — finding the source", () => {
       "src/papers.ts": `import { helper } from "./__tests__/helpers";\nimport "./node_modules/pkg";\nimport "vitest";\nimport "undeclared";\n`,
     });
     expect(discoverSources(tree)).toEqual({
-      scripts: ["extension/src/popup.ts", "src/main.tsx", "src/papers.ts"],
+      scripts: ["extension/src/popup.ts", "src/main.tsx", "src/papers.ts", "supabase/functions/_shared/librarySearch/state.ts"],
       html: ["extension/popup.html", "index.html"],
       assets: ["public/robots.txt"],
       excludedTests: ["extension/popup.spec.html", "extension/src/__tests__/popup.test.ts", "src/__tests__/helpers.ts", "src/papers.test.ts", "src/test/setup.ts"],
@@ -699,6 +701,7 @@ describe("HTML sink guard — finding the source", () => {
         "public/preview.test.js",
         "public/src/test/setup.js",
         "src/main.tsx",
+        "supabase/functions/_shared/librarySearch/state.ts",
       ],
       html: ["extension/popup.html", "index.html", "public/__tests__/frame.htm", "public/landing.spec.html"],
       assets: ["public/robots.txt"],
@@ -724,7 +727,7 @@ describe("HTML sink guard — finding the source", () => {
     });
     expect(scanRepository(tree)).toEqual({
       sources: {
-        scripts: ["extension/src/popup.ts", "public/count.test.js", "src/main.tsx"],
+        scripts: ["extension/src/popup.ts", "public/count.test.js", "src/main.tsx", "supabase/functions/_shared/librarySearch/state.ts"],
         html: ["extension/popup.html", "index.html", "public/about.test.html"],
         assets: ["public/brand/mark.svg", "public/robots.txt"],
         excludedTests: [],

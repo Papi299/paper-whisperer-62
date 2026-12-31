@@ -221,6 +221,12 @@ export const EXPECTED_ARCHIVE_JSON_PATHS: readonly string[] = [
 export const ACCOUNT_EXPORT_EXCLUDED_TABLES = [
   // (1) Commercial / accounting / authorization internals.
   "internal_user_access",
+  // PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65). `assistant_pilot_members` is
+  // authorization metadata of the same kind: an operator's note that this
+  // account may use an internal pilot, and when it was added. The user authors
+  // nothing in it and can only read their own row. It cascades with the account
+  // (pinned by suite 008) and appears in the privacy inventory.
+  "assistant_pilot_members",
   "subscriptions",
   "subscription_events",
   "usage_counters",

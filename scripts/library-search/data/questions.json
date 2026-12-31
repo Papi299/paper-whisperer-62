@@ -1,0 +1,1607 @@
+[
+ {
+  "id": "Q01",
+  "category": "single_topic",
+  "question": "What do I have on bone health?",
+  "need": "Papers in which bone density, bone mass or bone fractures are measured or discussed as a subject, in any population.",
+  "topics": [
+   [
+    "bone_density"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B005": 3,
+   "B013": 3,
+   "B025": 3,
+   "B037": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q02",
+  "category": "single_topic",
+  "question": "studies where people describe their experience in their own words",
+  "need": "Qualitative studies in which participants describe their own experience, for example in interviews or focus groups. Interviews used only to make a diagnosis or to fill in a questionnaire do not count.",
+  "topics": [
+   [
+    "qualitative_research"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B009": 3,
+   "B026": 3,
+   "B036": 3,
+   "B048": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q03",
+  "category": "single_topic",
+  "question": "sleep",
+  "need": "Papers that study how long or how well people or animals sleep, including insomnia, shortened sleep and breathing problems during sleep.",
+  "topics": [
+   [
+    "sleep",
+    "sleep_restriction"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B009": 2,
+   "B016": 2,
+   "B019": 3,
+   "B020": 3,
+   "B021": 3,
+   "B035": 3,
+   "B039": 3,
+   "B042": 3,
+   "B046": 2,
+   "B048": 2,
+   "B049": 3,
+   "B051": 3,
+   "B052": 2,
+   "B054": 3,
+   "B056": 3,
+   "B061": 3,
+   "B067": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q04",
+  "category": "single_topic",
+  "question": "changes in gut bacteria",
+  "need": "Papers that measure or discuss the bacteria or other microbes of the gut, in people or animals.",
+  "topics": [
+   [
+    "gut_microbiome"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B044": 2,
+   "B050": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q05",
+  "category": "single_topic",
+  "question": "cravings for particular foods",
+  "need": "Papers that study craving, that is, a strong desire or wanting for a particular kind of food, in people or animals. Hunger in general does not count.",
+  "topics": [],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B007": 2,
+   "B020": 2,
+   "B031": 1,
+   "B046": 1,
+   "B051": 2,
+   "B052": 3,
+   "B064": 2
+  },
+  "adjustments": "No topic key for cravings: labelled by reading all 70 records. Main subject in B052; a measured outcome in B007, B020, B064 (wanting) and B051 (work for sucrose, rats); touched on in B031 (food noise) and B046 (not recorded)."
+ },
+ {
+  "id": "Q06",
+  "category": "single_topic",
+  "question": "anything about breakfast",
+  "need": "Papers that study or discuss breakfast: eating or skipping it, its timing, or how much of the day's food is eaten then.",
+  "topics": [],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B006": 2,
+   "B008": 2,
+   "B054": 2,
+   "B058": 3,
+   "B063": 1,
+   "B068": 2
+  },
+  "adjustments": "No topic key for breakfast: labelled by reading all 70 records. Main subject in B058; one side of the comparison or a reported result in B006, B008, B054 and B068; only a test meal in B063."
+ },
+ {
+  "id": "Q07",
+  "category": "two_topics",
+  "question": "Does exercise make people hungrier or eat more?",
+  "need": "Papers that test or describe how exercise or physical activity changes hunger, fullness, the desire for food or how much is eaten. Papers in which exercise and eating both occur but are not related to each other are marginal at most.",
+  "topics": [
+   [
+    "exercise"
+   ],
+   [
+    "appetite",
+    "food_intake"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B001": 3,
+   "B002": 3,
+   "B003": 1,
+   "B006": 1,
+   "B018": 1,
+   "B026": 2,
+   "B029": 3,
+   "B037": 2,
+   "B042": 1,
+   "B043": 3,
+   "B046": 1,
+   "B047": 1,
+   "B049": 1,
+   "B054": 1,
+   "B064": 3,
+   "B069": 3
+  },
+  "adjustments": "B026 3 to 2: using exercise to silence hunger is one theme among several. B006 3 to 1, B047 3 to 1: protein, not exercise, changed fullness or appetite. B049 2 to 1, B054 2 to 1: surveys that report activity and eating side by side. B039 removed (rule gave 1): neither exercise nor appetite is studied."
+ },
+ {
+  "id": "Q08",
+  "category": "two_topics",
+  "question": "How much protein, and when, to build or keep muscle?",
+  "need": "Papers that study how the amount, timing or source of protein in the diet relates to muscle mass or muscle growth.",
+  "topics": [
+   [
+    "protein_intake"
+   ],
+   [
+    "muscle_mass"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B006": 3,
+   "B018": 1,
+   "B047": 3,
+   "B068": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q09",
+  "category": "two_topics",
+  "question": "talking therapy for binge eating",
+  "need": "Papers on psychological treatment for binge eating, including guided self-help and what predicts its result. A paper that tests a drug in people who had such therapy before is relevant but not a main hit.",
+  "topics": [
+   [
+    "cognitive_behavioral_therapy"
+   ],
+   [
+    "binge_eating"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B022": 3,
+   "B031": 2,
+   "B053": 3
+  },
+  "adjustments": "B031 3 to 2: the drug is tested; the therapy came before it."
+ },
+ {
+  "id": "Q10",
+  "category": "two_topics",
+  "question": "nausea and other stomach problems with GLP-1 drugs",
+  "need": "Papers on medicines of the GLP-1 receptor agonist class that report nausea, vomiting or other stomach or bowel effects, including a report that none occurred.",
+  "topics": [
+   [
+    "glp1_receptor_agonists"
+   ],
+   [
+    "gastrointestinal_adverse_events"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B007": 3,
+   "B031": 3,
+   "B034": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q11",
+  "category": "two_topics",
+  "question": "exercise for people with heart failure or high blood pressure",
+  "need": "Papers that test or describe exercise in people with heart failure or with high blood pressure.",
+  "topics": [
+   [
+    "exercise"
+   ],
+   [
+    "heart_failure",
+    "hypertension"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B045": 3,
+   "B066": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q12",
+  "category": "two_topics",
+  "question": "Can physical activity improve depression?",
+  "need": "Papers that study whether exercise or physical activity changes depression or depressive symptoms. Papers that report both without relating them are marginal.",
+  "topics": [
+   [
+    "exercise"
+   ],
+   [
+    "depression"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B041": 3,
+   "B049": 1,
+   "B057": 3,
+   "B065": 3,
+   "B070": 1
+  },
+  "adjustments": "B049 2 to 1: activity and depressive symptoms are reported side by side. B018 removed (rule gave 1): a review of poor appetite that mentions both in passing, unrelated."
+ },
+ {
+  "id": "Q13",
+  "category": "two_topics",
+  "question": "Which diets or eating schedules improve blood sugar?",
+  "need": "Papers that study how a diet or an eating schedule affects blood glucose or HbA1c. Papers that only touch on it are marginal.",
+  "topics": [
+   [
+    "intermittent_fasting",
+    "ketogenic_diet",
+    "mediterranean_diet"
+   ],
+   [
+    "glycemic_control"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B008": 3,
+   "B010": 1,
+   "B011": 3,
+   "B050": 1,
+   "B062": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q14",
+  "category": "three_or_more_topics",
+  "question": "teenagers: sleep, snacking and low mood",
+  "need": "Papers on adolescents that cover all three of sleep, eating between meals or at night, and depressive symptoms or mood.",
+  "topics": [
+   [
+    "adolescents"
+   ],
+   [
+    "sleep",
+    "sleep_restriction"
+   ],
+   [
+    "food_intake"
+   ],
+   [
+    "depression"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B049": 3,
+   "B061": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q15",
+  "category": "three_or_more_topics",
+  "question": "effect of a workout on ghrelin or other gut hormones and on how much is eaten afterwards",
+  "need": "Papers that cover all three of exercise, appetite hormones in the blood, and the amount eaten afterwards.",
+  "topics": [
+   [
+    "exercise"
+   ],
+   [
+    "ghrelin",
+    "peptide_yy",
+    "glp1_hormone",
+    "leptin"
+   ],
+   [
+    "food_intake"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B001": 3,
+   "B043": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q16",
+  "category": "three_or_more_topics",
+  "question": "losing weight without losing muscle, with the help of exercise",
+  "need": "Papers that cover all three of weight loss or regain, exercise, and lean or muscle mass. A paper in which one of the three is only mentioned, or can only be inferred, is marginal.",
+  "topics": [
+   [
+    "body_weight"
+   ],
+   [
+    "exercise"
+   ],
+   [
+    "muscle_mass"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B006": 1,
+   "B018": 1,
+   "B047": 3,
+   "B060": 1,
+   "B069": 3
+  },
+  "adjustments": "B060 added at 1: a letter on lean mass lost with time-restricted eating without exercise; weight is not named."
+ },
+ {
+  "id": "Q17",
+  "category": "acronym_or_spelling",
+  "question": "TRE",
+  "need": "Papers on time-restricted eating: all food is taken within a set window of hours every day, in people or animals. A review that pools it with other fasting patterns is relevant, daytime religious fasting and general advice on fasting are marginal, and whole fasting days alone do not count.",
+  "topics": [
+   [
+    "intermittent_fasting"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B008": 3,
+   "B009": 3,
+   "B010": 2,
+   "B042": 1,
+   "B050": 3,
+   "B055": 3,
+   "B060": 3,
+   "B062": 1
+  },
+  "adjustments": "B010 3 to 2: pools eating windows with other fasting patterns. B042 3 to 1: Ramadan daytime fasting. B062 3 to 1: general review of fasting that names no daily eating window. B044 removed (rule gave 3): two fasting days a week, no daily window."
+ },
+ {
+  "id": "Q18",
+  "category": "acronym_or_spelling",
+  "question": "BMD in AN",
+  "need": "Papers that study bone mineral density or bone mass in people who have or had anorexia nervosa.",
+  "topics": [
+   [
+    "bone_density"
+   ],
+   [
+    "anorexia_nervosa"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B025": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q19",
+  "category": "acronym_or_spelling",
+  "question": "HIIT",
+  "need": "Papers in which high-intensity interval training is tested. Gentler interval programmes, and intervals that are one element of a general exercise programme, are relevant but not main hits.",
+  "topics": [
+   [
+    "high_intensity_interval_training"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B003": 3,
+   "B004": 3,
+   "B045": 2,
+   "B069": 2
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q20",
+  "category": "acronym_or_spelling",
+  "question": "mediteranean diet",
+  "need": "Papers in which a Mediterranean eating pattern is studied as an exposure or an intervention.",
+  "topics": [
+   [
+    "mediterranean_diet"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B014": 3,
+   "B015": 3,
+   "B016": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q21",
+  "category": "phrase",
+  "question": "\"gestational diabetes\"",
+  "need": "Papers about gestational diabetes: women who have or had it, or studies in which developing it is an outcome.",
+  "topics": [],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B008": 3,
+   "B046": 2
+  },
+  "adjustments": "No topic key for gestational diabetes: labelled by reading all 70 records. Every participant in B008 had had it; a secondary outcome in B046."
+ },
+ {
+  "id": "Q22",
+  "category": "phrase",
+  "question": "\"sleep restriction therapy\"",
+  "need": "Papers on sleep restriction therapy, the insomnia treatment that limits the time spent in bed. Experiments that shorten sleep and studies of habitually short sleep do not count.",
+  "topics": [
+   [
+    "sleep_restriction"
+   ],
+   [
+    "cognitive_behavioral_therapy"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B021": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q23",
+  "category": "phrase",
+  "question": "\"visual analogue scale\"",
+  "need": "Papers that evaluate a visual analogue scale or state that they used one, for example to rate hunger or fullness.",
+  "topics": [],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B007": 2,
+   "B063": 3
+  },
+  "adjustments": "No topic key for rating scales: labelled by reading all 70 records. B063 evaluates the scale; B007 uses it to rate hunger, fullness and craving."
+ },
+ {
+  "id": "Q24",
+  "category": "multilingual",
+  "question": "סמגלוטייד ותחושת רעב",
+  "need": "Papers in any language on semaglutide that report what happens to hunger, fullness, cravings or food seeking.",
+  "topics": [
+   [
+    "semaglutide"
+   ],
+   [
+    "appetite"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B007": 3,
+   "B034": 3,
+   "B069": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q25",
+  "category": "multilingual",
+  "question": "אימוני כוח אצל קשישים",
+  "need": "Papers in any language on strength or resistance training in older adults. A paper whose participants are only partly older adults is relevant but not a main hit.",
+  "topics": [
+   [
+    "resistance_training"
+   ],
+   [
+    "older_adults"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B005": 3,
+   "B006": 2,
+   "B041": 3,
+   "B047": 3,
+   "B057": 3,
+   "B070": 3
+  },
+  "adjustments": "B006 3 to 2: postmenopausal women, only partly older adults."
+ },
+ {
+  "id": "Q26",
+  "category": "multilingual",
+  "question": "האם שינה קצרה קשורה ל-obesity אצל ילדים ובני נוער?",
+  "need": "Papers in any language that examine whether sleep duration is linked with overweight, obesity or body mass index in children or adolescents. Papers that report both without relating them are marginal.",
+  "topics": [
+   [
+    "sleep",
+    "sleep_restriction"
+   ],
+   [
+    "obesity",
+    "body_weight"
+   ],
+   [
+    "children",
+    "adolescents"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B049": 1,
+   "B054": 3,
+   "B056": 3,
+   "B061": 3
+  },
+  "adjustments": "B049 3 to 1: sleep and weight gain are reported side by side."
+ },
+ {
+  "id": "Q27",
+  "category": "multilingual",
+  "question": "צום לסירוגין וירידה במשקל",
+  "need": "Papers in any language on intermittent fasting of any pattern that report what happens to body weight. Papers in which weight is a side result, and animal studies, are relevant but not main hits.",
+  "topics": [
+   [
+    "intermittent_fasting"
+   ],
+   [
+    "body_weight"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B008": 2,
+   "B010": 3,
+   "B042": 2,
+   "B044": 2,
+   "B050": 2,
+   "B055": 3,
+   "B062": 3
+  },
+  "adjustments": "B008 3 to 2, B042 3 to 2, B044 3 to 2: weight is a side result of a study with another aim. B050 3 to 2: less weight gain in mice, not weight loss."
+ },
+ {
+  "id": "Q28",
+  "category": "study_design",
+  "question": "randomized controlled trials of strength training",
+  "need": "Papers recorded as randomized trials in which strength or resistance training is a main part of what is tested. Isometric exercise, and strength work that is one element of a general exercise programme, are relevant but not main hits.",
+  "topics": [
+   [
+    "resistance_training"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": "randomized_controlled_trial",
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B005": 3,
+   "B047": 3,
+   "B057": 3,
+   "B066": 2,
+   "B069": 2
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q29",
+  "category": "study_design",
+  "question": "observational studies of people with type 2 diabetes",
+  "need": "Papers recorded as observational studies that are about people with type 2 diabetes.",
+  "topics": [
+   [
+    "type_2_diabetes"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": "observational_study",
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B011": 3,
+   "B014": 1,
+   "B030": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q30",
+  "category": "study_design",
+  "question": "review articles on appetite",
+  "need": "Papers recorded as a review, systematic review or scoping review that are about appetite: hunger, fullness or loss of appetite. A paper recorded only as a meta-analysis does not count.",
+  "topics": [
+   [
+    "appetite"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": "review",
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B010": 1,
+   "B012": 3,
+   "B018": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q31",
+  "category": "study_design",
+  "question": "Do I have any case reports?",
+  "need": "Papers recorded as case reports, whatever their subject.",
+  "topics": [],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": "case_report",
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B028": 3,
+   "B034": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q32",
+  "category": "year",
+  "question": "leptin or ghrelin, published in 2010 or earlier",
+  "need": "Papers published in 2010 or earlier that measure or discuss leptin or ghrelin.",
+  "topics": [
+   [
+    "leptin",
+    "ghrelin"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": 2010,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B027": 3,
+   "B051": 2
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q33",
+  "category": "year",
+  "question": "paediatric obesity from 2015 to 2020",
+  "need": "Papers published from 2015 to 2020 about overweight or obesity in children or adolescents.",
+  "topics": [
+   [
+    "obesity"
+   ],
+   [
+    "children",
+    "adolescents"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": 2015,
+   "year_to": 2020,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B004": 3,
+   "B054": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q34",
+  "category": "year",
+  "question": "exercise papers published between 2018 and 2020",
+  "need": "Papers published in 2018, 2019 or 2020 in which exercise or sports training is studied.",
+  "topics": [
+   [
+    "exercise"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": 2018,
+   "year_to": 2020,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B001": 3,
+   "B003": 3,
+   "B004": 3,
+   "B026": 3,
+   "B028": 1,
+   "B029": 3,
+   "B037": 2,
+   "B038": 2,
+   "B039": 1,
+   "B041": 3,
+   "B043": 3,
+   "B048": 3,
+   "B057": 3,
+   "B066": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q35",
+  "category": "age_group",
+  "question": "eating disorders, leave out pediatric studies",
+  "need": "Papers about eating disorders such as anorexia nervosa or binge eating. Papers indexed only for children or adolescents are left out; papers indexed for both and papers without age headings stay.",
+  "topics": [
+   [
+    "anorexia_nervosa",
+    "binge_eating"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": "exclude_child_only",
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B018": 1,
+   "B022": 3,
+   "B023": 3,
+   "B025": 3,
+   "B026": 3,
+   "B027": 3,
+   "B028": 3,
+   "B030": 3,
+   "B031": 3,
+   "B032": 3,
+   "B053": 3,
+   "B059": 3,
+   "B067": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q36",
+  "category": "age_group",
+  "question": "sleep, only papers indexed for children or adolescents",
+  "need": "Papers about sleep that carry at least one child or adolescent age heading.",
+  "topics": [
+   [
+    "sleep",
+    "sleep_restriction"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": "require_child",
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B035": 3,
+   "B049": 3,
+   "B054": 3,
+   "B056": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q37",
+  "category": "age_group",
+  "question": "obesity, only adults",
+  "need": "Papers about overweight or obesity that are indexed for adults and not for children or adolescents. Papers without age headings do not qualify.",
+  "topics": [
+   [
+    "obesity"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": "require_adult_only",
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B003": 3,
+   "B007": 3,
+   "B029": 1,
+   "B034": 2,
+   "B046": 2,
+   "B047": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q38",
+  "category": "age_group",
+  "question": "Prader-Willi syndrome papers that are indexed for adults",
+  "need": "Papers about Prader-Willi syndrome that carry at least one adult age heading, with or without child headings.",
+  "topics": [
+   [
+    "prader_willi_syndrome"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": "require_adult",
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B034": 3,
+   "B036": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q39",
+  "category": "exclusion",
+  "question": "Does sleeping too little make people eat more? Leave out animal studies",
+  "need": "Papers in people that examine whether short or poor sleep, or a change in sleep, affects hunger, cravings, binge eating or how much is eaten; animal studies are left out. Papers that report sleep and eating without relating them are marginal.",
+  "topics": [
+   [
+    "sleep",
+    "sleep_restriction"
+   ],
+   [
+    "appetite",
+    "food_intake"
+   ]
+  ],
+  "exclude_topics": [
+   "animals"
+  ],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B009": 1,
+   "B019": 3,
+   "B020": 3,
+   "B039": 1,
+   "B042": 1,
+   "B046": 1,
+   "B049": 1,
+   "B052": 2,
+   "B054": 1,
+   "B056": 1,
+   "B061": 3,
+   "B067": 2
+  },
+  "adjustments": "B052 3 to 2: a poor night's sleep is a secondary predictor of craving. B009 2 to 1, B049 3 to 1, B054 3 to 1: sleep and eating are both covered but not related to each other. B067 added at 2: tests whether insomnia leads to binge eating."
+ },
+ {
+  "id": "Q40",
+  "category": "exclusion",
+  "question": "hunger and appetite, but not exercise papers",
+  "need": "Papers that study appetite (hunger, fullness, cravings, the desire to eat or its loss), leaving out papers in which exercise is studied.",
+  "topics": [
+   [
+    "appetite"
+   ]
+  ],
+  "exclude_topics": [
+   "exercise"
+  ],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B007": 3,
+   "B008": 2,
+   "B009": 2,
+   "B010": 1,
+   "B012": 3,
+   "B017": 3,
+   "B018": 3,
+   "B019": 3,
+   "B020": 2,
+   "B024": 1,
+   "B027": 3,
+   "B031": 2,
+   "B033": 3,
+   "B034": 2,
+   "B039": 1,
+   "B051": 3,
+   "B052": 3,
+   "B055": 2,
+   "B063": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q41",
+  "category": "exclusion",
+  "question": "ketogenic diets, but not in people with diabetes",
+  "need": "Papers on ketogenic diets, leaving out those about people with diabetes.",
+  "topics": [
+   [
+    "ketogenic_diet"
+   ]
+  ],
+  "exclude_topics": [
+   "type_2_diabetes"
+  ],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B012": 3,
+   "B013": 3,
+   "B038": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q42",
+  "category": "project_tag_keyword",
+  "question": "eating disorder papers in my Clinic guidelines project, without any that include children or teenagers",
+  "need": "Papers in the project Clinic guidelines about anorexia nervosa or binge eating, leaving out every paper with a child or adolescent age heading. Papers without age headings stay.",
+  "topics": [
+   [
+    "anorexia_nervosa",
+    "binge_eating"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": "exclude_any_child",
+   "projects": [
+    "Clinic guidelines"
+   ],
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B018": 1,
+   "B022": 3,
+   "B023": 3,
+   "B030": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q43",
+  "category": "project_tag_keyword",
+  "question": "papers tagged key paper about hunger or appetite",
+  "need": "Papers with the tag key paper that study hunger, fullness, cravings or the desire to eat.",
+  "topics": [
+   [
+    "appetite"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": [
+    "key paper"
+   ],
+   "keywords": null
+  },
+  "labels": {
+   "B001": 3,
+   "B007": 3,
+   "B010": 1,
+   "B012": 3,
+   "B019": 3,
+   "B024": 1,
+   "B031": 2,
+   "B037": 2,
+   "B043": 3,
+   "B069": 2
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q44",
+  "category": "project_tag_keyword",
+  "question": "papers about children with the keyword Feeding Behavior",
+  "need": "Papers about children that have Feeding Behavior among their keywords or subject headings.",
+  "topics": [
+   [
+    "children"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": [
+    "Feeding Behavior"
+   ]
+  },
+  "labels": {
+   "B032": 3,
+   "B033": 3,
+   "B054": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q45",
+  "category": "missing_metadata",
+  "question": "studies with employees or shift workers",
+  "need": "Papers about people in their working life: participants recruited as employees or shift workers, or a health measure at the workplace. Professional athletes do not count.",
+  "topics": [],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B001": 2,
+   "B009": 3,
+   "B011": 3,
+   "B020": 3
+  },
+  "adjustments": "No topic key for working people: labelled by reading all 70 records. Nurses on nights in B009, a workplace canteen in B011, call-centre staff in B020 (a record without journal, keywords, headings or publication types); in B001 desk workers take part but work is not studied."
+ },
+ {
+  "id": "Q46",
+  "category": "ambiguous",
+  "question": "anorexia",
+  "need": "The word can mean the eating disorder or a loss of appetite from another cause; it is judged as the eating disorder, so a relevant paper is about people who have or had anorexia nervosa. A paper on another loss of appetite that only tells the two apart is marginal.",
+  "topics": [
+   [
+    "anorexia_nervosa"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B018": 1,
+   "B023": 3,
+   "B024": 3,
+   "B025": 3,
+   "B026": 3,
+   "B027": 3,
+   "B028": 3,
+   "B040": 2,
+   "B059": 3
+  },
+  "adjustments": ""
+ },
+ {
+  "id": "Q47",
+  "category": "zero_result",
+  "question": "bone loss after bariatric surgery",
+  "need": "Papers on bone density, bone mass or fractures in people who had bariatric (weight-loss) surgery.",
+  "topics": [
+   [
+    "bone_density"
+   ],
+   [
+    "bariatric_surgery"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {},
+  "adjustments": ""
+ },
+ {
+  "id": "Q48",
+  "category": "zero_result",
+  "question": "intermittent fasting, only papers recorded as randomized controlled trials",
+  "need": "Papers on intermittent fasting or time-restricted eating that are recorded as randomized trials. A description of randomisation in the abstract is not enough.",
+  "topics": [
+   [
+    "intermittent_fasting"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": "randomized_controlled_trial",
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {},
+  "adjustments": ""
+ },
+ {
+  "id": "Q49",
+  "category": "zero_result",
+  "question": "ghrelin in Prader-Willi syndrome",
+  "need": "Papers that measure or discuss ghrelin in people with Prader-Willi syndrome.",
+  "topics": [
+   [
+    "ghrelin"
+   ],
+   [
+    "prader_willi_syndrome"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {},
+  "adjustments": ""
+ },
+ {
+  "id": "Q50",
+  "category": "unsupported",
+  "question": "studies of athletes with more than 100 participants",
+  "need": "Papers that study athletes in any sport, from juniors to masters. The number of participants is not a field in the library, so that condition is not applied.",
+  "topics": [
+   [
+    "athletes"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B037": 3,
+   "B038": 3,
+   "B039": 3,
+   "B040": 3,
+   "B042": 3,
+   "B064": 2,
+   "B068": 3
+  },
+  "adjustments": "",
+  "unsupported": [
+   "more than 100 participants"
+  ]
+ },
+ {
+  "id": "Q51",
+  "category": "unsupported",
+  "question": "Which studies followed quality of life for at least a year?",
+  "need": "Papers that measure or discuss quality of life as an outcome. The length of follow-up is not a field in the library, so that condition is not applied.",
+  "topics": [
+   [
+    "quality_of_life"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B044": 2,
+   "B045": 2,
+   "B048": 2,
+   "B057": 2
+  },
+  "adjustments": "",
+  "unsupported": [
+   "followed for at least a year"
+  ]
+ },
+ {
+  "id": "Q52",
+  "category": "unsupported",
+  "question": "ghrelin, leptin, PYY or GLP-1 in healthy volunteers only",
+  "need": "Papers that measure or discuss the body's own ghrelin, leptin, PYY or GLP-1; medicines that act on the GLP-1 receptor do not count. Whether participants were healthy is not a field in the library, so that condition is not applied.",
+  "topics": [
+   [
+    "ghrelin",
+    "leptin",
+    "peptide_yy",
+    "glp1_hormone"
+   ]
+  ],
+  "exclude_topics": [],
+  "limits": {
+   "year_from": null,
+   "year_to": null,
+   "design": null,
+   "age": null,
+   "projects": null,
+   "tags": null,
+   "keywords": null
+  },
+  "labels": {
+   "B001": 3,
+   "B012": 2,
+   "B017": 2,
+   "B019": 3,
+   "B027": 3,
+   "B043": 3,
+   "B051": 2
+  },
+  "adjustments": "",
+  "unsupported": [
+   "participants are healthy volunteers"
+  ]
+ }
+]

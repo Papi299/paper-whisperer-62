@@ -15,7 +15,8 @@
 --     (DB-INVOKER-EXECUTE-HARDENING-001A, C49), the two caller-owned bulk
 --     metadata writes (DB-BULK-METADATA-WRITE-INVOKER-001, C52) and the
 --     caller-owned bulk import (DB-SAFE-BULK-INSERT-INVOKER-001, C53) left the
---     definer inventory for a classification of their own. They are SECURITY
+--     definer inventory for a classification of their own, and the two
+--     assistant functions (C65) were created in it. They are SECURITY
 --     INVOKER, and their EXECUTE ACL is the same {authenticated}-only posture,
 --     byte-for-byte;
 --   * server-only RPCs (SEC-AI-QUOTA-REFUND-AUTHORITY-001, C47): {service_role}
@@ -221,14 +222,18 @@ $hlp$;
 -- grants, sequence USAGE and the caller-owned RLS policies. Its identity guard
 -- is still asserted in section 4; its behaviour under the caller's grants and
 -- RLS is owned by 023_safe_bulk_insert_invoker.
+-- PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65) created the pilot check and the
+-- structured search here. Neither takes an account; 040 owns their behaviour.
 CREATE FUNCTION pg_temp.invoker_rpcs() RETURNS SETOF text LANGUAGE sql AS $hlp$
   SELECT unnest(ARRAY[
     'public.bulk_update_keywords(jsonb)',
     'public.bulk_update_study_types(jsonb)',
+    'public.can_use_assistant_pilot()',
     'public.filter_papers_by_keywords(uuid,text[])',
     'public.get_duplicate_papers()',
     'public.get_keyword_options(uuid,uuid[],integer,integer,text[])',
     'public.safe_bulk_insert_papers(uuid,jsonb)',
+    'public.search_library_structured(jsonb)',
     'public.search_papers(uuid,text,integer,integer)',
     'public.search_papers_short(uuid,text)'
   ]);
@@ -273,7 +278,7 @@ INSERT INTO public.tags (id, user_id, name) VALUES
   ('a0000000-0000-0000-0000-0000000000a3','aa000000-0000-0000-0000-000000000001','Tag A'),
   ('b0000000-0000-0000-0000-0000000000b3','bb000000-0000-0000-0000-000000000002','Tag B');
 
-SELECT plan(365);
+SELECT plan(381);
 
 -- ══ 1. Inventory: exactly 39 SECURITY DEFINER functions, none unexpected ═════
 -- 20 before AUTHOR-IDENTITY-RESOLUTION-001C, which added six client RPCs, two
@@ -384,7 +389,7 @@ SELECT is(
   (SELECT string_agg(sig::regprocedure::text, ',' ORDER BY sig::regprocedure::text) FROM pg_temp.client_rpcs() sig),
   'the authenticated-executable SECURITY DEFINER functions are exactly the 31 directly-callable RPCs');
 
--- ══ 1b. The directly-callable SECURITY INVOKER RPCs (C49, C52, C53) ═════════
+-- ══ 1b. The directly-callable SECURITY INVOKER RPCs (C49, C52, C53, C65) ════
 -- Same EXECUTE matrix as a client RPC, pinned byte-for-byte on the ACL itself
 -- (the conversion changed prosecdef and nothing else), plus the security mode.
 SELECT ok(NOT (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = sig::regprocedure),
@@ -711,7 +716,8 @@ SELECT is(
   1, 'exactly one overload of ' || nm) FROM unnest(ARRAY[
    'search_papers','search_papers_short','filter_papers_by_keywords','get_keyword_options',
    'safe_bulk_insert_papers','set_paper_tags','set_paper_projects','bulk_set_paper_tags',
-   'bulk_set_paper_projects','consume_ai_quota','refund_ai_quota','get_ai_quota_status','merge_exact_duplicates'
+   'bulk_set_paper_projects','consume_ai_quota','refund_ai_quota','get_ai_quota_status','merge_exact_duplicates',
+   'can_use_assistant_pilot','search_library_structured'
   ]) nm;
 
 -- ══ 11. Table-privilege inventory: the attachment lifecycle boundary ════════
