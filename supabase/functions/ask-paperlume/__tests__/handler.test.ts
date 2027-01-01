@@ -1,14 +1,10 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { LocalLimit } from "../../_shared/librarySearch/contract.ts";
-import { ASK_LIMITS, type AskStep } from "../../_shared/askPaperLume/contract.ts";
+import type { LibrarySearchRequest, LocalLimit } from "../../_shared/librarySearch/contract.ts";
+import { ASK_LIMITS, type AskStep, type SearchChange } from "../../_shared/askPaperLume/contract.ts";
+import { describeChange, replaySteps } from "../../_shared/askPaperLume/conversation.ts";
 import { DATABASE_TIMEOUT_MS, LOOKUP_TIMEOUT_MS } from "../database.ts";
 import { corsHeaders, handleAskRequest } from "../handler.ts";
-import { account, Backend, confirmation, DEFAULT, envelope, id, message, optionsRequest, post, Provider, requires, run, send, setup, topic, words, type Answer, type Reply, type Row } from "./support.ts";
-
-/** What the real database function answers: suite 041 holds its texts. */
-const suite = readFileSync("supabase/tests/database/041_structured_library_search.test.sql", "utf8");
-const FOUND = JSON.parse(/\$answer_found\$([\s\S]*?)\$answer_found\$/.exec(suite)?.[1] ?? "") as Row;
+import { account, Backend, confirmation, DEFAULT, envelope, found, id, message, optionsRequest, paper, post, Provider, requires, run, send, setup, topic, words, type Answer, type Reply, type Row } from "./support.ts";
 
 const FIND = { add_concepts: [requires("semaglutide")] };
 const filter = (limit: unknown): AskStep => ({ kind: "set_filter", limit: limit as LocalLimit });
@@ -179,6 +175,15 @@ describe("before anything is paid for", () => {
   });
 });
 
+/** Nothing is offered without what it would do. */
+function expectItsChange({ proposal, change, outcome }: Row, steps: readonly AskStep[] = []) {
+  if (outcome === "answered") return;
+  const replay = proposal ? replaySteps([...steps, proposal as AskStep]) : null;
+  if (!replay) return expect(change ?? null).toBeNull();
+  if (!replay.ok) throw new Error(JSON.stringify(replay));
+  expect(change).toEqual(describeChange(replay.states[steps.length], replay.current));
+}
+
 describe("what a message costs", () => {
   const paid = async (reply: Reply, changes: Parameters<typeof message>[1] = {}, prepare: (backend: Backend) => void = () => undefined, text = "papers about semaglutide") => {
     const context = await setup(reply);
@@ -188,15 +193,16 @@ describe("what a message costs", () => {
     expect(context.backend.usage).toHaveLength(1);
     // Every paid request is ended, whatever happened.
     expect([...context.backend.requests.values()].map(({ status }) => status)).toEqual([answer.body.charge === "counted" ? "answered" : "unanswered"]);
+    expectItsChange(answer.body, changes.steps);
     return { ...answer, ...context };
   };
 
   it.each<[name: string, reply: Reply, expected: Row, changes?: Parameters<typeof message>[1]]>([
-    ["papers", FIND, { outcome: "answered", answer: { total: FOUND.total } }],
+    ["papers", FIND, { outcome: "answered", answer: { total: 3 } }],
     ["a question", { questions: [{ kind: "projects", words: "Which Project?" }] }, { outcome: "clarification", proposal: null }],
     ["what cannot be applied", { ...FIND, unsupported: [{ kind: "sample_size", words: "at least 100 people" }] }, { outcome: "unsupported", proposal: { without_unsupported: true } }],
   ])("is one unit for %s", async (_, reply, expected) => {
-    const { status, body, tester, backend } = await paid(reply, {}, (database) => (database.answer = () => FOUND));
+    const { status, body, tester, backend } = await paid(reply, {}, (database) => (database.answer = (request) => found(request, [1, 2, 3].map((n) => paper(n)))));
     expect(status).toBe(200);
     expect(body).toMatchObject({ ...expected, charge: "counted" });
     expect([tester.used, backend.usage[0].operation, backend.usage[0].operation_outcome, backend.usage[0].model_selection_source]).toEqual([1, "ask", "succeeded", "system_default"]);
@@ -256,14 +262,122 @@ describe("what a message costs", () => {
     const { body, backend, deps, provider, tester, ...answer } = await paid(FIND, {}, (database) => database.fail("search", fault));
     expect([answer.status, body.error, body.charge, tester.used, backend.count("search")]).toEqual([status, error, "returned", 0, 1]);
     // Neither a result nor the message of the database, only the way on.
-    expect(Object.keys(body).sort()).toEqual(["base_revision", "charge", "error", "message", "proposal", "request_id", "version"]);
+    expect(Object.keys(body).sort()).toEqual(["base_revision", "change", "charge", "error", "message", "proposal", "request_id", "version"]);
     expect((await send(deps, run([body.proposal]))).body.outcome).toBe("ran");
     expect([provider.sent.length, tester.used]).toEqual([1, 0]);
   });
 
   it("is nothing for an answer of the database that contradicts itself", async () => {
-    const { body } = await paid(FIND, {}, (backend) => (backend.answer = () => ({ ...FOUND, total: 999 })));
+    const { body } = await paid(FIND, {}, (backend) => (backend.answer = (request) => ({ ...found(request, [paper(1)]), total: 999 })));
     expect([body.error, body.charge]).toEqual(["search_failed", "returned"]);
+  });
+});
+
+describe("a proposal that may not be what the user asked for", () => {
+  const excluding = (...texts: string[]) => ({ role: "exclude", terms: words(...texts) });
+  const since = { set_years: [{ from: 2020, to: null }] };
+  const TWO = [topic(0, "ER+"), topic(1, "breast cancer")];
+  const part = (role: string, text: string) => ({ kind: "concept", role, terms: [{ text }] });
+  type Input = [text: string, steps: AskStep[], reply: Reply, reason: string, names: string[], change: Row | null, right: Reply, found: Row[]];
+  const INPUTS: Input[] = [
+    [
+      "Find ER+ breast cancer papers", [], { add_concepts: [excluding("ER+"), requires("breast cancer")] }, "direction_unclear", ["ER+"],
+      { added: [part("exclude", "ER+"), part("require", "breast cancer")], removed: [], altered: [] },
+      { add_concepts: [requires("ER+"), requires("breast cancer")] }, [{ role: "require", alternatives: [{ text: "ER+" }] }, { role: "require", alternatives: [{ text: "breast cancer" }] }],
+    ],
+    [
+      "Exclude ER+ breast cancer", [], { add_concepts: [requires("ER+"), requires("breast cancer")] }, "direction_unclear", ["ER+"],
+      { added: [part("require", "ER+"), part("require", "breast cancer")], removed: [], altered: [] },
+      { add_concepts: [excluding("ER+"), requires("breast cancer")] }, [{ role: "exclude", alternatives: [{ text: "ER+" }] }, { role: "require", alternatives: [{ text: "breast cancer" }] }],
+    ],
+    [
+      "only since 2020", TWO, { remove_concepts: ["c1"], ...since }, "scope_unclear", ["ER+"],
+      { added: [{ kind: "years" }], removed: [part("require", "ER+")], altered: [] },
+      since, [{ role: "require", alternatives: [{ text: "ER+" }] }, { role: "require", alternatives: [{ text: "breast cancer" }] }],
+    ],
+    [
+      "Find studies about breast cancer", [], { add_concepts: [requires("ER + breast cancer")] }, "term_unclear", ["ER + breast cancer"], null,
+      { add_concepts: [requires("breast cancer")] }, [{ role: "require", alternatives: [{ text: "breast cancer" }] }],
+    ],
+  ];
+
+  it.each(INPUTS)("is not searched, costs nothing and leaves the search as it was: %s", async (text, steps, reply, reason, names, change, right, found) => {
+    const { backend, deps, provider, tester, confirmed } = await setup(reply, right);
+    const first = message(text, { confirmation: confirmed, steps });
+    const { status, body } = await send(deps, first);
+    expect([status, body.step, backend.count("search"), provider.sent.length, tester.used]).toEqual([200, undefined, 0, 1, 0]);
+    expect(body).toMatchObject({ outcome: "not_searched", reason, names, charge: "returned", base_revision: steps.length, change });
+    expect([backend.held(tester, first.request_id)?.status, backend.usage.map(({ operation_outcome }) => operation_outcome)]).toEqual(["unanswered", ["failed"]]);
+    expectItsChange(body, steps);
+
+    // The same words with a careful answer, from where the search still is.
+    const second = await send(deps, message(text, { confirmation: confirmed, steps }));
+    expect(second.body).toMatchObject({ outcome: "answered", charge: "counted", search: { revision: steps.length + 1, concepts: found } });
+    expect([backend.count("search"), provider.sent.length, tester.used]).toEqual([1, 2, 1]);
+  });
+
+  it.each(INPUTS.filter(([, , , , , change]) => change))("is searched as it was shown when the user wants it, without a model: %s", async (text, steps, reply) => {
+    const { backend, deps, provider, tester, confirmed } = await setup(reply);
+    const { body } = await send(deps, message(text, { confirmation: confirmed, steps }));
+    const ran = await send(deps, run([...steps, body.proposal]));
+    expect(ran.body).toMatchObject({ outcome: "ran", search: { revision: steps.length + 1 } });
+    const shown = (body.change as SearchChange).added.flatMap(({ role, terms = [] }) => terms.map(({ text }) => [role, text]));
+    const searched = (backend.searches[0].concepts as readonly { role: string; alternatives: readonly { text: string }[] }[]).flatMap(({ role, alternatives }) => alternatives.map(({ text }) => [role, text]));
+    for (const term of shown) expect(searched).toContainEqual(term);
+    expect([backend.count("search"), provider.sent.length, tester.used]).toEqual([1, 1, 0]);
+  });
+
+  const LESS = [topic(0, "semaglutide"), topic(1, "appetite")];
+  const years = (revision: number, from: number): AskStep => ({ kind: "edit", without_unsupported: false, edit: { version: 1, base_revision: revision, operations: [{ op: "add_limit", limit: { kind: "years", from, to: null } }], unsupported: [], questions: [] } });
+  it.each<[text: string, steps: AskStep[], careless: Reply, reason: string, names: string[], careful: Reply]>([
+    // "All" and "another" are not always everything.
+    ["remove all reviews", TWO, { add_concepts: [excluding("review")], remove_concepts: ["c1"] }, "scope_unclear", ["ER+"], { add_concepts: [excluding("review")] }],
+    ["add another topic: sleep", TWO, { start_over: true, add_concepts: [requires("sleep")] }, "scope_unclear", ["ER+", "breast cancer"], { add_concepts: [requires("sleep")] }],
+    // The words that leave something out can stand behind it, or a little before it.
+    ["ER+ tumours should not be included", [topic(0, "breast cancer")], { add_concepts: [requires("ER+")] }, "direction_unclear", ["ER+"], { add_concepts: [excluding("ER+")] }],
+    ["papers that don't deal with surgery", LESS, { add_concepts: [requires("surgery")] }, "direction_unclear", ["surgery"], { add_concepts: [excluding("surgery")] }],
+    // And some leave nothing out, or everything else.
+    ["heart failure with and without diabetes", [], { add_concepts: [requires("heart failure"), excluding("diabetes")] }, "direction_unclear", ["diabetes"], { add_concepts: [requires("heart failure")] }],
+    ["remove everything except semaglutide", LESS, { remove_concepts: ["c1"] }, "scope_unclear", ["semaglutide"], { remove_concepts: ["c3"] }],
+    // A topic may be part of a longer name, and an exclusion may be the last part of a list.
+    ["exclude sleep apnea", [topic(0, "sleep"), topic(1, "depression")], { add_concepts: [excluding("sleep apnea")], remove_concepts: ["c1"] }, "scope_unclear", ["sleep"], { add_concepts: [excluding("sleep apnea")] }],
+    ["semaglutide and obesity, reviews excluded", [], { add_concepts: [excluding("semaglutide"), requires("obesity"), excluding("reviews")] }, "direction_unclear", ["semaglutide"], { add_concepts: [requires("semaglutide"), requires("obesity"), excluding("reviews")] }],
+    // Two such words take each other back, and a limit has two sides as well.
+    ["exclude papers that do not mention surgery", LESS, { add_concepts: [excluding("surgery")] }, "direction_unclear", ["surgery"], { add_concepts: [requires("surgery")] }],
+    ["nothing before 2018", LESS, { set_years: [{ from: null, to: 2017 }] }, "direction_unclear", [], { set_years: [{ from: 2018, to: null }] }],
+    // What is added replaces nothing, and a word that only sounds like a limit frees none.
+    ["also include tamoxifen", TWO, { replace_concepts: [{ ref: "c1", ...requires("tamoxifen") }] }, "scope_unclear", ["ER+"], { add_concepts: [requires("tamoxifen")] }],
+    ["calorie restriction as well", [...LESS, years(2, 2015)], { add_concepts: [requires("calorie restriction")], remove_limits: ["years"] }, "scope_unclear", [], { add_concepts: [requires("calorie restriction")] }],
+    // Years are years of publication, and no ages.
+    ["show only papers since 2020", LESS, { ...since, add_concepts: [requires("obesity")] }, "scope_unclear", ["obesity"], since],
+    ["in patients older than 65 years", [...LESS, years(2, 2015)], { add_concepts: [requires("older patients")], remove_limits: ["years"] }, "scope_unclear", [], { add_concepts: [requires("older patients")] }],
+  ])("is not searched when it only seems to follow the message, and the careful one is: %s", async (text, steps, careless, reason, names, careful) => {
+    const { backend, deps, provider, tester, confirmed } = await setup(careless, careful);
+    const { body } = await send(deps, message(text, { confirmation: confirmed, steps }));
+    expect(body).toMatchObject({ outcome: "not_searched", reason, names, charge: "returned", base_revision: steps.length });
+    expect([backend.count("search"), provider.sent.length, tester.used]).toEqual([0, 1, 0]);
+    expectItsChange(body, steps);
+    expect((await send(deps, message(text, { confirmation: confirmed, steps }))).body).toMatchObject({ outcome: "answered", charge: "counted", search: { revision: steps.length + 1 } });
+    expect([backend.count("search"), provider.sent.length, tester.used]).toEqual([1, 2, 1]);
+  });
+
+  it("is never offered with a term whose sign can be read in two ways, and no search takes one from anywhere else", async () => {
+    const { backend, deps, provider, confirmed } = await setup({ add_concepts: [requires("ER + breast cancer")] });
+    expect((await send(deps, message("ER+ breast cancer", { confirmation: confirmed }))).body).toMatchObject({ outcome: "not_searched", reason: "term_unclear", names: ["ER + breast cancer"], proposal: null, change: null });
+    // Typed into the panel, or in an old proposal: the same.
+    expect((await send(deps, run([topic(0, "ER + breast cancer")]))).body).toMatchObject({ outcome: "not_run", reason: "term_unclear", names: ["ER + breast cancer"], filters: [] });
+    expect(backend.count("search")).toBe(0);
+    // With the sign where it belongs, both readings can be searched.
+    for (const text of ["ER+ breast cancer", "ER breast cancer"]) expect((await send(deps, run([topic(0, text)]))).body.outcome).toBe("ran");
+    expect(provider.sent).toHaveLength(1);
+  });
+
+  it("is no matter of changes the user makes by hand, or of going back", async () => {
+    const { backend, deps, provider } = await setup();
+    const out = (ref: string): AskStep => ({ kind: "edit", without_unsupported: false, edit: { version: 1, base_revision: 2, operations: [{ op: "remove_concept", ref }], unsupported: [], questions: [] } });
+    expect((await send(deps, run([...TWO, out("c1")]))).body).toMatchObject({ outcome: "ran", search: { concepts: [{ alternatives: [{ text: "breast cancer" }] }] } });
+    expect((await send(deps, run([...TWO, out("c1"), { kind: "restore", revision: 2 }]))).body).toMatchObject({ outcome: "ran", search: { concepts: [{ alternatives: [{ text: "ER+" }] }, {}] } });
+    expect([backend.count("search"), provider.sent.length]).toEqual([2, 0]);
   });
 });
 
@@ -503,10 +617,7 @@ describe("what leaves the service", () => {
     filter({ kind: "selection", paper_ids: [SECRETS.paper], complete: true }),
   ];
   const CARD = { id: SECRETS.found, title: SECRETS.title, journal: SECRETS.journal, authors: { names: [SECRETS.author], total: 1 }, assigned_study_type: SECRETS.assigned, recorded_types: [SECRETS.recorded] };
-  const result = (): Row => {
-    const found = JSON.parse(JSON.stringify(FOUND).replaceAll(String((FOUND.papers as Row[])[0].id), SECRETS.found)) as Row;
-    return { ...found, papers: (found.papers as Row[]).map((paper, n) => (n === 0 ? { ...paper, ...CARD } : paper)) };
-  };
+  const result = (request: LibrarySearchRequest): Row => found(request, [paper(84, CARD), paper(85)]);
 
   it.each([
     [opus, ["max_tokens", "messages", "model", "output_config", "system", "thinking"]],

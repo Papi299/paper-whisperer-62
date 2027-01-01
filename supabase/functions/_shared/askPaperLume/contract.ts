@@ -22,6 +22,7 @@ import {
   isUuid,
   LIBRARY_SEARCH_LIMITS,
   LOCAL_LIMIT_KINDS,
+  type ConceptRole,
   type LocalLimit,
   type LocalLimitKind,
   type OpenLimitKind,
@@ -194,10 +195,16 @@ export interface ChangedPart {
   readonly kind: "concept" | OpenLimitKind | LocalLimitKind | "not_applied";
   /** For a concept or a criterion that is not applied. */
   readonly ref?: string;
+  /** For a concept: whether papers must have one of the terms, or must not have any. Of a part that was altered, what it is now. */
+  readonly role?: ConceptRole;
   /** For a concept: the terms concerned. */
   readonly terms?: readonly SearchTerm[];
 }
 
+/**
+ * What a change does to the search. Beside a `proposal` it says what that would do, and has to be shown before the user can
+ * agree: which terms papers would have to have, which ones they must not have, and everything that would leave the search.
+ */
 export interface SearchChange {
   readonly added: readonly ChangedPart[];
   readonly removed: readonly ChangedPart[];
@@ -260,6 +267,8 @@ export interface AskClarification extends AnswerToMessage {
    * applied, and the user's own words have to go again together with the answer.
    */
   readonly proposal: AskStep | null;
+  /** What `proposal` would do. Null exactly when there is none. */
+  readonly change: SearchChange | null;
 }
 
 /** Part of the wish has no stored field. Nothing changed. */
@@ -271,6 +280,8 @@ export interface AskUnsupported extends AnswerToMessage {
    * search as not applied, also when nothing else changes. Null when there would be nothing to search for.
    */
   readonly proposal: AskStep | null;
+  /** What `proposal` would do. Null exactly when there is none. */
+  readonly change: SearchChange | null;
 }
 
 /**
@@ -290,12 +301,28 @@ export interface AskPresetQuestion extends AnswerToMessage {
   readonly search: AppliedSearch;
 }
 
-/** The change was not applied, and nothing was searched. */
+/**
+ * The change was not applied, and nothing was searched. With the first three reasons the proposal may not be what the user asked
+ * for, or even the opposite of it. Nobody can be sure from the words alone, so the user has to look at it and decide.
+ */
 export interface AskNotSearched extends AnswerToMessage {
   readonly outcome: "not_searched";
   readonly reason:
     /** The proposal lost or changed a sign the user typed, listed in `names`. */
     | "sign_changed"
+    /**
+     * It requires the terms in `names` although the message leaves them out, or the reverse, or the words of the message do not show
+     * which of the two is meant. Without names: a limit goes the other way than the message, as up to 2018 for "nothing before 2018", or the
+     * message leaves something out and the proposal does not.
+     */
+    | "direction_unclear"
+    /**
+     * It does more than the message speaks of. It takes out, replaces or widens a part of the search, or it picks out a group, as "ER+ breast
+     * cancer" does for "breast cancer". `names` has the terms concerned. Without names it is a limit or a criterion.
+     */
+    | "scope_unclear"
+    /** The terms in `names` have a sign that can be read in two ways, such as "ER + breast cancer". They are not searched and not offered either: they have to be written again. */
+    | "term_unclear"
     /** More than `ASK_LIMITS.maxMinusNames` names with a number and a minus, listed in `names`. The search would take too long. */
     | "too_many_minus_names"
     /** The terms or names in `names` cannot be searched as they are written. */
@@ -311,10 +338,12 @@ export interface AskNotSearched extends AnswerToMessage {
   readonly names: readonly string[];
   readonly filters: readonly LocalLimitKind[];
   /**
-   * With `sign_changed`, the change as the model proposed it, unless more than the sign stood in its way. Show what it would do. A user
-   * who wants just that can have it: append it and `run`, which is free. Null for every other reason.
+   * With the first three reasons, the change as the model proposed it, unless something else stands in its way as well. Show `change`
+   * first. A user who wants just that can have it: append it and `run`, which is free. Null for every other reason.
    */
   readonly proposal: AskStep | null;
+  /** What `proposal` would do. Null exactly when there is none. */
+  readonly change: SearchChange | null;
 }
 
 export interface AskRan extends AskResult {
@@ -328,7 +357,7 @@ export interface AskNotRun {
   readonly version: typeof ASK_VERSION;
   readonly outcome: "not_run";
   readonly base_revision: number;
-  readonly reason: "too_many_minus_names" | "cannot_be_searched" | "too_large" | "nothing_left" | "filter_unavailable";
+  readonly reason: "term_unclear" | "too_many_minus_names" | "cannot_be_searched" | "too_large" | "nothing_left" | "filter_unavailable";
   readonly names: readonly string[];
   readonly filters: readonly LocalLimitKind[];
 }
@@ -406,6 +435,8 @@ export interface AskFailure {
   readonly code?: string;
   /** After a failed search: append this and `run` to try the search again. No model is called. */
   readonly proposal?: AskStep;
+  /** What `proposal` would do, always beside it. */
+  readonly change?: SearchChange;
 }
 
 export type AskResponse = AskOutcome | AskFailure;

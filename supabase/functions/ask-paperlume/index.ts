@@ -13,6 +13,7 @@
 //   proposal.ts    the format a provider answers in
 //   judge.ts       what its answer is worth
 //   signs.ts       a plus or minus of a name must survive
+//   scope.ts       a change goes the way the message does, and no further
 //   wishes.ts      questions about presets, and the wish to leave out animals
 //
 // verify_jwt = false at the gateway, like the other functions: the CORS preflight and a

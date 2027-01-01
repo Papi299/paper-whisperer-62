@@ -151,6 +151,7 @@
             {
               "kind": "concept",
               "ref": "c1",
+              "role": "require",
               "terms": [
                 {
                   "ref": "a2",
@@ -163,6 +164,7 @@
             {
               "kind": "concept",
               "ref": "c3",
+              "role": "require",
               "terms": [
                 {
                   "ref": "a4",
@@ -891,6 +893,176 @@
       }
     },
     {
+      "name": "scope-unclear",
+      "about": "The message is about the years, and the model also took a topic out. Nothing was searched, and the unit went back. The panel shows what would go.",
+      "account": "tester",
+      "model_answer": {
+        "remove_concepts": [
+          "c3"
+        ],
+        "set_years": [
+          {
+            "from": 2022,
+            "to": null
+          }
+        ]
+      },
+      "request": {
+        "version": 1,
+        "action": "ask",
+        "request_id": "a5c00000-0000-4000-8000-00000000c003",
+        "message": "Only since 2022.",
+        "base_revision": 2,
+        "steps": [
+          {
+            "kind": "edit",
+            "edit": {
+              "version": 1,
+              "base_revision": 0,
+              "operations": [
+                {
+                  "op": "add_concept",
+                  "concept": {
+                    "role": "require",
+                    "alternatives": [
+                      {
+                        "text": "semaglutide",
+                        "match": "words",
+                        "relation": "literal"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "op": "add_concept",
+                  "concept": {
+                    "role": "require",
+                    "alternatives": [
+                      {
+                        "text": "appetite",
+                        "match": "words",
+                        "relation": "literal"
+                      },
+                      {
+                        "text": "hunger",
+                        "match": "words",
+                        "relation": "synonym"
+                      }
+                    ]
+                  }
+                }
+              ],
+              "unsupported": [],
+              "questions": []
+            },
+            "without_unsupported": false
+          },
+          {
+            "kind": "edit",
+            "edit": {
+              "version": 1,
+              "base_revision": 1,
+              "operations": [
+                {
+                  "op": "add_limit",
+                  "limit": {
+                    "kind": "years",
+                    "from": 2020,
+                    "to": null
+                  }
+                },
+                {
+                  "op": "add_limit",
+                  "limit": {
+                    "kind": "study_design",
+                    "designs": [
+                      "randomized_controlled_trial"
+                    ],
+                    "include_unconfirmed": false
+                  }
+                }
+              ],
+              "unsupported": [],
+              "questions": []
+            },
+            "without_unsupported": false
+          }
+        ],
+        "selection": {
+          "model": null,
+          "reasoning": null
+        },
+        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "request_id": "a5c00000-0000-4000-8000-00000000c003",
+        "base_revision": 2,
+        "charge": "returned",
+        "outcome": "not_searched",
+        "reason": "scope_unclear",
+        "names": [
+          "appetite",
+          "hunger"
+        ],
+        "filters": [],
+        "proposal": {
+          "kind": "edit",
+          "edit": {
+            "version": 1,
+            "base_revision": 2,
+            "operations": [
+              {
+                "op": "remove_concept",
+                "ref": "c3"
+              },
+              {
+                "op": "replace_limit",
+                "limit": {
+                  "kind": "years",
+                  "from": 2022,
+                  "to": null
+                }
+              }
+            ],
+            "unsupported": [],
+            "questions": []
+          },
+          "without_unsupported": false
+        },
+        "change": {
+          "added": [],
+          "removed": [
+            {
+              "kind": "concept",
+              "ref": "c3",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a4",
+                  "text": "appetite",
+                  "match": "words",
+                  "relation": "literal"
+                },
+                {
+                  "ref": "a5",
+                  "text": "hunger",
+                  "match": "words",
+                  "relation": "synonym"
+                }
+              ]
+            }
+          ],
+          "altered": [
+            {
+              "kind": "years"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "unsupported",
       "about": "The search has no filter for species. Nothing changed, and the proposal waits for the user's consent.",
       "account": "tester",
@@ -905,7 +1077,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c003",
+        "request_id": "a5c00000-0000-4000-8000-00000000c004",
         "message": "Exclude animal studies.",
         "base_revision": 2,
         "steps": [
@@ -992,7 +1164,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c003",
+        "request_id": "a5c00000-0000-4000-8000-00000000c004",
         "base_revision": 2,
         "charge": "counted",
         "outcome": "unsupported",
@@ -1017,6 +1189,16 @@
             "questions": []
           },
           "without_unsupported": true
+        },
+        "change": {
+          "added": [
+            {
+              "kind": "not_applied",
+              "ref": "n6"
+            }
+          ],
+          "removed": [],
+          "altered": []
         }
       }
     },
@@ -1028,7 +1210,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c004",
+        "request_id": "a5c00000-0000-4000-8000-00000000c005",
         "message": "Can I save this as a preset?",
         "base_revision": 2,
         "steps": [
@@ -1115,7 +1297,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c004",
+        "request_id": "a5c00000-0000-4000-8000-00000000c005",
         "base_revision": 2,
         "charge": "none",
         "outcome": "preset_question",
@@ -2438,7 +2620,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c005",
+        "request_id": "a5c00000-0000-4000-8000-00000000c006",
         "message": "Only those by Okafor from 2022 on.",
         "base_revision": 5,
         "steps": [
@@ -2556,7 +2738,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c005",
+        "request_id": "a5c00000-0000-4000-8000-00000000c006",
         "base_revision": 5,
         "charge": "counted",
         "outcome": "answered",
@@ -2740,7 +2922,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c006",
+        "request_id": "a5c00000-0000-4000-8000-00000000c007",
         "message": "ER + breast cancer",
         "base_revision": 0,
         "steps": [],
@@ -2753,7 +2935,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c006",
+        "request_id": "a5c00000-0000-4000-8000-00000000c007",
         "base_revision": 0,
         "charge": "none",
         "outcome": "sign_unclear",
@@ -2806,7 +2988,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c007",
+        "request_id": "a5c00000-0000-4000-8000-00000000c008",
         "message": "ER+ breast cancer",
         "base_revision": 0,
         "steps": [],
@@ -2819,7 +3001,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c007",
+        "request_id": "a5c00000-0000-4000-8000-00000000c008",
         "base_revision": 0,
         "charge": "counted",
         "outcome": "answered",
@@ -2866,6 +3048,7 @@
             {
               "kind": "concept",
               "ref": "c1",
+              "role": "require",
               "terms": [
                 {
                   "ref": "a2",
@@ -2878,6 +3061,7 @@
             {
               "kind": "concept",
               "ref": "c3",
+              "role": "require",
               "terms": [
                 {
                   "ref": "a4",
@@ -3014,7 +3198,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c008",
+        "request_id": "a5c00000-0000-4000-8000-00000000c009",
         "message": "papers by Smith A -",
         "base_revision": 0,
         "steps": [],
@@ -3027,7 +3211,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c008",
+        "request_id": "a5c00000-0000-4000-8000-00000000c009",
         "base_revision": 0,
         "charge": "none",
         "outcome": "sign_unclear",
@@ -3076,7 +3260,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c009",
+        "request_id": "a5c00000-0000-4000-8000-00000000c010",
         "message": "ER+ breast cancer",
         "base_revision": 0,
         "steps": [],
@@ -3089,7 +3273,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c009",
+        "request_id": "a5c00000-0000-4000-8000-00000000c010",
         "base_revision": 0,
         "charge": "returned",
         "outcome": "not_searched",
@@ -3135,6 +3319,38 @@
             "questions": []
           },
           "without_unsupported": false
+        },
+        "change": {
+          "added": [
+            {
+              "kind": "concept",
+              "ref": "c1",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a2",
+                  "text": "ER",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            },
+            {
+              "kind": "concept",
+              "ref": "c3",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a4",
+                  "text": "breast cancer",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            }
+          ],
+          "removed": [],
+          "altered": []
         }
       }
     },
@@ -3347,6 +3563,178 @@
       }
     },
     {
+      "name": "direction-unclear",
+      "about": "The model searches for what the message leaves out. Nothing was searched, and the unit went back. The panel shows which terms papers would have to have.",
+      "account": "tester",
+      "model_answer": {
+        "add_concepts": [
+          {
+            "role": "require",
+            "terms": [
+              {
+                "text": "ER+",
+                "match": "words",
+                "relation": "literal"
+              }
+            ]
+          },
+          {
+            "role": "require",
+            "terms": [
+              {
+                "text": "breast cancer",
+                "match": "words",
+                "relation": "literal"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "version": 1,
+        "action": "ask",
+        "request_id": "a5c00000-0000-4000-8000-00000000c011",
+        "message": "Exclude ER+ breast cancer",
+        "base_revision": 0,
+        "steps": [],
+        "selection": {
+          "model": null,
+          "reasoning": null
+        },
+        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "request_id": "a5c00000-0000-4000-8000-00000000c011",
+        "base_revision": 0,
+        "charge": "returned",
+        "outcome": "not_searched",
+        "reason": "direction_unclear",
+        "names": [
+          "ER+"
+        ],
+        "filters": [],
+        "proposal": {
+          "kind": "edit",
+          "edit": {
+            "version": 1,
+            "base_revision": 0,
+            "operations": [
+              {
+                "op": "add_concept",
+                "concept": {
+                  "role": "require",
+                  "alternatives": [
+                    {
+                      "text": "ER+",
+                      "match": "words",
+                      "relation": "literal"
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "add_concept",
+                "concept": {
+                  "role": "require",
+                  "alternatives": [
+                    {
+                      "text": "breast cancer",
+                      "match": "words",
+                      "relation": "literal"
+                    }
+                  ]
+                }
+              }
+            ],
+            "unsupported": [],
+            "questions": []
+          },
+          "without_unsupported": false
+        },
+        "change": {
+          "added": [
+            {
+              "kind": "concept",
+              "ref": "c1",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a2",
+                  "text": "ER+",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            },
+            {
+              "kind": "concept",
+              "ref": "c3",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a4",
+                  "text": "breast cancer",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            }
+          ],
+          "removed": [],
+          "altered": []
+        }
+      }
+    },
+    {
+      "name": "term-unclear",
+      "about": "The model wrote a sign that can be read in two ways. Nothing was searched, the unit went back, and there is nothing to agree to: the term has to be written again.",
+      "account": "tester",
+      "model_answer": {
+        "add_concepts": [
+          {
+            "role": "require",
+            "terms": [
+              {
+                "text": "ER + breast cancer",
+                "match": "words",
+                "relation": "literal"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "version": 1,
+        "action": "ask",
+        "request_id": "a5c00000-0000-4000-8000-00000000c012",
+        "message": "Find studies about breast cancer",
+        "base_revision": 0,
+        "steps": [],
+        "selection": {
+          "model": null,
+          "reasoning": null
+        },
+        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "request_id": "a5c00000-0000-4000-8000-00000000c012",
+        "base_revision": 0,
+        "charge": "returned",
+        "outcome": "not_searched",
+        "reason": "term_unclear",
+        "names": [
+          "ER + breast cancer"
+        ],
+        "filters": [],
+        "proposal": null,
+        "change": null
+      }
+    },
+    {
       "name": "too-many-minus-names",
       "about": "More names with a number and a minus than one search may have. All of them are named, so that the user can drop some. Free.",
       "account": "tester",
@@ -3354,7 +3742,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c010",
+        "request_id": "a5c00000-0000-4000-8000-00000000c013",
         "message": "Tumours that are HER2-, CD1-, CD2-, CD3-, CD4-, CD5-, CD6-, CD7-, CD8-",
         "base_revision": 0,
         "steps": [],
@@ -3367,7 +3755,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c010",
+        "request_id": "a5c00000-0000-4000-8000-00000000c013",
         "base_revision": 0,
         "charge": "none",
         "outcome": "not_searched",
@@ -3384,7 +3772,8 @@
           "CD8-"
         ],
         "filters": [],
-        "proposal": null
+        "proposal": null,
+        "change": null
       }
     },
     {
@@ -3414,7 +3803,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c011",
+        "request_id": "a5c00000-0000-4000-8000-00000000c014",
         "message": "Semaglutide papers in my obesity project",
         "base_revision": 0,
         "steps": [],
@@ -3427,7 +3816,7 @@
       "status": 200,
       "response": {
         "version": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c011",
+        "request_id": "a5c00000-0000-4000-8000-00000000c014",
         "base_revision": 0,
         "charge": "counted",
         "outcome": "clarification",
@@ -3462,6 +3851,25 @@
             "questions": []
           },
           "without_unsupported": false
+        },
+        "change": {
+          "added": [
+            {
+              "kind": "concept",
+              "ref": "c1",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a2",
+                  "text": "semaglutide",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            }
+          ],
+          "removed": [],
+          "altered": []
         }
       }
     },
@@ -3473,7 +3881,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c012",
+        "request_id": "a5c00000-0000-4000-8000-00000000c015",
         "message": "Sleep and appetite",
         "base_revision": 0,
         "steps": [],
@@ -3489,7 +3897,7 @@
         "error": "confirmation_needed",
         "message": "Please confirm what is sent, and to whom, before your message is sent.",
         "charge": "none",
-        "request_id": "a5c00000-0000-4000-8000-00000000c012",
+        "request_id": "a5c00000-0000-4000-8000-00000000c015",
         "base_revision": 0,
         "disclosure": {
           "version": 1,
@@ -3528,7 +3936,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c013",
+        "request_id": "a5c00000-0000-4000-8000-00000000c016",
         "message": "since 2020",
         "base_revision": 1,
         "steps": [],
@@ -3545,7 +3953,7 @@
         "message": "The search has changed since this message was written. Look at the current search and send it again.",
         "charge": "none",
         "base_revision": 1,
-        "request_id": "a5c00000-0000-4000-8000-00000000c013"
+        "request_id": "a5c00000-0000-4000-8000-00000000c016"
       }
     },
     {
@@ -3556,7 +3964,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c014",
+        "request_id": "a5c00000-0000-4000-8000-00000000c017",
         "message": "Sleep and appetite",
         "base_revision": 0,
         "steps": [],
@@ -3572,7 +3980,7 @@
         "error": "model_failed",
         "message": "The model gave no usable answer. Your search has not changed. Please try again.",
         "charge": "returned",
-        "request_id": "a5c00000-0000-4000-8000-00000000c014",
+        "request_id": "a5c00000-0000-4000-8000-00000000c017",
         "base_revision": 0,
         "code": "malformed_response"
       }
@@ -3598,7 +4006,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c015",
+        "request_id": "a5c00000-0000-4000-8000-00000000c018",
         "message": "Sleep and appetite",
         "base_revision": 0,
         "steps": [],
@@ -3614,7 +4022,7 @@
         "error": "search_timed_out",
         "message": "The search took too long and was stopped. Your search has not changed. Use fewer terms, or fewer names with a plus or a minus such as HER2+.",
         "charge": "returned",
-        "request_id": "a5c00000-0000-4000-8000-00000000c015",
+        "request_id": "a5c00000-0000-4000-8000-00000000c018",
         "base_revision": 0,
         "proposal": {
           "kind": "edit",
@@ -3640,6 +4048,25 @@
             "questions": []
           },
           "without_unsupported": false
+        },
+        "change": {
+          "added": [
+            {
+              "kind": "concept",
+              "ref": "c1",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a2",
+                  "text": "sleep",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            }
+          ],
+          "removed": [],
+          "altered": []
         }
       }
     },
@@ -3691,7 +4118,7 @@
       "request": {
         "version": 1,
         "action": "ask",
-        "request_id": "a5c00000-0000-4000-8000-00000000c016",
+        "request_id": "a5c00000-0000-4000-8000-00000000c019",
         "message": "Sleep and appetite",
         "base_revision": 0,
         "steps": [],
@@ -3707,7 +4134,7 @@
         "error": "quota_exceeded",
         "message": "You have used all of your AI requests.",
         "charge": "none",
-        "request_id": "a5c00000-0000-4000-8000-00000000c016",
+        "request_id": "a5c00000-0000-4000-8000-00000000c019",
         "base_revision": 0,
         "code": "quota_exceeded",
         "details": {

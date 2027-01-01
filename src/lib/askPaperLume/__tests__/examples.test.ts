@@ -17,7 +17,7 @@ const examples = file.examples as unknown as readonly Example[];
 const named = (name: string) => examples.find((example) => example.name === name) as Example;
 
 /** The conversation from its first message on, as the examples continue each other. */
-const TALK = ["first-search", "refinement", "unsupported", "preset-question", "without-the-unsupported-part", "next-page", "filter", "undo", "zero"];
+const TALK = ["first-search", "refinement", "scope-unclear", "unsupported", "preset-question", "without-the-unsupported-part", "next-page", "filter", "undo", "zero"];
 function talk(until: string): AskSession {
   return TALK.slice(0, TALK.indexOf(until) + 1).reduce((session, name) => {
     const { request, response } = named(name);

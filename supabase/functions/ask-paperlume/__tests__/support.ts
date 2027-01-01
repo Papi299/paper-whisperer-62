@@ -51,26 +51,34 @@ export const CATALOG = (): Row[] =>
 export type Fault = { readonly code: string } | "unreachable" | "lost" | "too_late";
 export type Call = "auth" | "gate" | "access" | "catalog" | "claim" | "search" | "settle" | "usage";
 
-/** The answer of an empty library to any request. */
-export function nothingFound(request: LibrarySearchRequest): Row {
-  const zeros = (names: readonly string[]) => Object.fromEntries([["of", 0], ...names.map((name) => [name, 0])]);
-  const counts = { alone: 0, without: 0, unrecorded: 0 };
+/** A paper as a page shows it. */
+export const paper = (n: number, changes: Row = {}): Row => ({ id: id(n), title: `Paper ${n}`, year: 2024, journal: null, authors: { names: [], total: 0 }, assigned_study_type: null, recorded_types: [], ...changes });
+
+/** The answer of a library whose papers all meet every part of the request. */
+export function found(request: LibrarySearchRequest, papers: readonly Row[]): Row {
+  const all = papers.length;
+  const counts = { alone: all, without: all, unrecorded: 0 };
   const limits = Object.keys(request.limits);
+  const split = (names: readonly string[], theirs?: string) => Object.fromEntries([["of", all], ...names.map((name) => [name, name === theirs ? all : 0])]);
+  const [design, age] = [limits.includes("study_design"), limits.includes("indexed_age")];
+  const page = papers.slice(request.page.offset, request.page.offset + request.page.limit);
   return {
     version: 1,
     status: "ok",
-    scope: { kind: request.scope.kind, papers: 0 },
-    total: 0,
+    scope: { kind: request.scope.kind, papers: all },
+    total: all,
     constraints: [...request.concepts.map(({ ref, role }) => ({ kind: "concept", ref, role, ...counts })), ...limits.map((kind) => ({ kind, ...counts }))],
-    study_design: limits.includes("study_design") ? zeros(DESIGN_EVIDENCE) : null,
-    indexed_age: limits.includes("indexed_age") ? zeros(AGE_INDEXING) : null,
-    missing: zeros(["year", "abstract", "headings", "study_design"]),
-    page: { ...request.page, returned: 0 },
-    papers: [],
-    ordered_ids: request.include.ordered_ids > 0 ? { ids: [], omitted: 0 } : null,
+    study_design: design ? split(DESIGN_EVIDENCE, "recorded_match") : null,
+    indexed_age: age ? split(AGE_INDEXING, "adult_only") : null,
+    missing: split(["year", "abstract", "headings", "study_design"]),
+    page: { ...request.page, returned: page.length },
+    papers: page.map((entry) => ({ ...entry, study_design: design ? "recorded_match" : null, indexed_age: age ? "adult_only" : null, matches: {} })),
+    ordered_ids: request.include.ordered_ids > 0 ? { ids: papers.map((entry) => entry.id), omitted: 0 } : null,
     facets: null,
   };
 }
+/** The answer of an empty library to any request. */
+export const nothingFound = (request: LibrarySearchRequest): Row => found(request, []);
 
 /** One database for any number of instances of the function. */
 export class Backend {
@@ -96,6 +104,8 @@ export class Backend {
     this.faults.set(call, faults);
   }
   count = (call: Call) => this.calls.filter((name) => name === call).length;
+  /** The request of an account as it stands: its status, and whether its unit went back. */
+  held = (who: Account, requestId: string) => this.requests.get(`${who.userId}/${requestId}`);
 
   private query(call: Call, work: () => unknown): DatabaseQuery {
     const run = async (signal?: AbortSignal): Promise<{ data: unknown; error: unknown }> => {

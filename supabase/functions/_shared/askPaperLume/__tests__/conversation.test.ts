@@ -150,31 +150,36 @@ describe("what a change did to the search", () => {
     return describeChange(states[states.length - 1 - back], states[states.length - 1]);
   };
   const terms = (...entries: [ref: string, text: string][]) => entries.map(([ref, text]) => ({ ref, ...words(text)[0] }));
-  const semaglutide: ChangedPart = { kind: "concept", ref: "c1", terms: terms(["a2", "semaglutide"], ["a3", "Ozempic"]) };
-  const mice: ChangedPart = { kind: "concept", ref: "c4", terms: terms(["a5", "mice"]) };
+  const semaglutide: ChangedPart = { kind: "concept", ref: "c1", role: "require", terms: terms(["a2", "semaglutide"], ["a3", "Ozempic"]) };
+  const mice: ChangedPart = { kind: "concept", ref: "c4", role: "exclude", terms: terms(["a5", "mice"]) };
   const diabetes: ChangedPart = { kind: "not_applied", ref: "n6" };
 
   it.each<[string, Change[], Partial<SearchChange>]>([
     ["new topics, and a wish that was set aside", [], { added: [semaglutide, mice, diabetes] }],
     ["a topic taken out", [edit([{ op: "remove_concept", ref: "c4" }])], { removed: [mice] }],
-    ["another word for a topic", [edit([{ op: "add_alternatives", ref: "c1", alternatives: words("Wegovy") }])], { added: [{ kind: "concept", ref: "c1", terms: terms(["a7", "Wegovy"]) }] }],
-    ["a word less for a topic", [edit([{ op: "remove_alternatives", ref: "c1", alternatives: ["a3"] }])], { removed: [{ kind: "concept", ref: "c1", terms: terms(["a3", "Ozempic"]) }] }],
+    ["another word for a topic", [edit([{ op: "add_alternatives", ref: "c1", alternatives: words("Wegovy") }])], { added: [{ ...semaglutide, terms: terms(["a7", "Wegovy"]) }] }],
+    ["a word less for a topic", [edit([{ op: "remove_alternatives", ref: "c1", alternatives: ["a3"] }])], { removed: [{ ...semaglutide, terms: terms(["a3", "Ozempic"]) }] }],
     [
       "a topic that is now left out, in other words",
       [edit([{ op: "replace_concept", ref: "c1", concept: { role: "exclude", alternatives: words("leptin") } }])],
-      { removed: [semaglutide], added: [{ kind: "concept", ref: "c1", terms: terms(["a7", "leptin"]) }], altered: [{ kind: "concept", ref: "c1", terms: terms(["a7", "leptin"]) }] },
+      { removed: [semaglutide], added: [{ kind: "concept", ref: "c1", role: "exclude", terms: terms(["a7", "leptin"]) }], altered: [{ kind: "concept", ref: "c1", role: "exclude", terms: terms(["a7", "leptin"]) }] },
+    ],
+    [
+      "a topic that is now left out, in the same words",
+      [edit([{ op: "replace_concept", ref: "c1", concept: { role: "exclude", alternatives: words("semaglutide", "Ozempic") } }])],
+      { altered: [{ kind: "concept", ref: "c1", role: "exclude", terms: terms(["a7", "semaglutide"], ["a8", "Ozempic"]) }] },
     ],
     [
       "only the new word, when a topic is replaced by itself and that word",
       [edit([{ op: "replace_concept", ref: "c1", concept: { role: "require", alternatives: words("semaglutide", "Ozempic", "Wegovy") } }])],
-      { added: [{ kind: "concept", ref: "c1", terms: terms(["a9", "Wegovy"]) }] },
+      { added: [{ ...semaglutide, terms: terms(["a9", "Wegovy"]) }] },
     ],
     ["a word that is now compared with its capital letters", [edit([{ op: "replace_concept", ref: "c4", concept: { role: "exclude", alternatives: [{ text: "MICE", match: "acronym", relation: "literal" }] } }])], {
       removed: [mice],
-      added: [{ kind: "concept", ref: "c4", terms: [{ ref: "a7", text: "MICE", match: "acronym", relation: "literal" }] }],
+      added: [{ ...mice, terms: [{ ref: "a7", text: "MICE", match: "acronym", relation: "literal" }] }],
     }],
     ["a wish that is taken back", [edit([{ op: "dismiss_not_applied", ref: "n6" }])], { removed: [diabetes] }],
-    ["a new search, which also takes out the filters", [set(TAGS), edit([SINCE_2020]), edit([{ op: "reset" }, add("require", "sleep")])], { removed: [semaglutide, mice, { kind: "years" }, { kind: "tags" }, diabetes], added: [{ kind: "concept", ref: "c7", terms: terms(["a8", "sleep"]) }] }],
+    ["a new search, which also takes out the filters", [set(TAGS), edit([SINCE_2020]), edit([{ op: "reset" }, add("require", "sleep")])], { removed: [semaglutide, mice, { kind: "years" }, { kind: "tags" }, diabetes], added: [{ kind: "concept", ref: "c7", role: "require", terms: terms(["a8", "sleep"]) }] }],
     ["going back", [restore(0)], { removed: [semaglutide, mice, diabetes] }],
   ])("names %s", (_, changes, change) => {
     expect(changeOf([TOPICS, ...changes])).toEqual({ ...nothing, ...change });

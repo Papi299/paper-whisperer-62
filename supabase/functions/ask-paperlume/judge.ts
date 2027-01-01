@@ -4,20 +4,24 @@
  *
  * A provider only proposes. Here its answer becomes a change to the search, a question,
  * a list of what cannot be applied, or nothing. Every proposal that leaves this module
- * was applied to the current search first and passed all checks, also when the user has
- * to agree to it before it is run.
+ * was applied to the current search first. Only a `change` is run by itself, and it has
+ * passed every check: its terms can be read in one way, the signs the user typed are kept
+ * (`signs.ts`), and it goes the way the message does and no further (`scope.ts`). One that
+ * fails these last two checks may still be what the user wants, in words the checks do not
+ * know. It goes back to be looked at, and only the user can have it run.
  */
 import { parseSearchEdit, type ProposedTerm, type SearchEdit, type SearchIssue, type SearchQuestion, type UnsupportedRequest } from "../_shared/librarySearch/contract.ts";
 import { applySearchEdit, toSearchRequest, type SearchState, type SearchWarning } from "../_shared/librarySearch/state.ts";
 import { ASK_LIMITS, type AskNotSearched, type AskStep } from "../_shared/askPaperLume/contract.ts";
 import { readProposal } from "./proposal.ts";
+import { againstTheMessage, unasked, unclearTerms } from "./scope.ts";
 import { lostSigns, slowNamesIn } from "./signs.ts";
 import { animalIn, animalsIn, asksAboutAnimalWords, asksForPeopleOnly, asksToLeaveOutAnimals, standForPeople, standsForAnimals } from "./wishes.ts";
 
 export type Judgement =
   /** No usable answer. `detail` is a code for the log and holds nothing the model wrote. */
   | { readonly kind: "unusable"; readonly detail: string }
-  /** `proposal` is a change that is sound but for a sign of the user's words. */
+  /** `proposal` is a change that the user may have meant all the same, and has to look at first. */
   | { readonly kind: "refused"; readonly reason: AskNotSearched["reason"]; readonly names: readonly string[]; readonly proposal: AskStep | null }
   | { readonly kind: "questions"; readonly questions: readonly SearchQuestion[]; readonly unsupported: readonly UnsupportedRequest[]; readonly proposal: AskStep | null }
   | { readonly kind: "unsupported"; readonly unsupported: readonly UnsupportedRequest[]; readonly proposal: AskStep | null }
@@ -116,20 +120,28 @@ export function judgeAnswer(message: string, state: SearchState, answer: string)
   const step: AskStep = { kind: "edit", edit, without_unsupported: unsupported.length > 0 };
   // A model that only asks has proposed nothing, and a wish it cannot apply would be all that is kept of the message.
   if (questions.length > 0 && !changes) return { kind: "questions", questions, unsupported, proposal: null };
-  const lost = lostSigns(message, state, outcome.state, [...unsupported, ...questions].map(({ words }) => words));
   const slow = slowNamesIn(outcome.state);
   const request = toSearchRequest(outcome.state);
+  const isWhole = questions.length === 0 && unsupported.length === 0;
+  const refused = (reason: AskNotSearched["reason"], names: readonly string[] = [], proposal: AskStep | null = null): Judgement => ({ kind: "refused", reason, names, proposal });
+  // If nothing else stands in the way of the change, the user can look at it and have it all the same.
+  const toReview = isWhole && slow.length <= ASK_LIMITS.maxMinusNames && request.status === "ready" ? step : null;
 
   // A change that is not sound is refused also beside a question. Whoever answers that would not see what became of the rest.
-  if (lost.length > 0) {
-    // It may have been right in other words than the check knows. So the user sees it, and decides, if nothing else stands in the way.
-    const isWhole = questions.length === 0 && unsupported.length === 0 && slow.length <= ASK_LIMITS.maxMinusNames && request.status === "ready";
-    return { kind: "refused", reason: "sign_changed", names: lost.map(({ name, sign }) => name + sign), proposal: isWhole ? step : null };
-  }
-  if (slow.length > ASK_LIMITS.maxMinusNames) return { kind: "refused", reason: "too_many_minus_names", names: slow, proposal: null };
-  if (request.status === "rejected") return { kind: "refused", reason: "too_large", names: [], proposal: null };
+  const unclear = unclearTerms(outcome.state);
+  if (unclear.length > 0) return refused("term_unclear", unclear);
+  const lost = lostSigns(message, state, outcome.state, [...unsupported, ...questions].map(({ words }) => words));
+  if (lost.length > 0) return refused("sign_changed", lost.map(({ name, sign }) => name + sign), toReview);
+  const against = againstTheMessage(message, state, outcome.state, isWhole);
+  if (against) return refused("direction_unclear", against, toReview);
+  const more = unasked(message, state, outcome.state);
+  // If nothing at all would be left, that says more.
+  if (more && (request.status !== "empty" || questions.length > 0)) return refused("scope_unclear", more, toReview);
+
+  if (slow.length > ASK_LIMITS.maxMinusNames) return refused("too_many_minus_names", slow);
+  if (request.status === "rejected") return refused("too_large");
   if (questions.length > 0) return { kind: "questions", questions, unsupported, proposal: step };
   if (unsupported.length > 0) return { kind: "unsupported", unsupported, proposal: request.status === "ready" ? step : null };
-  if (request.status === "empty") return { kind: "refused", reason: "nothing_left", names: [], proposal: null };
+  if (request.status === "empty") return refused("nothing_left");
   return { kind: "change", step, state: outcome.state, warnings: outcome.warnings };
 }

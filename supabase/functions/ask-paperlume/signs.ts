@@ -5,14 +5,15 @@
  * "ER+" and "ER-" are opposite groups of patients, and "ER" is both. The search tells
  * them apart when the sign stands right behind the name (docs/ask-paperlume-search.md
  * §4). A sign with a blank before it is punctuation to the search, so
- * "ER + breast cancer" would find ER- tumours as well. Two checks prevent that:
+ * "ER + breast cancer" would find ER- tumours as well. These checks prevent that:
  *
  *  1. {@link unclearSigns} reads the message BEFORE anything is sent. If a name has a
  *     sign with a blank before it, or a hyphen that may be a minus or wait for the end of
  *     the next word ("ER- and HER2-positive"), the user is asked which of the two they mean.
  *  2. {@link lostSigns} compares the message with the proposed search AFTERWARDS. If a
  *     sign the user typed is missing, turned round or given up in one of the terms,
- *     nothing is searched unless the user says so.
+ *     nothing is searched unless the user says so. Nor is it when a sign that nobody
+ *     spoke of picks out a group ({@link unspokenSigns}).
  *
  * What a sign belongs to is read with the search's own `markedTerm`. No list of
  * receptors, viruses or markers is involved: a name is recognized by its form. Three
@@ -435,6 +436,13 @@ const isThatKind = (message: string, concept: SearchConcept, term: string, name:
 /** A sign as it is written behind a name, in a text where hyphens are blanks: "her2+", "her2 positive", "her2 ve". */
 const WRITTEN: Readonly<Record<Sign, string>> = { "+": ` ?(?:\\+(?: ?ve)?|${SERO}(?:${POSITIVE}|pos))`, "-": ` ?(?:-(?: ?ve)?|ve|${SERO}(?:${NEGATIVE}|neg))` };
 const signed = ({ name, sign }: SignedName) => `${exactly(name)}${WRITTEN[sign]}`;
+/** A sign in words behind a name, in such a text. */
+const IN_WORDS = ([["+", ` ?\\+ ?ve| ${SERO}(?:${POSITIVE}|pos)`], ["-", ` ?- ?ve| ve| ${SERO}(?:${NEGATIVE}|neg)`]] as const).map(
+  ([sign, written]) => [new RegExp(`(?<=[\\p{L}\\p{Nd}])(?:${written})(?![\\p{L}\\p{Nd}])`, "gu"), sign] as const,
+);
+/** A text in which every name is written in one way, so that two texts can be compared: no capitals, quotes or hyphens inside a name, and "HER2-positive" and "HER2 (+)" as "her2+". */
+export const asComparable = (text: string): string =>
+  IN_WORDS.reduce((written, [words, sign]) => written.replace(words, sign), loose(text.replace(/[\u2018\u2019\u02bc]/g, "'").replace(/["\u201c-\u201f\u00ab\u00bb]/g, "")).replace(/ ?\(([+-])\)/g, "$1").replace(/ {2,}/g, " ")).trim();
 /** "HIV+ men or women" are all HIV+. "HIV+ patients or transplant recipients" are not. */
 const PEOPLE = /^(?:(?:wo)?men|(?:fe)?males?|(?:grand)?(?:child(?:ren)?|parents?|mothers?|fathers?)|girls?|boys?|infants?|newborns?|adolescents?|teenagers?|youths?|(?:older |young )?(?:adults?|people)|elderly|persons?|individuals?|patients?|participants?|survivors?|carriers?)$/i;
 /** People of any kind, and people of one sex or age, of whom a sign may be said before an "or". */
@@ -669,6 +677,18 @@ export function lostSigns(message: string, before: SearchState, after: SearchSta
     for (const read of typed) if (read.sign !== null && isReplaced(turned(read)) && !signIsIn(had, read) && signIsIn(had, turned(read)) && signIsIn(has, turned(read))) lose(read);
   }
   return [...lost.values()];
+}
+
+/**
+ * The terms that pick out a group by a sign nobody spoke of: "ER+ breast cancer" for a message about "breast cancer". Beside
+ * a term without such a sign they pick nothing out. A message that says "positive" or "mutated" has spoken of any plus.
+ */
+export function unspokenSigns(message: string, before: SearchState, after: SearchState): string[] {
+  const spoken = [...namesInMessage(message), ...before.plan.concepts.flatMap(({ alternatives }) => alternatives.flatMap(({ text }) => namesIn(text, true)))];
+  const isUnspoken = ({ text }: SearchTerm) =>
+    namesIn(text, true).some((read) => (isSigned(read) || isSaidOfAName(read) || read.before !== null || read.tied) && read.sign !== null && !spoken.some((other) => other.says === read.sign || isSame(other, read)));
+  const concepts = new Set(addedTerms(before.plan, after.plan).map(({ concept }) => concept));
+  return [...concepts].flatMap(({ alternatives }) => (alternatives.every(isUnspoken) ? alternatives.map(({ text }) => text) : []));
 }
 
 /** What makes a search slow: a minus right behind a name that ends in a number, such as HER2- (§11 of the search document). */

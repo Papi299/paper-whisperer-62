@@ -56,7 +56,7 @@ export function describeChange(before: SearchState, after: SearchState): SearchC
   const added: ChangedPart[] = [];
   const removed: ChangedPart[] = [];
   const altered: ChangedPart[] = [];
-  const concept = ({ ref }: SearchConcept, terms: readonly SearchTerm[]): ChangedPart => ({ kind: "concept", ref, terms });
+  const concept = ({ ref, role }: SearchConcept, terms: readonly SearchTerm[]): ChangedPart => ({ kind: "concept", ref, role, terms });
   const without = (terms: readonly SearchTerm[], others: readonly SearchTerm[]) => terms.filter(({ text, match }) => !others.some((other) => other.text === text && other.match === match));
 
   for (const old of before.plan.concepts) {

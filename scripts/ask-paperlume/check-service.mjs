@@ -136,6 +136,7 @@ async function makeExamples({ owner, tester, second, manager }) {
     set_study_design: [{ designs: ["randomized_controlled_trial"], include_unconfirmed: false }],
   });
   assert.equal(session.last.answer.total, 2);
+  await talk("scope-unclear", "The message is about the years, and the model also took a topic out. Nothing was searched, and the unit went back. The panel shows what would go.", "Only since 2022.", { remove_concepts: ["c3"], set_years: [{ from: 2022, to: null }] });
   const { proposal } = await talk("unsupported", "The search has no filter for species. Nothing changed, and the proposal waits for the user's consent.", "Exclude animal studies.", { unsupported: [{ kind: "other", words: "Exclude animal studies" }] });
   assert.equal(session.steps.length, 2);
   await talk("preset-question", "A question about presets needs no model. The browser answers it with explainAsPreset.", "Can I save this as a preset?", null);
@@ -152,6 +153,8 @@ async function makeExamples({ owner, tester, second, manager }) {
   await example("dash-behind-a-name", "A dash behind an author's initial is no sign, so there is one reading.", ask(fresh, "papers by Smith A -"));
   const refused = await example("sign-lost", "The model dropped the sign. Nothing was searched, and the unit went back. The panel shows the change it proposed.", ask(fresh, "ER+ breast cancer"), { reply: { add_concepts: [topic(term("ER")), topic(term("breast cancer"))] } });
   await example("sign-lost-agreed", "The user saw that change and wants it all the same. Free.", runRequest(fresh, { add: [refused.proposal] }));
+  await example("direction-unclear", "The model searches for what the message leaves out. Nothing was searched, and the unit went back. The panel shows which terms papers would have to have.", ask(fresh, "Exclude ER+ breast cancer"), { reply: { add_concepts: [topic(term("ER+")), topic(term("breast cancer"))] } });
+  await example("term-unclear", "The model wrote a sign that can be read in two ways. Nothing was searched, the unit went back, and there is nothing to agree to: the term has to be written again.", ask(fresh, "Find studies about breast cancer"), { reply: { add_concepts: [topic(term("ER + breast cancer"))] } });
   const minus = ["HER2-", ...Array.from({ length: 8 }, (_, n) => `CD${n + 1}-`)];
   await example("too-many-minus-names", "More names with a number and a minus than one search may have. All of them are named, so that the user can drop some. Free.", ask(fresh, `Tumours that are ${minus.join(", ")}`));
   await example("clarification", "The model asks which Project is meant. The panel lets the user pick it, and then runs the proposal and the filter together.", ask(fresh, "Semaglutide papers in my obesity project"), {

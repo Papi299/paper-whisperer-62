@@ -23,9 +23,10 @@
  *      6. the model and level are read again. If anything changed, nothing is sent.
  *
  *    One provider call follows, without a retry and without another model in its place.
- *    Its answer is judged (`judge.ts`), and only a complete, checked change reaches the
- *    search. Whatever happens, the request is ended in the database, and the unit goes
- *    back unless the user got an answer.
+ *    Its answer is judged (`judge.ts`), and only a complete, checked change that goes the
+ *    way the message does reaches the search. Any other goes back unsearched. Whatever
+ *    happens, the request is ended in the database, and the unit goes back unless the user
+ *    got an answer.
  *
  * Nothing here logs a message, a proposal, a result, a count of papers or an id.
  */
@@ -37,7 +38,7 @@ import type { AiProviderModel, AiProviderResult } from "../_shared/aiProvider.ts
 import { isUuid, LIBRARY_SEARCH_LIMITS, type LocalLimitKind, type SearchIssue } from "../_shared/librarySearch/contract.ts";
 import { createSearch, modelContext, setLocalLimit, toSearchRequest, type SearchState } from "../_shared/librarySearch/state.ts";
 import { readSearchAnswer } from "../_shared/librarySearch/answer.ts";
-import { describeChange, notesFor, replaySteps } from "../_shared/askPaperLume/conversation.ts";
+import { applyStep, describeChange, notesFor, replaySteps } from "../_shared/askPaperLume/conversation.ts";
 import {
   ASK_LIMITS,
   ASK_VERSION,
@@ -59,6 +60,7 @@ import { callDatabase, DATABASE_TIMEOUT_MS, firstRow, LOOKUP_TIMEOUT_MS, type Ca
 import { buildGenerationRequest } from "./instruction.ts";
 import { judgeAnswer, type Judgement } from "./judge.ts";
 import { modelOptions, readCatalog, resolveRoute, type Route } from "./routing.ts";
+import { unclearTerms } from "./scope.ts";
 import { slowNamesIn, slowNamesInMessage, unclearSigns } from "./signs.ts";
 import { asksAboutPresets } from "./wishes.ts";
 
@@ -181,6 +183,9 @@ const UNAVAILABLE = [["projects", "projects"], ["tags", "tags"], ["papers", "sel
 /** Run one search with the caller's own token. A failed search is never an empty result. */
 async function search({ client, timeout }: Visit, state: SearchState, page: { readonly limit: number; readonly offset?: number; readonly orderedIds?: number }, ms = DATABASE_TIMEOUT_MS): Promise<Searched> {
   const notSearched = (reason: AskNotRun["reason"], names: readonly string[] = [], filters: readonly LocalLimitKind[] = []): Searched => ({ kind: "not_searched", reason, names, filters });
+  // Whoever wrote the term, nobody can say what it would find.
+  const unclear = unclearTerms(state);
+  if (unclear.length > 0) return notSearched("term_unclear", unclear);
   const slow = slowNamesIn(state);
   if (slow.length > ASK_LIMITS.maxMinusNames) return notSearched("too_many_minus_names", slow);
   const ready = toSearchRequest(state, page);
@@ -217,6 +222,9 @@ async function checkFilters(visit: Visit, state: SearchState): Promise<Searched 
 
 // ── The actions ────────────────────────────────────────────────────────────
 
+/** A change for the user to agree to, and what it would do. */
+const offer = (state: SearchState, proposal: AskStep | null) => ({ proposal, change: proposal && describeChange(state, applyStep([state], proposal) as SearchState) });
+
 const catalogOf = ({ client, timeout, deps }: Visit) => readCatalog(client, timeout, deps.getSystemDefaultModel(), (name) => deps.getProviderCredential(name));
 
 async function options(visit: Visit, { selection }: AskOptionsRequest): Promise<Response> {
@@ -249,13 +257,13 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
   const { message, request_id, base_revision } = request;
   const about = { request_id, base_revision };
   const head = (charge: AskCharge) => ({ version: ASK_VERSION, ...about, charge });
-  const notSearched = (charge: AskCharge, reason: AskNotSearched["reason"], names: readonly string[] = [], filters: readonly LocalLimitKind[] = [], proposal: AskStep | null = null) =>
-    json(200, { ...head(charge), outcome: "not_searched", reason, names, filters, proposal });
 
   // 1. and 2. — for nothing.
   const current = currentSearch(request);
   if ("refusal" in current) return current.refusal;
   const { state } = current;
+  const notSearched = (charge: AskCharge, reason: AskNotSearched["reason"], names: readonly string[] = [], filters: readonly LocalLimitKind[] = [], proposal: AskStep | null = null) =>
+    json(200, { ...head(charge), outcome: "not_searched", reason, names, filters, ...offer(state, proposal) });
   if (asksAboutPresets(message)) return json(200, { ...head("none"), outcome: "preset_question", search: modelContext(state) });
   if (request.steps.length >= ASK_LIMITS.maxSteps) return notSearched("none", "conversation_full");
   const unclear = unclearSigns(message);
@@ -363,16 +371,16 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
       case "unusable":
         return fail("model_failed", { ...about, charge: paid, code: classOf(call) });
       case "questions":
-        return json(200, { ...head(paid), outcome: "clarification", questions: judgement.questions, unsupported: judgement.unsupported, proposal: judgement.proposal });
+        return json(200, { ...head(paid), outcome: "clarification", questions: judgement.questions, unsupported: judgement.unsupported, ...offer(state, judgement.proposal) });
       case "unsupported":
-        return json(200, { ...head(paid), outcome: "unsupported", unsupported: judgement.unsupported, proposal: judgement.proposal });
+        return json(200, { ...head(paid), outcome: "unsupported", unsupported: judgement.unsupported, ...offer(state, judgement.proposal) });
       case "refused":
         return notSearched(paid, judgement.reason, judgement.names, [], judgement.proposal);
       case "change":
         if (searched?.kind === "found") return json(200, { ...head(paid), outcome: "answered", step: judgement.step, change: describeChange(state, judgement.state), warnings: judgement.warnings, ...searched.result });
         if (searched?.kind === "not_searched") return notSearched(paid, searched.reason, searched.names, searched.filters);
         // The proposal goes back with a failed search, so that trying again needs no model.
-        return fail(searched?.error ?? "internal_error", { ...about, charge: paid, ...(searched?.error === "not_enabled" ? {} : { proposal: judgement.step }) });
+        return fail(searched?.error ?? "internal_error", { ...about, charge: paid, ...(searched?.error === "not_enabled" ? {} : { proposal: judgement.step, change: describeChange(state, judgement.state) }) });
     }
   } catch (error) {
     logger.error(`${LABEL} action=ask error=${boundedErrorName(error)}`);
