@@ -4,6 +4,8 @@
  * cases against a real database.
  */
 import { describe, expect, it } from "vitest";
+import { begin, createSession, receive } from "../../../../src/lib/askPaperLume/session.ts";
+import type { AskMessageRequest } from "../../_shared/askPaperLume/contract.ts";
 import { createAttempt } from "../attempt.ts";
 import type { CallerClient, SettlementClient } from "../database.ts";
 import { message, Provider, requires, send, setup, type Call, type Fault, type Reply, type Row } from "./support.ts";
@@ -170,6 +172,23 @@ describe("when nobody hears the answer to the end", () => {
     const { backend, told, truth } = await once({ settle: faults }, reply);
     expect([told[1], truth(), backend.count("settle")]).toEqual([charge, { calls: 1, used, status }, 2]);
     expect(backend.logs.filter((line) => line.includes("settle_failed"))).toHaveLength(faults.length === 2 ? 1 : 0);
+  });
+
+  it("is not told that it cost nothing when it is sent again in the same outage", async () => {
+    const { backend, truth, again, request } = await once({ settle: ["unreachable", "unreachable"] }, MISSED);
+    // The browser heard nothing of the first delivery. The second cannot see what became of it, and speaks of itself.
+    const ask = request as unknown as AskMessageRequest;
+    const lost = receive(begin(createSession(), ask.request_id, ask), ask.request_id, null).session;
+    backend.fail("claim", "unreachable");
+    backend.fail("settle", "unreachable", "unreachable");
+    const body = await again();
+    expect([body, truth()]).toMatchObject([{ error: "temporarily_unavailable", charge: "none" }, { calls: 1, used: 1, status: "started" }]);
+    const told = receive(begin(lost, ask.request_id, ask), ask.request_id, body);
+    expect(told).toMatchObject({ taken: true, response: { error: "temporarily_unavailable", charge: "unknown" } });
+    // When the database is back and the time is over, both know.
+    backend.now = 180;
+    expect(receive(begin(told.session, ask.request_id, ask), ask.request_id, await again())).toMatchObject({ response: { error: "request_ended", ended: "interrupted", ended_charge: "counted" }, session: { unsettled: [] } });
+    expect(truth()).toEqual({ calls: 1, used: 1, status: "interrupted" });
   });
 
   it("says later whether the unit went back", async () => {

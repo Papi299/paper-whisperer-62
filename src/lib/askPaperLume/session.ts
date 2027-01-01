@@ -6,9 +6,10 @@
  * proposed is no part of it.
  */
 import { deepFreeze, LIBRARY_SEARCH_VERSION, type SearchOperation } from "../../../supabase/functions/_shared/librarySearch/contract.ts";
-import { createSearch, modelContext, type SearchState } from "../../../supabase/functions/_shared/librarySearch/state.ts";
-import { ASK_LIMITS, ASK_VERSION, type AskMessageRequest, type AskResponse, type AskResult, type AskRunRequest, type AskSelection, type AskStep } from "../../../supabase/functions/_shared/askPaperLume/contract.ts";
-import { replaySteps } from "../../../supabase/functions/_shared/askPaperLume/conversation.ts";
+import { createSearch, type SearchState } from "../../../supabase/functions/_shared/librarySearch/state.ts";
+import { sameJson } from "../../../supabase/functions/_shared/librarySearch/checks.ts";
+import { ASK_LIMITS, ASK_VERSION, type AskErrorCode, type AskMessageRequest, type AskOptions, type AskResponse, type AskResult, type AskRunRequest, type AskSelection, type AskStep } from "../../../supabase/functions/_shared/askPaperLume/contract.ts";
+import { readAskResponse, type ReadAskResponse } from "./response.ts";
 
 export interface AskSession {
   /** The accepted changes. The revision is their number. */
@@ -17,11 +18,13 @@ export interface AskSession {
   readonly state: SearchState;
   /** The last search that worked, for exactly these steps. Null before the first. */
   readonly last: AskResult | null;
-  /** The one request whose answer counts. */
-  readonly pending: { readonly key: string; readonly steps: readonly AskStep[] } | null;
+  /** The one request whose answer counts. Its answer is read against it. */
+  readonly pending: { readonly key: string; readonly request: AskMessageRequest | AskRunRequest } | null;
+  /** The messages, by `request_id`, that may have used a unit, and no answer has said yet what became of it. */
+  readonly unsettled: readonly string[];
 }
 
-export const createSession = (): AskSession => deepFreeze({ steps: [], state: createSearch(), last: null, pending: null });
+export const createSession = (): AskSession => deepFreeze({ steps: [], state: createSearch(), last: null, pending: null, unsettled: [] });
 
 /** A message about the current search. `requestId` is a new random UUID, and the same one only to send this very request again. */
 export function messageRequest(session: AskSession, message: { readonly requestId: string; readonly text: string; readonly selection: AskSelection; readonly confirmation: string | null }): AskMessageRequest {
@@ -54,46 +57,66 @@ export const editStep = (session: AskSession, operations: readonly SearchOperati
   without_unsupported: false,
 });
 
+/** Once nobody waits for it any more, a message that is under way is one of them. */
+const unsettledIn = ({ pending, unsettled }: AskSession): readonly string[] =>
+  pending?.request.action === "ask" && !unsettled.includes(pending.request.request_id) ? [...unsettled, pending.request.request_id] : unsettled;
+
 /**
  * Remember which request is under way. An earlier one that is still open no longer counts, and what a message has cost stays
  * paid, so begin nothing else while `pending` is set. `key` names the request: for a message its `request_id`, for a search
  * any new value.
  */
-export const begin = (session: AskSession, key: string, request: AskMessageRequest | AskRunRequest): AskSession => deepFreeze({ ...session, pending: { key, steps: request.steps } });
+export const begin = (session: AskSession, key: string, request: AskMessageRequest | AskRunRequest): AskSession => deepFreeze({ ...session, pending: { key, request }, unsettled: unsettledIn(session) });
 
 /** The user stops waiting, or no usable answer came. The last search stays. The service finishes the request on its own. */
-export const cancel = (session: AskSession): AskSession => deepFreeze({ ...session, pending: null });
+export const cancel = (session: AskSession): AskSession => deepFreeze({ ...session, pending: null, unsettled: unsettledIn(session) });
+
+/** Why an answer was not taken in, and must not be shown. */
+export type NotTaken =
+  /** Its request no longer counts: the user stopped waiting, or began another one. The newer one goes on. */
+  | "overtaken"
+  /** It fits the request, but the request was written for another search than this one. */
+  | "other_search"
+  | Extract<ReadAskResponse, { readonly ok: false }>["reason"];
+
+type Taken = Exclude<AskResponse, AskOptions>;
+export type Received =
+  /** `response` has been read and may be shown. */
+  | { readonly session: AskSession; readonly taken: true; readonly response: Taken }
+  | { readonly session: AskSession; readonly taken: false; readonly reason: NotTaken };
+
+/** They tell what became of a message that was sent before, or that it has no unit. */
+const SETTLE: readonly AskErrorCode[] = ["request_ended", "request_conflict", "quota_exceeded"];
+/**
+ * With any other error, `charge: "none"` says that this delivery used no unit. An earlier one may have used it, and then
+ * it is `unknown` what became of it, for as long as no answer tells.
+ */
+const ofEveryDelivery = (response: Taken, isUnsettled: boolean): Taken =>
+  isUnsettled && "error" in response && response.charge === "none" && !SETTLE.includes(response.error) ? { ...response, charge: "unknown" } : response;
+const isSettled = (response: Taken): boolean => !(("charge" in response && response.charge === "unknown") || ("error" in response && response.error === "request_in_progress"));
 
 /**
- * Take in an answer. `taken` is false for one that must not be shown: it belongs to a
- * request that no longer counts, it does not fit the request, or the request was written
- * for another search than this one. Then a question is about something else, and a
- * proposal cannot be applied. An error without a proposal says the same in any case.
- * What has neither an `outcome` nor an `error` does not come from the service.
+ * Take in what came back for the request that was begun with `key`: the JSON of the body,
+ * or null if nothing came. It is unknown until it has been read (`readAskResponse`).
+ *
+ * Whatever comes for the pending request ends the waiting. An answer that is not taken
+ * changes nothing else, and nothing is sent again.
  */
-export function receive(session: AskSession, key: string, response: AskResponse): { readonly session: AskSession; readonly taken: boolean } {
+export function receive(session: AskSession, key: string, response: unknown): Received {
   const { pending } = session;
-  if (pending?.key !== key) return { session, taken: false };
-  const waiting = cancel(session);
-  if (typeof response !== "object" || response === null || !("error" in response || "outcome" in response)) return { session: waiting, taken: false };
-  const isError = "error" in response;
-  // A message is about exactly this search. A `run` may bring further steps.
-  const mayBringSteps = !isError && (response.outcome === "ran" || response.outcome === "not_run");
-  const isAboutThis = (mayBringSteps || pending.steps.length === session.steps.length) && session.steps.every((step, index) => sameJson(step, pending.steps[index]));
-  if (!isAboutThis && !(isError && !response.proposal)) return { session: waiting, taken: false };
-  if (isError || (response.outcome !== "answered" && response.outcome !== "ran")) return { session: waiting, taken: true };
-  if (response.outcome === "answered" && response.request_id !== key) return { session: waiting, taken: false };
-  const steps = response.outcome === "answered" ? [...pending.steps, response.step] : pending.steps;
-  const replay = replaySteps(steps);
-  // Both sides work the search out from the same steps. If they differ, one of them is of another version.
-  if (response.base_revision !== pending.steps.length || !replay.ok || !sameJson(modelContext(replay.current), response.search)) return { session: waiting, taken: false };
-  const { search, answer, notes } = response;
-  return { session: deepFreeze({ steps, state: replay.current, last: { search, answer, notes }, pending: null }), taken: true };
-}
-
-/** Whether two values are the same JSON, whatever the order of their fields. */
-function sameJson(a: unknown, b: unknown): boolean {
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return a === b;
-  const names = Object.keys(a);
-  return Array.isArray(a) === Array.isArray(b) && names.length === Object.keys(b).length && names.every((name) => name in b && sameJson((a as Record<string, unknown>)[name], (b as Record<string, unknown>)[name]));
+  if (pending?.key !== key) return { session, taken: false, reason: "overtaken" };
+  const { request } = pending;
+  const unread = cancel(session);
+  const read = readAskResponse(request, response);
+  if (!read.ok) return { session: unread, taken: false, reason: read.reason };
+  const id = request.action === "ask" ? request.request_id : null;
+  const taken = ofEveryDelivery(read.response as Taken, id !== null && session.unsettled.includes(id));
+  const waiting = isSettled(taken) ? deepFreeze({ ...unread, unsettled: unread.unsettled.filter((other) => other !== id) }) : unread;
+  // A message is about exactly this search. A `run` may bring further steps. An error without a proposal says the same in any case.
+  const isAboutThis = (request.action === "run" || request.steps.length === session.steps.length) && session.steps.every((step, index) => sameJson(step, request.steps[index]));
+  if (!isAboutThis && !("error" in taken && !taken.proposal)) return { session: waiting, taken: false, reason: "other_search" };
+  if (read.next === null || "error" in taken || (taken.outcome !== "answered" && taken.outcome !== "ran")) return { session: waiting, taken: true, response: taken };
+  const { search, answer, notes } = taken;
+  const steps = taken.outcome === "answered" ? [...request.steps, taken.step] : request.steps;
+  return { session: deepFreeze({ ...waiting, steps, state: read.next, last: { search, answer, notes } }), taken: true, response: taken };
 }

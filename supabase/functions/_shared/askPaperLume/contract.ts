@@ -180,7 +180,7 @@ export type AskSelectionProblem =
 
 /** What became of the unit of the AI quota that this very request could use. */
 export type AskCharge =
-  /** No model was called, and no unit was used. */
+  /** This delivery used no unit and called no model. An earlier one of the same request may have: see `request_ended`, and `receive` in the browser. */
   | "none"
   | "counted"
   | "returned"
@@ -511,6 +511,16 @@ function readStep(value: unknown, path: string): AskStep {
     }
     default:
       return refuse(`${path}.kind`, "invalid_value");
+  }
+}
+
+/** The step in an answer, read like one in a request. Null when it is none. */
+export function readAskStep(value: unknown): AskStep | null {
+  try {
+    return readStep(value, "step");
+  } catch (error) {
+    if (error instanceof Refused) return null;
+    throw error;
   }
 }
 

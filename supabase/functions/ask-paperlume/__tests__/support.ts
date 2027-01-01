@@ -8,7 +8,8 @@
 import { createHash } from "node:crypto";
 import { AGE_INDEXING, DESIGN_EVIDENCE } from "../../_shared/librarySearch/answer.ts";
 import type { LibrarySearchRequest, SearchEdit } from "../../_shared/librarySearch/contract.ts";
-import { ASK_VERSION, type AskMessageRequest, type AskOptions, type AskResponse, type AskRunRequest, type AskSelection, type AskStep } from "../../_shared/askPaperLume/contract.ts";
+import { ASK_VERSION, readAskRequest, type AskMessageRequest, type AskOptions, type AskResponse, type AskRunRequest, type AskSelection, type AskStep } from "../../_shared/askPaperLume/contract.ts";
+import { readAskResponse } from "../../../../src/lib/askPaperLume/response.ts";
 import type { CallerClient, DatabaseQuery, SettlementClient } from "../database.ts";
 import { handleAskRequest, type AskDeps } from "../handler.ts";
 
@@ -326,9 +327,13 @@ export interface Answer {
   readonly body: any;
 }
 
+/** Send a request. Whatever the service says to it, the browser has to be able to read. */
 export async function send(deps: AskDeps, body: unknown, token: string | null = "tester"): Promise<Answer> {
   const response = await handleAskRequest(post(body, token), deps);
-  return { status: response.status, body: (await response.json()) as AskResponse };
+  const text = await response.text();
+  const sent = readAskRequest(body);
+  if (sent.ok && !readAskResponse(sent.request, JSON.parse(text)).ok) throw new Error(`the browser would not read this answer: ${text}`);
+  return { status: response.status, body: JSON.parse(text) as AskResponse };
 }
 
 export const optionsRequest = (selection = DEFAULT) => ({ version: ASK_VERSION, action: "options", selection });

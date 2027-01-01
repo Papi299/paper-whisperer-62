@@ -6,6 +6,7 @@
  * for. A refusal (an unauthorized caller, a malformed request) is a database
  * error and never one of these answers.
  */
+import { count, isObject, itself, list, oneOf, orNull, record, shape, text, type Check } from "./checks.ts";
 import {
   CONCEPT_ROLES,
   deepFreeze,
@@ -136,23 +137,6 @@ export type LibrarySearchAnswer = FoundPapers | UnsearchableTerms | UnavailableR
 
 // ── Reading an answer ──────────────────────────────────────────────────────
 
-type Check = (value: unknown) => boolean;
-
-const isObject = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null && !Array.isArray(value);
-/** A number of papers or of values: whole, not negative, and exact in JavaScript. */
-const count: Check = (value) => Number.isSafeInteger(value) && (value as number) >= 0;
-const text = (most: number): Check => (value) => typeof value === "string" && value.length <= most * 2 && Array.from(value).length <= most;
-const orNull = (check: Check): Check => (value) => value === null || check(value);
-const oneOf = (allowed: readonly unknown[]): Check => (value) => allowed.includes(value);
-/** A list within bounds. With `key`, no two entries may share one. */
-const list = (check: Check, least: number, most: number, key?: (entry: never) => unknown): Check => (value) =>
-  Array.isArray(value) && value.length >= least && value.length <= most && Array.from(value).every(check) && (!key || new Set((value as never[]).map(key)).size === value.length);
-/** An object with every field of `T`, each as it should be. A further field is no fault, so the function may add one without a new version. */
-const shape = <T>(fields: { readonly [K in keyof T]-?: Check }): Check => (value) => isObject(value) && Object.entries<Check>(fields).every(([name, check]) => check(value[name]));
-/** An object with none but these keys, each of them in order. */
-const record = (key: Check, check: Check, least = 0): Check => (value) => isObject(value) && Object.keys(value).length >= least && Object.entries(value).every(([name, entry]) => key(name) && check(entry));
-
-const itself = (entry: unknown) => entry;
 const L = LIBRARY_SEARCH_LIMITS;
 /** Ids as the database writes them. In capitals they could not be sent back to it. */
 const paperId: Check = (value) => isUuid(value) && value === value.toLowerCase();

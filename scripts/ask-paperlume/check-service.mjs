@@ -24,6 +24,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readAskResponse } from "../../src/lib/askPaperLume/response.ts";
 import { begin, createSession, messageRequest, receive, runRequest } from "../../src/lib/askPaperLume/session.ts";
 import { jsonLiteral, literal, localDatabase } from "../library-search/local-database.mjs";
 import { envelope } from "../../supabase/functions/ask-paperlume/__tests__/support.ts";
@@ -111,6 +112,7 @@ async function makeExamples({ owner, tester, second, manager }) {
     const { token } = { owner, tester, second, manager }[by];
     const { status, body, sent } = await askInstance(local, { token, request, reply, ...options });
     assert.equal(sent.length, reply === null ? 0 : 1, `${name}: ${sent.length} model calls`);
+    assert.ok(readAskResponse(request, structuredClone(body)).ok, `${name}: the browser would not read this answer`);
     examples.push({ name, about, account: by, model_answer: reply, request, status, response: body });
     return body;
   };
@@ -120,17 +122,19 @@ async function makeExamples({ owner, tester, second, manager }) {
 
   // The conversation, kept the way the browser keeps it.
   let session = createSession();
+  const take = (name, key, request, body) => {
+    const received = receive(begin(session, key, request), key, body);
+    assert.ok(received.taken, `${name}: ${received.reason}`);
+    session = received.session;
+    return body;
+  };
   const talk = async (name, about, text, reply) => {
     const request = ask(session, text);
-    const body = await example(name, about, request, { reply });
-    session = receive(begin(session, request.request_id, request), request.request_id, body).session;
-    return body;
+    return take(name, request.request_id, request, await example(name, about, request, { reply }));
   };
   const again = async (name, about, change) => {
     const request = runRequest(session, change);
-    const body = await example(name, about, request);
-    session = receive(begin(session, name, request), name, body).session;
-    return body;
+    return take(name, name, request, await example(name, about, request));
   };
   await talk("first-search", "A first message becomes a search.", "Find papers about semaglutide and appetite.", { add_concepts: [topic(term("semaglutide")), topic(term("appetite"), term("hunger", "synonym"))] });
   assert.equal(session.last.answer.total, 8);
