@@ -277,6 +277,17 @@ export const ACCOUNT_EXPORT_EXCLUDED_TABLES = [
   // the privacy inventory). Whether a subject-access request must include it is
   // an owner/legal question recorded in the privacy audit, not settled here.
   "ai_provider_usage_events",
+  // PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). `assistant_requests` is what lets
+  // the server run a paid request of Ask PaperLume once and not twice: an id the
+  // browser made up, a keyed hash of the request, how it ended, whether its unit
+  // of the AI quota went back, and when. Excluded under reason (1): it is an
+  // operational record, it holds no words of the user, the hash cannot be turned
+  // back into them, and a row expires after 24 hours. No role has any privilege
+  // on it, so the export (which reads through the user's own session) could not
+  // include it. It IS user-associated data, so this is not an exclusion from
+  // deletion (it cascades with the account, pinned by suite 008) nor from privacy
+  // accounting.
+  "assistant_requests",
 
   // (2) AI-MODEL-SELECTION-001A. The approved-model catalog is global product
   // metadata with no `user_id` — the same rows for every account, authored by

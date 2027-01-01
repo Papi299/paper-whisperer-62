@@ -237,6 +237,14 @@ describe("Automatic resolves to PaperLume's own level, per model and per operati
     }
   });
 
+  it("gives Ask PaperLume the level in Suggest's column, and leaves the other two their own (C66)", async () => {
+    const row = { ...OPUS_56, auto_analyze_reasoning_level: "xhigh", auto_suggest_reasoning_level: "high" };
+    const levels = (["analyze", "suggest", "ask"] as const).map(async (operation) =>
+      levelOf((await resolve(operation, selection("anthropic", "claude-opus-5-6"), { row })).decision),
+    );
+    expect(await Promise.all(levels)).toEqual(["xhigh", "high", "high"]);
+  });
+
   it("resolves by (provider, provider_model), the catalog's UNIQUE key", async () => {
     // Not by id: PaperLume's SYSTEM DEFAULT comes from the GEMINI_MODEL
     // environment and has no catalog id at all, so an id lookup would leave the
@@ -465,9 +473,27 @@ describe("unusable policy metadata degrades to provider_default", () => {
 // ══ 5. Output ceilings ═════════════════════════════════════════════════════
 
 describe("the per-operation output ceiling", () => {
-  it("is 4096 for analyze and 8192 for suggest", () => {
+  it("is 4096 for analyze and 8192 for suggest and ask", () => {
     expect(AI_OPERATION_MAX_OUTPUT_TOKENS.analyze).toBe(4096);
     expect(AI_OPERATION_MAX_OUTPUT_TOKENS.suggest).toBe(8192);
+    expect(AI_OPERATION_MAX_OUTPUT_TOKENS.ask).toBe(8192);
+  });
+
+  it("is for Analyze and Suggest what it was before Ask PaperLume came (C66)", () => {
+    // Low, medium, high, xhigh, max and the provider default, on every model that can be chosen today.
+    const ceilings = (operation: AiOperation, provider: string, providerModel: string) =>
+      [...STAGED_LEVELS.map((level) => ({ kind: "level", level: level as AiReasoningLevel }) as const), { kind: "provider_default" } as const].map(
+        (reasoning) => resolveAiOutputCeiling(operation, { provider, providerModel }, reasoning),
+      );
+    for (const claude of ["claude-sonnet-5-6", "claude-opus-5-6"]) {
+      expect(ceilings("analyze", "anthropic", claude)).toEqual([4096, 4096, 4096, 4096, 8192, 4096]);
+      expect(ceilings("suggest", "anthropic", claude)).toEqual([8192, 8192, 8192, 8192, 8192, 8192]);
+    }
+    expect(ceilings("analyze", "openai", "gpt-6.2-sol")).toEqual([4096, 4096, 4096, 4096, 4096, 4096]);
+    expect(ceilings("suggest", "openai", "gpt-6.2-sol")).toEqual([8192, 8192, 8192, 8192, 8192, 8192]);
+    for (const operation of ["analyze", "suggest"] as const) {
+      expect(ceilings(operation, "google", "gemini-4-hydrogen")).toEqual([32768, 32768, 65536, 65536, 65536, 65536]);
+    }
   });
 
   it("rides on every decision, whatever the reasoning outcome", async () => {
@@ -475,6 +501,7 @@ describe("the per-operation output ceiling", () => {
     for (const [operation, expected] of [
       ["analyze", 4096],
       ["suggest", 8192],
+      ["ask", 8192],
     ] as const) {
       for (const options of [{ row: GEMINI_35 }, { row: null }]) {
         const { decision } = await resolve(operation, sel, options);
@@ -495,14 +522,15 @@ describe("the Claude 5.6 Analyze `max` ceiling (D6)", () => {
   const EXPECTED: Record<AiOperation, Record<string, number>> = {
     analyze: { low: 4096, medium: 4096, high: 4096, xhigh: 4096, max: 8192 },
     suggest: { low: 8192, medium: 8192, high: 8192, xhigh: 8192, max: 8192 },
+    ask: { low: 8192, medium: 8192, high: 8192, xhigh: 8192, max: 8192 },
   };
   const CLAUDE_56 = [
     ["claude-sonnet-5-6", SONNET_56],
     ["claude-opus-5-6", OPUS_56],
   ] as const;
-  const OPERATIONS = ["analyze", "suggest"] as const;
+  const OPERATIONS = ["analyze", "suggest", "ask"] as const;
 
-  it("is 8192, and is the only exception either operation has", () => {
+  it("is 8192, and is the only exception any operation has", () => {
     expect(AI_ANALYZE_MAX_EFFORT_OUTPUT_TOKENS).toBe(8192);
     expect(AI_OUTPUT_CEILING_EXCEPTIONS).toEqual({
       analyze: [
@@ -510,15 +538,17 @@ describe("the Claude 5.6 Analyze `max` ceiling (D6)", () => {
         { provider: "anthropic", providerModel: "claude-opus-5-6", level: "max", maxOutputTokens: 8192 },
       ],
       suggest: [],
+      ask: [],
     });
     // The defaults themselves did not move.
-    expect(AI_OPERATION_MAX_OUTPUT_TOKENS).toEqual({ analyze: 4096, suggest: 8192 });
+    expect(AI_OPERATION_MAX_OUTPUT_TOKENS).toEqual({ analyze: 4096, suggest: 8192, ask: 8192 });
   });
 
   it("is frozen at every level, so nothing at runtime can add or widen a cell", () => {
     expect(Object.isFrozen(AI_OUTPUT_CEILING_EXCEPTIONS)).toBe(true);
     expect(Object.isFrozen(AI_OUTPUT_CEILING_EXCEPTIONS.analyze)).toBe(true);
     expect(Object.isFrozen(AI_OUTPUT_CEILING_EXCEPTIONS.suggest)).toBe(true);
+    expect(Object.isFrozen(AI_OUTPUT_CEILING_EXCEPTIONS.ask)).toBe(true);
     for (const exception of AI_OUTPUT_CEILING_EXCEPTIONS.analyze) {
       expect(Object.isFrozen(exception)).toBe(true);
     }

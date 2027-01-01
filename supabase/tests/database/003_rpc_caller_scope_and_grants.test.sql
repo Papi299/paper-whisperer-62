@@ -2,10 +2,10 @@
 --
 -- Inventories the complete public SECURITY DEFINER surface and pins least-
 -- privilege EXECUTE and caller-identity boundaries:
---   * exactly 39 SECURITY DEFINER functions (31 directly callable + 1 server-
+--   * exactly 41 SECURITY DEFINER functions (32 directly callable + 2 server-
 --     only + 5 trigger-only + 2 internal-only); no unexpected privileged
 --     function or overload; and the authenticated-executable definer set is
---     exactly the 31 directly-callable ones;
+--     exactly the 32 directly-callable ones;
 --   * internal-only helpers, SECURITY DEFINER or INVOKER, reachable by nobody
 --     but their owner (the study-record gate, normalization, quote location,
 --     the section J rule and the value digest included);
@@ -19,9 +19,10 @@
 --     assistant functions (C65) were created in it. They are SECURITY
 --     INVOKER, and their EXECUTE ACL is the same {authenticated}-only posture,
 --     byte-for-byte;
---   * server-only RPCs (SEC-AI-QUOTA-REFUND-AUTHORITY-001, C47): {service_role}
---     EXECUTE only — no PUBLIC / anon / authenticated; owner retained; and
---     service_role executes NO other SECURITY DEFINER function in public;
+--   * server-only RPCs (SEC-AI-QUOTA-REFUND-AUTHORITY-001, C47, and C66):
+--     {service_role} EXECUTE only — no PUBLIC / anon / authenticated; owner
+--     retained; and service_role executes NO other SECURITY DEFINER function in
+--     public;
 --   * trigger-only functions: not client-executable and not service_role-
 --     executable; owner retained;
 --   * caller identity: null-auth and mismatched caller rejected, valid caller
@@ -161,7 +162,12 @@ CREATE FUNCTION pg_temp.client_rpcs() RETURNS SETOF text LANGUAGE sql AS $hlp$
     -- body. Their contracts are owned by 033_evidence_field_review_rebase.test.sql.
     'public.evidence_save_changes(uuid,integer,jsonb,uuid)',
     'public.evidence_review_fields(uuid,integer,uuid,integer,text,text,uuid)',
-    'public.evidence_rebase_source(uuid,uuid,integer,text,uuid)'
+    'public.evidence_rebase_source(uuid,uuid,integer,text,uuid)',
+    -- PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). Takes one paid request of the
+    -- assistant, and with it one unit of the caller's own AI quota. It derives the
+    -- caller from auth.uid(), takes no user id, and asks can_use_assistant_pilot()
+    -- first. Its behaviour is owned by 042_assistant_requests.test.sql.
+    'public.claim_assistant_request(uuid,text)'
   ]);
 $hlp$;
 
@@ -196,9 +202,13 @@ $hlp$;
 -- the platform secret key (service_role) and a user id they authenticated, so
 -- the required posture is the inverse of a client RPC's: service_role only, and
 -- no browser role — not even authenticated.
+-- PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66) added settle_assistant_request for
+-- the same reason: it gives a unit back when a request brought no answer, and a
+-- browser that could say so itself would never use up its quota.
 CREATE FUNCTION pg_temp.server_rpcs() RETURNS SETOF text LANGUAGE sql AS $hlp$
   SELECT unnest(ARRAY[
-    'public.refund_ai_quota(uuid)'
+    'public.refund_ai_quota(uuid)',
+    'public.settle_assistant_request(uuid,uuid,text)'
   ]);
 $hlp$;
 
@@ -278,9 +288,9 @@ INSERT INTO public.tags (id, user_id, name) VALUES
   ('a0000000-0000-0000-0000-0000000000a3','aa000000-0000-0000-0000-000000000001','Tag A'),
   ('b0000000-0000-0000-0000-0000000000b3','bb000000-0000-0000-0000-000000000002','Tag B');
 
-SELECT plan(381);
+SELECT plan(395);
 
--- ══ 1. Inventory: exactly 39 SECURITY DEFINER functions, none unexpected ═════
+-- ══ 1. Inventory: exactly 41 SECURITY DEFINER functions, none unexpected ═════
 -- 20 before AUTHOR-IDENTITY-RESOLUTION-001C, which added six client RPCs, two
 -- internal helpers and one trigger function; 31 after AI-MODEL-SELECTION-001A
 -- added set_current_user_ai_model and clear_current_user_ai_model; 33 after
@@ -324,12 +334,15 @@ SELECT plan(381);
 -- EVIDENCE-RECORDS-001A3 then added save_changes, review_fields and
 -- rebase_source: 39 definer functions, 31 directly callable. Its three helpers
 -- are SECURITY INVOKER, classified in internal_fns(), not counted here.
+-- PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66) then added claim_assistant_request
+-- and settle_assistant_request, because no role has a grant on the table they
+-- write: 41 definer functions, 32 directly callable and 2 server-only.
 -- The count is deliberately exact: a new definer function that nobody registered
 -- here is the single easiest way to widen the privileged surface unnoticed.
 SELECT is(
   (SELECT count(*)::int FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
    WHERE n.nspname='public' AND p.prosecdef),
-  39, 'exactly 39 SECURITY DEFINER functions in public');
+  41, 'exactly 41 SECURITY DEFINER functions in public');
 SELECT is(
   (SELECT count(*)::int FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
    WHERE n.nspname='public' AND p.prosecdef
@@ -372,7 +385,9 @@ SELECT is(
        'public.evidence_delete_study(uuid,integer,uuid)'::regprocedure,
        'public.evidence_save_changes(uuid,integer,jsonb,uuid)'::regprocedure,
        'public.evidence_review_fields(uuid,integer,uuid,integer,text,text,uuid)'::regprocedure,
-       'public.evidence_rebase_source(uuid,uuid,integer,text,uuid)'::regprocedure
+       'public.evidence_rebase_source(uuid,uuid,integer,text,uuid)'::regprocedure,
+       'public.claim_assistant_request(uuid,text)'::regprocedure,
+       'public.settle_assistant_request(uuid,uuid,text)'::regprocedure
      )),
   0, 'no unexpected/unclassified SECURITY DEFINER function or overload in public');
 -- The classification, stated as a set rather than implied by the two counts:
@@ -380,14 +395,15 @@ SELECT is(
 -- This is the set the Security Advisor's
 -- authenticated_security_definer_function_executable lint reports (27 after
 -- C49; 25 once C52 is applied; 24 once C53 is applied; 28 once
--- EVIDENCE-RECORDS-001A2 is applied; 31 once EVIDENCE-RECORDS-001A3 is applied).
+-- EVIDENCE-RECORDS-001A2 is applied; 31 once EVIDENCE-RECORDS-001A3 is applied;
+-- 32 once C66 is applied).
 SELECT is(
   (SELECT coalesce(string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text), '')
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public' AND p.prosecdef
       AND has_function_privilege('authenticated', p.oid, 'EXECUTE')),
   (SELECT string_agg(sig::regprocedure::text, ',' ORDER BY sig::regprocedure::text) FROM pg_temp.client_rpcs() sig),
-  'the authenticated-executable SECURITY DEFINER functions are exactly the 31 directly-callable RPCs');
+  'the authenticated-executable SECURITY DEFINER functions are exactly the 32 directly-callable RPCs');
 
 -- ══ 1b. The directly-callable SECURITY INVOKER RPCs (C49, C52, C53, C65) ════
 -- Same EXECUTE matrix as a client RPC, pinned byte-for-byte on the ACL itself
@@ -412,7 +428,7 @@ SELECT ok(
      FROM pg_proc p WHERE p.oid = sig::regprocedure),
   'directly-callable INVOKER RPC owner (postgres) retained with EXECUTE: ' || sig) FROM pg_temp.invoker_rpcs() sig;
 
--- ══ 2. EXECUTE matrix over the 31 directly-callable RPCs ═════════════════════
+-- ══ 2. EXECUTE matrix over the 32 directly-callable RPCs ═════════════════════
 SELECT ok(NOT has_function_privilege('anon', sig::regprocedure, 'EXECUTE'),
   'anon cannot execute ' || sig) FROM pg_temp.client_rpcs() sig;
 SELECT ok(NOT EXISTS (
@@ -461,7 +477,7 @@ SELECT ok(has_function_privilege(
     sig::regprocedure, 'EXECUTE'),
   'internal-only owner execution preserved: ' || sig) FROM pg_temp.internal_fns() sig;
 
--- ══ 3b. Directly-callable RPCs: owner execution preserved (all 31) ═══════════
+-- ══ 3b. Directly-callable RPCs: owner execution preserved (all 32) ═══════════
 -- Completes the EXECUTE matrix: for every direct RPC the defining owner retains
 -- EXECUTE (owner true; authenticated true above; PUBLIC/anon/service_role false).
 SELECT ok(
@@ -473,7 +489,7 @@ SELECT ok(
 
 -- ══ 3d. Server-only RPCs: service_role only; no browser role; owner kept ═════
 -- The inverse of the client matrix above. authenticated is judged by name
--- because it is the role that held this grant until C47 — and the one a
+-- because it is the role that held the refund's grant until C47 — and the one a
 -- well-meaning "make it callable again" re-grant would restore.
 SELECT ok(NOT has_function_privilege('authenticated', sig::regprocedure, 'EXECUTE'),
   'server-only not authenticated-executable: ' || sig) FROM pg_temp.server_rpcs() sig;
@@ -496,12 +512,12 @@ SELECT ok(has_function_privilege(
 -- An allowlist, every grantee judged: nobody but the owner and service_role.
 SELECT is(
   (SELECT coalesce(string_agg(a.grantee::regrole::text, ',' ORDER BY a.grantee::regrole::text), '')
-     FROM pg_temp.server_rpcs() sig, pg_proc p,
+     FROM pg_proc p,
           aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
     WHERE p.oid = sig::regprocedure AND a.privilege_type = 'EXECUTE'
       AND a.grantee <> p.proowner),
   'service_role',
-  'server-only RPCs are executable by the owner and service_role, and nobody else');
+  'server-only is executable by the owner and service_role, and nobody else: ' || sig) FROM pg_temp.server_rpcs() sig;
 -- The server role reaches exactly the server-only set among definer functions.
 -- A service_role grant on any other one would re-open the pre-20260802025704
 -- drift this suite exists to keep closed.
@@ -717,7 +733,7 @@ SELECT is(
    'search_papers','search_papers_short','filter_papers_by_keywords','get_keyword_options',
    'safe_bulk_insert_papers','set_paper_tags','set_paper_projects','bulk_set_paper_tags',
    'bulk_set_paper_projects','consume_ai_quota','refund_ai_quota','get_ai_quota_status','merge_exact_duplicates',
-   'can_use_assistant_pilot','search_library_structured'
+   'can_use_assistant_pilot','search_library_structured','claim_assistant_request','settle_assistant_request'
   ]) nm;
 
 -- ══ 11. Table-privilege inventory: the attachment lifecycle boundary ════════

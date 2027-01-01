@@ -36,6 +36,7 @@ import {
   ANALYZE_JSON_SCHEMA,
   ANALYZE_SYSTEM_INSTRUCTION,
 } from "../../analyze-paper/prompt.ts";
+import { PROPOSAL_SCHEMA } from "../../ask-paperlume/proposal.ts";
 import { SUGGEST_JSON_SCHEMA } from "../../suggest-paper-organization/prompt.ts";
 import { parseSuggestionsResponse } from "../../suggest-paper-organization/parse.ts";
 import {
@@ -153,6 +154,7 @@ const UNSUPPORTED_KEYWORDS = [
 describe.each([
   ["analyze", ANALYZE_JSON_SCHEMA],
   ["suggest", SUGGEST_JSON_SCHEMA],
+  ["ask", PROPOSAL_SCHEMA],
 ])("%s schema — expressible in both providers' dialects", (_name, wrapper) => {
   const subSchemas = everySubSchema(wrapper.schema as Schema);
 

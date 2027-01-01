@@ -38,7 +38,6 @@ import {
 import {
   formatReasoningPolicyLog,
   resolveAiReasoningPolicy,
-  type AiOperation,
 } from "../aiReasoningPolicy.ts";
 import {
   generateWithRegisteredAiProvider,
@@ -50,6 +49,8 @@ import { buildAnalyzeGenerationRequest } from "../../analyze-paper/prompt.ts";
 import { buildSuggestGenerationRequest } from "../../suggest-paper-organization/prompt.ts";
 
 const USER_ID = "11111111-2222-4333-8444-555555555555";
+/** The operations this suite runs from end to end. Ask PaperLume has suites of its own. */
+type AiOperation = "analyze" | "suggest";
 const OCCURRED_AT = new Date("2026-10-01T12:00:00Z");
 
 const STAGING_MIGRATION = readFileSync(

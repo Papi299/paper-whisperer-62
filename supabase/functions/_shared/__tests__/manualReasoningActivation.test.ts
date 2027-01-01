@@ -29,7 +29,6 @@ import {
 import {
   formatReasoningPolicyLog,
   resolveAiReasoningPolicy,
-  type AiOperation,
 } from "../aiReasoningPolicy.ts";
 import {
   generateWithRegisteredAiProvider,
@@ -41,6 +40,8 @@ import { buildAnalyzeGenerationRequest } from "../../analyze-paper/prompt.ts";
 import { buildSuggestGenerationRequest } from "../../suggest-paper-organization/prompt.ts";
 
 const USER_ID = "11111111-2222-4333-8444-555555555555";
+/** The operations this suite runs from end to end. Ask PaperLume has suites of its own. */
+type AiOperation = "analyze" | "suggest";
 
 // ── The catalog after 20260919075655, row for row ──────────────────────────
 // Fixture data mirroring the migration's own verify tuple. The runtime reads

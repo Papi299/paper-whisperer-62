@@ -119,12 +119,13 @@ export interface GuardLayout {
  * What this repository ships to a browser. `index.html` loads `src/main.tsx`,
  * the extension build starts from `extension/popup.html`, and Vite copies
  * `public/` as it is. A new page or directory that ships has to be added here.
- * `_shared/librarySearch` is the one folder of Edge code the browser imports as
- * well (`src/lib/librarySearch`). Build scripts, all other Edge Functions, e2e
- * tests and build output live elsewhere and are not browser source.
+ * `_shared/librarySearch` and `_shared/askPaperLume` are the two folders of Edge
+ * code the browser imports as well (`src/lib/librarySearch`, `src/lib/askPaperLume`).
+ * Build scripts, all other Edge Functions, e2e tests and build output live elsewhere
+ * and are not browser source.
  */
 export const REPOSITORY_LAYOUT: GuardLayout = {
-  sourceRoots: ["src", "extension", "supabase/functions/_shared/librarySearch"],
+  sourceRoots: ["src", "extension", "supabase/functions/_shared/librarySearch", "supabase/functions/_shared/askPaperLume"],
   staticRoots: ["public"],
   htmlPages: ["index.html"],
 };

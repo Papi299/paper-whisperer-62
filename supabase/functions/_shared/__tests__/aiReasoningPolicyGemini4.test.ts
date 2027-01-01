@@ -40,9 +40,9 @@ const HYDROGEN_ROW = {
 };
 
 const ALL_LEVELS: AiReasoningLevel[] = ["minimal", "off", "none", "low", "medium", "high", "xhigh", "max"];
-const OPERATIONS: AiOperation[] = ["analyze", "suggest"];
+const OPERATIONS: AiOperation[] = ["analyze", "suggest", "ask"];
 
-/** The decision, written out by hand: model → level → ceiling (same on both operations). */
+/** The decision, written out by hand: model → level → ceiling (same on every operation). */
 const ORACLE: Record<string, Record<AiReasoningLevel | "provider_default", number>> = {
   "gemini-helium": {
     minimal: 32768,
@@ -126,10 +126,12 @@ describe("the Gemini 4 ceiling table", () => {
     expect(AI_GEMINI_4_OUTPUT_CEILINGS).toEqual({
       analyze: { minimal: 32768, low: 32768, medium: 32768, high: 65536, xhigh: 65536, provider_default: 65536 },
       suggest: { minimal: 32768, low: 32768, medium: 32768, high: 65536, xhigh: 65536, provider_default: 65536 },
+      ask: { minimal: 32768, low: 32768, medium: 32768, high: 65536, xhigh: 65536, provider_default: 65536 },
     });
     expect(Object.isFrozen(AI_GEMINI_4_OUTPUT_CEILINGS)).toBe(true);
     expect(Object.isFrozen(AI_GEMINI_4_OUTPUT_CEILINGS.analyze)).toBe(true);
     expect(Object.isFrozen(AI_GEMINI_4_OUTPUT_CEILINGS.suggest)).toBe(true);
+    expect(Object.isFrozen(AI_GEMINI_4_OUTPUT_CEILINGS.ask)).toBe(true);
   });
 
   it("never exceeds Google's single-request cap and never drops below 32,768", () => {
@@ -194,6 +196,7 @@ describe("resolveAiReasoningPolicy on the staged rows", () => {
     ["gemini-helium", HELIUM_ROW, "suggest", "medium", 32768],
     ["gemini-4-hydrogen", HYDROGEN_ROW, "analyze", "low", 32768],
     ["gemini-4-hydrogen", HYDROGEN_ROW, "suggest", "medium", 32768],
+    ["gemini-4-hydrogen", HYDROGEN_ROW, "ask", "medium", 32768],
   ] as const)("runs %s %s at Automatic %s with a %d ceiling", async (model, row, operation, level, ceiling) => {
     const { decision, warns } = await decide(operation, selection(model), row);
     expect(decision).toEqual({
