@@ -265,6 +265,66 @@ describe("the years of a message", () => {
     for (const message of ["change the end year to 2024", "the end should be 2024"]) expect(outcomes(message, [2016, 2024], [2024, null], [2016, null], [2024, 2024])).toEqual([message, "change", "refused", "refused", "refused"]);
   });
 
+  it("have ends that change one by one", () => {
+    const outcomes = (message: string, old: Ends, ...ends: Ends[]) => [message, ...ends.map(([a, b]) => kindOf(message, from(old), years(a, b)))];
+    // The other end stays, also when this one is replaced, and whatever comes "as well".
+    for (const message of ["start in 2010 instead", "let it begin in 2010 instead of 2005", "change the lower limit to 2010", "make 2010 the first year instead"]) expect(outcomes(message, [2005, 2018], [2010, 2018], [2010, null], [null, 2018], [2005, 2010])).toEqual([message, "change", "refused", "refused", "refused"]);
+    for (const message of ["end in 2015 instead", "stop at 2015 rather than 2018", "cap it at 2015", "make 2015 the last year"]) expect(outcomes(message, [2005, 2018], [2005, 2015], [null, 2015], [2005, null], [2015, 2018])).toEqual([message, "change", "refused", "refused", "refused"]);
+    for (const message of ["an upper limit of 2019 as well", "also stop at 2019", "2019 as the last year too"]) expect(outcomes(message, [2012, null], [2012, 2019], [null, 2019], [2019, null])).toEqual([message, "change", "refused", "refused"]);
+    for (const message of ["also nothing before 2015", "nothing before 2015 as well"]) expect(outcomes(message, [2010, 2020], [2015, 2020], [2015, null], [null, 2014])).toEqual([message, "change", "refused", "refused"]);
+  });
+
+  it.each([
+    ...["remove", "delete", "drop", "skip", "ignore", "disregard", "forget", "forget about", "lift", "take away", "get rid of", "clear", "reset", "don't cap", "don't limit", "don't set"].map((order) => `${order} the END`),
+    ...["no END", "without an END", "without any END", "leave the END open", "the END is open", "the END can be open", "the END stays open", "the END doesn't matter", "the END is not important", "the END is irrelevant", "the END is unimportant"],
+  ])("have ends that can be taken away one by one: %s", (shape) => {
+    const old = from([2005, 2018]);
+    const [noEnd, noStart]: readonly Ends[] = [[2005, null], [null, 2018]];
+    for (const [end, right, other] of [...["upper limit", "final year", "end date"].map((end) => [end, noEnd, noStart] as const), ...["lower bound", "first year", "start year"].map((end) => [end, noStart, noEnd] as const)]) {
+      const message = shape.replace("END", end);
+      expectOnly(message, old, [years(...right)], [years(...other), { remove_limits: ["years"] }, years(2005, 2020), add(R("sleep"))]);
+      // While the other one changes, and is named when it stays.
+      const both = `${right[1] === null ? "start in 2010" : "end in 2015"} and ${message}`;
+      const [changed, left]: readonly Ends[] = right[1] === null ? [[2010, null], [2010, 2018]] : [[null, 2015], [2005, 2015]];
+      expectOnly(both, old, [years(...changed)], [years(...left), years(...right)]);
+      expect([both, (missingIn(both, old, years(...left)) as string[]).some((words) => words.includes(end))]).toEqual([both, true]);
+    }
+  });
+  it.each([
+    ...["lower limit", "lower bound", "lower end", "bottom limit", "bottom end", "first year", "earliest year", "start", "start year", "start date", "beginning"].map((end) => ["from", end] as const),
+    ...["upper limit", "upper bound", "upper end", "top limit", "top end", "final year", "latest year", "end", "end year", "end date"].map((end) => ["to", end] as const),
+  ])("have ends with many names: %s is the %s", (which, end) => {
+    const [right, other]: readonly Ends[] = which === "from" ? [[null, 2018], [2005, null]] : [[2005, null], [null, 2018]];
+    for (const message of [`drop the ${end}`, `no ${end} please`, `remove my ${end}`, `the ${end} does not matter`]) expectOnly(message, from([2005, 2018]), [years(...right)], [years(...other), { remove_limits: ["years"] }]);
+  });
+  it("are shown first when \"the last year\" can be the end of a limit or the year that has just gone", () => {
+    expectOnly("remove the last year", from([2005, 2018]), [], [years(2005, null), years(2005, 2017), { remove_limits: ["years"] }]);
+  });
+
+  it.each(["forget the years", "drop the dates", "clear all years", "ignore the year", "forget the years please"])("can all be taken away, and nothing else says so: %s", (order) => {
+    const state = searchFrom(...topics, years(2018, 2024));
+    for (const reason of ["because there are too few", "since I need more", "as they are too few"]) expectOnly(`${order} ${reason}`, state, [{ remove_limits: ["years"] }], [years(2018, null), add(R("sleep"))]);
+    for (const message of [`${order}, just RCTs now`, `${order} and show only RCTs`]) {
+      expectOnly(message, state, [all(design(RCT), { remove_limits: ["years"] })], [design(RCT), { remove_limits: ["years"] }]);
+      expect(missingIn(message, state, design(RCT))).toEqual([order.replace(" please", "")]);
+    }
+    expectOnly(`${order} before 2020`, state, order.startsWith("clear") ? [] : [years(2020, 2024)], [{ remove_limits: ["years"] }]);
+  });
+
+  it("are asked for beside what is only permitted", () => {
+    const state = searchFrom(add(R("sleep"), X("reviews")));
+    const back = { remove_concepts: [state.plan.concepts.find(({ role }) => role === "exclude")!.ref] };
+    for (const message of ["do not exclude reviews, and start in 2015", "do not exclude reviews and cap it at 2015", "don't leave out reviews, and nothing before 2015"]) {
+      const limit = message.includes("cap") ? years(null, 2015) : years(2015, null);
+      expectOnly(message, state, [all(back, limit)], [back, limit, all(back, years(2016, 2020))]);
+    }
+    // And "too" or "instead" behind the one says nothing of the other.
+    expectOnly("since 2010, but pain is fine too", from([2005, 2018]), [years(2010, 2018)], [years(2005, 2018), years(2010, null)]);
+    expectOnly("end in 2015 instead, and case reports are fine", searchFrom(...topics, years(2005, 2018), design(RCT)), [all(years(2005, 2015), design(RCT, "case_report"))], [years(2005, 2015), all(years(2005, 2015), design("case_report"))]);
+    // A "don't" belongs to what stands behind it.
+    expectOnly("papers on pain but don't cap the end", from([2005, 2018]), [all(add(R("pain")), years(2005, null))], [add(R("pain")), all(add(X("pain")), years(2005, null))]);
+  });
+
   it("can be said as a condition, or as an order to cut", () => {
     for (const message of ["I don't mind older papers as long as they're after 2009", "older papers are not a problem provided they are after 2009", "cut everything before 2010", "no further back than 2010"]) expect([message, ...[years(2010, null), years(null, 2009), years(2009, null), { remove_limits: ["years"] }].map((answer) => kindOf(message, from([2015, null]), answer))]).toEqual([message, "change", "refused", "refused", "refused"]);
     // Aspirin cuts a risk, and leaves nothing out.
@@ -399,6 +459,12 @@ describe("the study design of a message", () => {
     }
   });
 
+  it.each(["cap it at 2010 and reviews only", "upper limit of 2010 and reviews only because there are too many", "stroke up to 2010 and reviews only, thanks"])("is asked for with an \"only\" behind it, whatever stands before: %s", (message) => {
+    const [state, limit] = [searchFrom(add(R("sleep"))), message.startsWith("stroke") ? all(years(null, 2010), add(R("stroke"))) : years(null, 2010)];
+    expectOnly(message, state, [all(limit, design("review"))], [limit, design("review")]);
+    expect(missingIn(message, state, limit)).toEqual(["reviews"]);
+  });
+
   it("is asked for, and not only named", () => {
     // A word on the way needs no limit, and a topic can have it instead.
     for (const [message, ...topics] of [["peer reviews of grant applications", "grant applications"], ["the trials registry and its use", "trials registry"], ["adherence to guidelines", "adherence", "guidelines"], ["randomized trials of semaglutide", "randomized trials", "semaglutide"]]) expect([message, kindOf(message, searchFrom(), add(...topics.map((text) => R(text))))]).toEqual([message, "change"]);
@@ -472,6 +538,21 @@ describe("the study design of a message", () => {
       expectOnly(message, without, [back], [{ replace_concepts: [{ ref: "c3", ...R(a) }] }, all(back, add(R(a))), all(back, design(kind)), years(2020, null), all(back, years(2020, null)), all(back, author("Smith"))]);
     }
   });
+  it("is asked for in the place of what is left out", () => {
+    const S = searchFrom(add(R("semaglutide")));
+    for (const message of ["nothing after 2011, and RCTs only", "nothing after 2011 and RCTs only", "nothing after 2011 and RCTs only because there are too many"]) expectOnly(message, S, [all(design(RCT), years(null, 2011))], [years(null, 2011), design(RCT), all(add(X("RCTs")), years(null, 2011))]);
+  });
+  it.each(["A are fine too", "A are ok", "A are okay", "A are allowed", "A are also welcome", "A are alright", "A can stay", "A may remain", "A could be there", "A might appear", "A are fine too, no need to leave them out", "A are welcome, so there is no need to filter them out", "no need to take those out: A are fine"])("is not asked for when it is only welcome: %s", (shape) => {
+    for (const [a, kind] of [["reviews", "review"], ["case reports", "case_report"]] as const) {
+      const message = `Papers on semaglutide. ${shape.replace(/\bA\b/, a)}`;
+      // Nothing keeps it out of a search without a limit, and no paper has to be one.
+      expectOnly(message, searchFrom(), [add(R("semaglutide"))], [all(add(R("semaglutide")), design(kind)), add(R("semaglutide"), R(a)), add(R("semaglutide"), X(a))]);
+      // A limit to another one is made wider.
+      expectOnly(shape.replace(/\bA\b/, a), searchFrom(add(R("semaglutide")), design(RCT)), [design(RCT, kind)], [years(2020, null), add(X(a))]);
+    }
+    // Who also asks for it wants it.
+    expectOnly("Only reviews. Reviews are fine", searchFrom(add(R("semaglutide"))), [design("review")], [years(2020, null)]);
+  });
   it("comes back only if no limit keeps it out, and is asked for with an \"only\"", () => {
     const back: Row = { remove_concepts: ["c3"] };
     const limited = searchFrom(add(R("semaglutide")), add(X("reviews")), design(RCT));
@@ -493,6 +574,50 @@ describe("each thing that a message leaves out", () => {
   const state = searchFrom(add(R("breast cancer"), R("tamoxifen")));
   const SETS = [["reviews", "case reports", "editorials"], ["ER+", "HER2+", "PR+"], ["surgery", "chemotherapy", "radiotherapy"], ["pregnancy", "stroke", "type 1 diabetes"], ["letters", "conference abstracts", "sleep apnea"]] as const;
   const put = (shape: string, set: readonly string[]) => shape.replace(/\b[ABC]\b/g, (letter) => set["ABC".indexOf(letter)]);
+
+  it.each([
+    ...["leave", "take", "filter", "throw", "screen"].flatMap((word) => [`${word} out A and ${word} out B`, `please ${word} out A, and ${word} out B`]),
+    ...["leave out A, and B should be excluded", "without A, and B should stay out", "no A, and B is not needed", "nothing on A, and B must be left out"],
+  ])("is counted also when it is said again: %s", (shape) => {
+    for (const set of [SETS[0], SETS[2], SETS[3]]) {
+      const [a, b] = set;
+      expectOnly(put(shape, set), state, [add(X(a), X(b))], [add(X(a)), add(X(b)), add(X(a), R(b)), add(R(a), X(b))]);
+    }
+  });
+  it.each(["A stays out", "A stay out", "A should stay out", "A must remain out", "A remains out", "A remain out"])("can also stay out: %s", (shape) => {
+    for (const a of ["surgery", "children"]) expectOnly(shape.replace("A", a), state, [add(X(a))], [add(R(a)), years(2020, null)]);
+  });
+  it.each(["should be", "must be", "can be", "is to be", "is", "has to be", "needs to be"])("is only the last part of \"B, and A %s excluded\"", (verb) => {
+    for (const before of ["I want stroke", "papers on stroke", "show me stroke", "only stroke"]) expectOnly(`${before}, and surgery ${verb} excluded`, state, [add(R("stroke"), X("surgery"))], [add(X("stroke"), X("surgery")), add(R("stroke")), add(R("stroke"), R("surgery"))]);
+    expectOnly(`nothing before 2018, and surgery ${verb} excluded`, state, [all(add(X("surgery")), years(2018, null))], [all(add(R("surgery")), years(2018, null)), add(X("surgery")), years(2018, null)]);
+    // A list has more commas, or none.
+    expectOnly(`stroke, pain, and surgery ${verb} excluded`, state, [add(X("stroke"), X("pain"), X("surgery"))], [add(R("stroke"), X("pain"), X("surgery")), add(X("surgery"))]);
+  });
+
+  describe("when it is left out already", () => {
+    const S = searchFrom(add(R("sleep"), X("stroke")));
+    const back = { remove_concepts: [S.plan.concepts.find(({ role }) => role === "exclude")!.ref] };
+    it.each(["only stroke", "I want stroke", "papers on stroke", "show me stroke"])("goes when it is asked for: %s", (message) => {
+      expectOnly(message, S, [{ ...back, ...add(R("stroke")) }], [add(R("pain"))]);
+      expectOnly(`${message}, nothing before 2018`, S, [{ ...back, ...add(R("stroke")), ...years(2018, null) }], [years(2018, null)]);
+      expect(judge(`${message}, nothing before 2018`, S, years(2018, null))).toMatchObject({ kind: "refused", reason: "direction_unclear", names: ["stroke"] });
+    });
+    it.each(["do not exclude stroke", "stroke is fine", "stroke is also welcome", "stroke can stay", "stroke may come back", "papers on stroke may come back", "don't leave out stroke"])("goes, and is not asked for, when it may come back: %s", (message) => {
+      expectOnly(message, S, [back], [{ ...back, ...add(R("stroke")) }]);
+      expectOnly(`${message}, but exclude surgery`, S, [{ ...back, ...add(X("surgery")) }], [add(X("surgery")), back]);
+      expect(judge(`${message}, but exclude surgery`, S, add(X("surgery")))).toMatchObject({ kind: "refused", reason: "direction_unclear", names: ["stroke"] });
+    });
+    it.each(["leave out", "filter out", "throw out", "screen out", "hide", "skip", "ignore", "disregard", "stop showing", "stop showing me", "stop listing", "stop giving us", "stop including"])("stays when it is left out again: %s", (order) => {
+      for (const object of ["stroke", "papers on stroke", "all the stroke"]) expect([order, object, kindOf(`${order} ${object}`, S, back)]).toEqual([order, object, "refused"]);
+      expectOnly(`${order} stroke and surgery`, S, [add(X("surgery"))], [back, { ...back, ...add(X("surgery")) }]);
+    });
+    it.each(["I excluded", "we excluded", "we have excluded", "I've already excluded", "we have already excluded", "we already excluded", "the exclusion of", "keep excluding", "still without"])("may be told: %s stroke", (words) => {
+      expectOnly(`${words} stroke, now only since 2018`, S, [years(2018, null)], [{ ...back, ...years(2018, null) }, { ...years(2018, null), ...add(R("stroke")) }]);
+    });
+    it("may be spoken of as what it is", () => {
+      for (const words of ["the stroke exclusion can stay", "the stroke exclusion is fine", "stroke stays out"]) expectOnly(`${words}, but only since 2018`, S, [years(2018, null)], [{ ...years(2018, null), ...add(R("stroke")) }]);
+    });
+  });
 
   it.each(["exclude A", "no A please", "leave A out", "I don't want A", "A excluded", "exclude A and B", "no A or B", "no A, no B", "neither A nor B", "not A or B", "exclude A as well as B", "leave out A & B", "exclude A, B and C", "without A, B, or C", "A, B and C excluded", "please exclude:\n- A\n- B\n- C"])("is left out, and nothing else: %s", (shape) => {
     for (const [s, set] of SETS.entries()) {
@@ -701,7 +826,77 @@ describe("an order", () => {
 
 // ── Ages, notes, names, and years without a clear meaning ──────────────────
 
+describe("a limit that is there", () => {
+  const ADULTS: Row = { set_indexed_age: [{ rule: "require_adult" }] };
+  const before = searchFrom(add(R("sleep"), R("obesity")), all(design(RCT), years(2000, 2010), author("Smith"), ADULTS));
+  const gone = (...kinds: string[]): Row => ({ remove_limits: kinds });
+  const stroke = add(R("stroke"));
+  const LIMITS = { years: ["years", "dates", "year limit"], study_design: ["trials", "study type", "limit to trials"], authors: ["author", "Smith limit"], indexed_age: ["adults", "age group", "age limit"] } as const;
+
+  it.each(["keep the A", "but keep the A", "don't change the A", "do not touch the A", "don't remove the A", "leave the A as they are", "the A should stay", "the A stay", "same A", "with the same A"])("stays when the message says so, whatever else it asks for: %s", (way) => {
+    for (const [kind, names] of Object.entries(LIMITS)) for (const name of names) for (const ask of ["also papers on stroke", "include all papers on stroke", "add stroke"]) {
+      const message = `${ask}, ${way.replace("A", name)}`;
+      // "The age group should stay" and "don't change the trials" can be read as one thing more that is asked for or left out.
+      if (judge(message, before, stroke).kind !== "change") expect([message, missingIn(message, before, stroke)]).toEqual([message, [expect.stringMatching(/^(?:trials|(?:age )?group(?: should stay)?)$/)]]);
+      expect([message, kindOf(message, before, all(stroke, gone(kind)))]).toEqual([message, "refused"]);
+    }
+  });
+
+  it("keeps both ends of the years then, unless the message opens one or has a year", () => {
+    const reviews = design("systematic_review");
+    for (const way of ["same years", "for the same years", "keep the years", "the years stay as they are", "years unchanged", "in the same time frame"]) {
+      expectOnly(`systematic reviews instead, ${way}`, before, [reviews], [all(reviews, gone("years")), all(reviews, years(2000, null)), all(reviews, years(2005, 2010))]);
+      expectOnly(`new search: stroke, ${way}`, before, [{ start_over: [true], ...all(stroke, years(2000, 2010)) }].map((row) => ({ ...row, start_over: true })), [{ start_over: true, ...stroke }]);
+    }
+    expectOnly("keep the years, but drop the upper limit", before, [years(2000, null)], [years(null, 2010), gone("years")]);
+    expectOnly("keep the years from 2005 on", before, [years(2005, 2010)], [years(2005, null)]);
+    // "Instead" belongs to the reviews, so the last year stays.
+    expectOnly("reviews instead of trials, since 2005", before, [all(design("review"), years(2005, 2010))], [all(design("review"), years(2005, null))]);
+  });
+
+  it.each(["don't", "do not", "never", "no need to"])("is not ordered away by what follows a \"%s\"", (no) => {
+    const state = searchFrom(add(R("sleep"), X("insomnia")), years(2000, 2010));
+    const back = { remove_concepts: [state.plan.concepts.find(({ role }) => role === "exclude")!.ref] };
+    for (const [order, wrong] of [["remove the years", gone("years")], ["drop the upper limit", years(2000, null)], ["drop the start year", years(null, 2010)], ["lift the year limit", gone("years")], ["remove the exclusions", back]] as const) {
+      expectOnly(`add stroke, ${no} ${order}`, state, [stroke], [all(stroke, wrong)]);
+      expectOnly(`add stroke, ${order}`, state, [all(stroke, wrong)], [stroke]);
+    }
+  });
+
+  it("keeps each of its names", () => {
+    for (const message of ["keep Smith and add Jones", "also papers by Jones", "papers by Jones too", "add Jones"]) expectOnly(message, before, [author("Smith", "Jones")], [author("Jones"), gone("authors")]);
+    for (const message of ["papers by Jones instead", "only papers by Jones"]) expectOnly(message, before, [author("Jones")], [gone("authors")]);
+    for (const message of ["Jones instead of Smith", "add Jones and remove Smith"]) expectOnly(message, before, [author("Jones")], []);
+    expectOnly("also papers in Lancet", searchFrom(add(R("sleep")), { set_journals: [{ names: ["Gut"] }] }), [{ set_journals: [{ names: ["Gut", "Lancet"] }] }], [{ set_journals: [{ names: ["Lancet"] }] }]);
+  });
+
+  it("does not go because something else is left out, permitted or added", () => {
+    for (const message of ["only Smith, no stroke", "the Smith papers without stroke", "Smith's papers on obesity, exclude stroke"]) expectOnly(message, before, [add(X("stroke"))], [all(add(X("stroke")), gone("authors"))]);
+    expectOnly("the first year is 2005 but no stroke", before, [all(years(2005, 2010), add(X("stroke")))], [all(years(2005, 2010), add(X("stroke")), gone("study_design"))]);
+    // "The upper limit" is an end of the years.
+    expectOnly("drop the upper limit", before, [years(2000, null)], [all(years(2000, null), gone("study_design")), all(years(2000, null), gone("authors"))]);
+    expectOnly("exclude reviews and upper limit of 2008", before, [all(add(X("reviews")), years(2000, 2008))], [all(add(X("reviews")), years(2000, 2008), gone("study_design"))]);
+    // Whoever permits or adds one design does not ask for all of them.
+    for (const message of ["case reports are fine", "also case reports", "include case reports too"]) expectOnly(message, before, [design(RCT, "case_report")], [gone("study_design"), design("case_report")]);
+    expect(["trials are fine", "do not exclude trials"].map((message) => kindOf(`${message}, add stroke`, before, all(stroke, gone("study_design"))))).toEqual(["refused", "refused"]);
+    for (const message of ["exclude reviews, but keep the limits", "exclude reviews but leave the limits as they are", "exclude reviews and leave the limits as they are", "exclude reviews. Don't change the limits"]) expectOnly(message, before, [add(X("reviews"))], [all(add(X("reviews")), gone("study_design")), all(add(X("reviews")), gone("years"))]);
+  });
+
+  it.each([
+    ["years", ["any year", "all years", "no year limit", "drop the years", "the year doesn't matter", "other years are fine too", "regardless of the year", "no need to keep the years", "keep the years open", "keep the trials, but any year"]],
+    ["study_design", ["not only trials", "any design", "all study types", "drop the trials limit", "the design doesn't matter", "other designs are fine too", "forget the trials", "too few trials, include everything", "all study types, same years"]],
+    ["authors", ["not only Smith", "no Smith", "Smith doesn't matter", "any author", "remove the author", "other authors too", "anyone is fine", "remove the author, keep the rest"]],
+    ["indexed_age", ["not only adults", "any age", "no age limit", "all ages are fine", "regardless of age", "all ages, same years"]],
+  ])("goes when the message asks for that: %s", (kind, messages) => {
+    for (const message of messages) for (const [text, more] of [[message, {}], [`${message}, and add stroke`, stroke], [`add stroke, ${message}`, stroke]] as const) expect([text, kindOf(text, before, all(more, gone(kind)))]).toEqual([text, "change"]);
+  });
+});
+
 describe("what else a message names", () => {
+  it.each(["children are fine too", "children are also welcome", "teenagers can stay", "adults are ok"])("need not be there when it is only welcome: %s", (words) => {
+    const limit = years(null, 2014);
+    for (const message of [`until 2014, ${words}`, `${words}, but only until 2014`]) expectOnly(message, searchFrom(add(R("asthma"))), [limit], [add(R("sleep")), { ...limit, ...add(X("children"), X("adults")) }]);
+  });
   const S = searchFrom(add(R("semaglutide")));
   const age = (rule: string): Row => ({ set_indexed_age: [{ rule }] });
   const told = (message: string, answer: Row, state = S) => {
@@ -819,6 +1014,54 @@ describe("a clear request", () => {
     const chat = await talk(stepsFrom(...before), answer);
     expect(await chat.say(message)).toMatchObject({ outcome: "answered", charge: "counted" });
     expect([chat.spent(), chat.session().steps.length]).toEqual([[1, 1, 1], before.length + 1]);
+  });
+
+  describe("with what people say around it", () => {
+    const S = searchFrom(add(R("semaglutide")));
+    /** Each with its right answer, and with one that does something else or only a part. */
+    const REQUESTS: readonly (readonly [request: string, right: Row, wrong: Row])[] = [
+      ["exclude reviews", add(X("reviews")), add(R("reviews"))],
+      ["leave out surgery and chemotherapy", add(X("surgery"), X("chemotherapy")), add(X("surgery"))],
+      ["nothing before 2018", years(2018, null), years(null, 2017)],
+      ["2015 to 2020", years(2015, 2020), years(2015, null)],
+      ["exclude reviews and anything before 2018", all(add(X("reviews")), years(2018, null)), add(X("reviews"))],
+      ["only randomized trials since 2020", all(design(RCT), years(2020, null)), design(RCT)],
+    ];
+    const expectTheSame = (...phrases: readonly string[]) => {
+      for (const phrase of phrases) for (const [request, right, wrong] of REQUESTS) expectOnly(phrase.replace("X", request), S, [right], [wrong]);
+    };
+    it.each([
+      ...["pls", "plz", "though", "tho", "thanks", "many thanks", "thank you", "thx", "cheers", "actually", "right now", "for now", "this time", "at the moment", "if you can", "if possible", "if that's possible", "if it is possible", "if at all possible", "if that's ok", "if it's okay", "ok", "okay", "anyway", "btw", "by the way", "sorry", "obviously", "of course", "for sure"],
+      ...["ideally", "preferably", "maybe", "perhaps", "here", "I think", "I guess", "I suppose", "as I said", "like I said", "that's all", "and that's it", "that is all", "thanks a lot", "thank you so much", "thank you very much", "thanks in advance", "thank you very much in advance", "pls, thanks a lot", "please and thank you"],
+      ...["list", "search", "result"].flatMap((place) => [`from the ${place}`, `in this ${place}`, `from my ${place}`]), "in these results",
+      ...["review", "systematic review", "scoping review", "literature review", "paper", "chapter", "manuscript", "report", "thesis", "PhD thesis", "master's thesis", "doctoral thesis", "dissertation", "assignment", "essay", "talk", "next talk", "lecture", "class", "course", "seminar", "presentation", "poster", "meeting", "journal club", "grant", "project", "own project", "protocol", "study"].map((work) => `for my ${work}`),
+      ...["for our review", "for a talk", "for an essay", "for the grant"],
+    ])("means the same: ... %s", (words) => expectTheSame(`X ${words}`, `X, ${words}.`));
+    it.each(["again", "right?", "yeah?", "yes!", "no?", "will you?", "much appreciated"])("means the same: ..., %s", (words) => expectTheSame(`X, ${words}`));
+    it.each(["no", "sorry", "thanks", "thank you", "actually", "ok", "okay", "wait", "hang on", "hold on"])("means the same after an answer: no %s, ...", (words) => expectTheSame(`no ${words}, X`, `No ${words}. X`));
+    it.each(["because there are too many", "because I have those", "since I have those", "since they are useless", "as we know them", "as there are too many of them", "since it is too much"])("means the same with a reason: ... %s", (reason) => expectTheSame(`X ${reason}`, `X, ${reason}`));
+    it.each([
+      ...["ok", "okay", "actually", "sorry", "maybe", "perhaps", "ideally", "obviously", "btw", "by the way", "I think", "I guess", "I suppose", "I think that"].flatMap((words) => [words, `${words},`, `no ${words},`]),
+      ...["hi", "hello", "hey", "so", "well", "right", "thanks", "thank you", "wait", "hang on", "hold on"].map((words) => `${words},`),
+    ])("means the same behind an opening: %s ...", (words) => {
+      expectTheSame(`${words} X`, `Hello! ${words} X`);
+      for (const order of ["surgery should be excluded", "surgery excluded"]) expectOnly(`${words} ${order}`, S, [add(X("surgery"))], [add(R("surgery")), years(2020, null)]);
+    });
+    it.each(["I want you to X", "I'd like you to X", "I need you to X"])("means the same as an order: %s", (phrase) => {
+      for (const [request, right, wrong] of REQUESTS.slice(0, 2)) expectOnly(phrase.replace("X", request), S, [right], [wrong]);
+    });
+
+    it("is not taken for more than that", () => {
+      // Who the papers are about is a condition, and what the user looks for is a request.
+      expect(missingIn("semaglutide for our elderly patients", searchFrom(), add(R("semaglutide")))).toEqual(["elderly"]);
+      for (const words of ["I'm looking for", "look for", "searching for", "search for", "asking for", "I ask for", "hunting for", "hunt for"]) expect([words, missingIn(`${words} a systematic review`, S, years(2020, null))]).toEqual([words, ["systematic review"]]);
+      // "Hi-C" and "OK-432" are names, and so is "well" without a comma.
+      for (const name of ["Hi-C", "OK-432", "well differentiated tumours", "right ventricular failure"]) expectOnly(name, searchFrom(), [add(R(name))], [add(X(name))]);
+      // "No wait lists" leaves something out, and so does "no thank you letters".
+      expectOnly("no wait lists", S, [add(X("wait lists"))], [add(R("wait lists")), years(2020, null)]);
+      // A list goes on behind a comma, and behind such a word.
+      for (const message of ["no reviews, letters", "no reviews pls, no letters", "no reviews or letters, thanks"]) expectOnly(message, S, [add(X("reviews"), X("letters"))], [add(X("reviews")), add(X("letters"))]);
+    });
   });
 
   it("may find nothing, and that is a result", async () => {

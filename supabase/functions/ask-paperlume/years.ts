@@ -59,13 +59,17 @@ const AFTER = `(?<!${OR_IN})after|(?:newer|later|more recent) than|post|nach|des
 const BEFORE = `(?<!${OR_IN})before|prior to|(?:older|earlier|further back) than|pre|vor|antes de|avant|\u05dc\u05e4\u05e0\u05d9`;
 /** "The start year should be 2008", "start at 2008". */
 const SET_TO = "(?: (?:year|date))?(?: (?:should|must|to|is|be|have been)){0,2}";
+/** "The lower limit is 2008", "2021 as the last year". */
+const FIRST_ONE = "(?:lower|bottom) (?:limit|bound|end)|(?:first|earliest) year";
+const LAST_ONE = "(?:upper|top) (?:limit|bound|end)|(?:last|final|latest) year";
+const AS_THE = "(?: (?:as|is|be|to be|should be|must be))?(?: (?:the|my|our))?";
 /** The first day of a year begins with it, and the last one ends with it. */
 const START_OF = "(?: (?:the )?(?:beginning|start) of)?";
 const END_OF = "(?: (?:the )?end of)?";
 const FROM = `from${START_OF}`;
-const SINCE = `(?:since|${OR_IN}after|(?:start(?:s|ing)?|begin(?:s|ning)?)${SET_TO}(?: (?:in|at|from|with))?|back (?:to|until)|as (?:of|from)|seit|ab|desde|depuis|\u05de\u05d0\u05d6)${START_OF}`;
+const SINCE = `(?:since|${OR_IN}after|(?:start(?:s|ing)?|begin(?:s|ning)?|${FIRST_ONE})${SET_TO}(?: (?:in|at|from|with|of))?|back (?:to|until)|as (?:of|from)|seit|ab|desde|depuis|\u05de\u05d0\u05d6)${START_OF}`;
 const TO_WORDS = "(?:until|till|through|up (?:to|until))(?: and including)?|bis|hasta|jusqu'en|\u05e2\u05d3";
-const UNTIL = `(?:${TO_WORDS}|${OR_IN}before|end(?:s|ing)?${SET_TO}(?: (?:in|at|with))?)${END_OF}`;
+const UNTIL = `(?:${TO_WORDS}|${OR_IN}before|(?:end(?:s|ing)?|stop(?:s|ping)?|cap(?:ped)?(?: (?:it|this|that|them|the (?:years?|range|search)))?|${LAST_ONE})${SET_TO}(?: (?:in|at|with|of))?)${END_OF}`;
 /** "On" ends the phrase, or it begins a topic: "everything from 2023 on tirzepatide". */
 const ONWARDS = "onwards?|forwards?|on(?= ?(?:$|[^ \\p{L}\\p{Nd}]))|(?:and|or) (?:later|newer|after|up|onwards?|beyond|more recent)";
 const BACKWARDS = "(?:and|or) (?:older|earlier|before)";
@@ -122,8 +126,8 @@ const FORMS: readonly Form[] = [
   },
   // "2015-20". A number up to twelve may be a month.
   { pattern: whole(`(?:(?:from|between|during|in|${SINCE}) )?${YEAR}[ /](1[3-9]|[2-9]\\d)${COUNTED}`), standsAlone: "on both sides", read: ([from, to]) => between(from!, from!.slice(0, 2) + to!) },
-  { pattern: whole(`(?:(?:${FROM}|${SINCE}) )?${YEAR}(?: (?:${ONWARDS})|\\+)|(?:${SINCE}) ${THE}${DATE}${YEAR}`), dates: [1], read: ([from, , since]) => ({ from: [first((from ?? since)!)], to: SAME }) },
-  { pattern: whole(`${YEAR} (?:${BACKWARDS})|(?:${UNTIL}) ${THE}${DATE}${YEAR}${COUNTED}`), dates: [1], read: ([to, , until]) => ({ from: SAME, to: [last((to ?? until)!)] }) },
+  { pattern: whole(`(?:(?:${FROM}|${SINCE}) )?${YEAR}(?: (?:${ONWARDS})|\\+|${AS_THE} (?:${FIRST_ONE}))|(?:${SINCE}) ${THE}${DATE}${YEAR}`), dates: [1], read: ([from, , since]) => ({ from: [first((from ?? since)!)], to: SAME }) },
+  { pattern: whole(`${YEAR}(?: (?:${BACKWARDS})|${AS_THE} (?:${LAST_ONE}))|(?:${UNTIL}) ${THE}${DATE}${YEAR}${COUNTED}`), dates: [1], read: ([to, , until]) => ({ from: SAME, to: [last((to ?? until)!)] }) },
   // "Published by 2018" may have 2018 in it or not.
   { pattern: whole(`(?<=(?:published|appeared|available|out) )by( (?:the )?end of)? ${THE}${DATE}${YEAR}`), dates: [1], read: ([end, , year]) => ({ from: SAME, to: end ? [last(year!)] : [last(year!), first(year!) - 1] }) },
   // "Papers from 2020" can be those of 2020, or those since then. "From the 1990s" are those of ten years.
@@ -135,6 +139,18 @@ const FORMS: readonly Form[] = [
   { pattern: whole(`(?:last|past) (?:${COUNT} )?(${UNITS})${OF_PAPERS}`), read: ([count, unit], thisYear) => (count || !unit!.endsWith("s") ? { from: [0, 1].map((n) => thisYear - yearsIn(count, unit!) + n), to: ["same", thisYear] } : null) },
   { pattern: whole(`(?<=(?:^|(?:${PAPERS}|(?:any|every)thing|[\ue000-\ue009])(?: (?:that|which) (?:is|are))?) ?)${OLDER_THAN} (${UNITS})(?: ago| old)?`), read: ([count, unit], thisYear) => ({ from: SAME, to: [0, 1].map((n) => thisYear - yearsIn(count, unit!) - n) }) },
 ];
+/** Such a wish speaks of one end only: "start in 2003 instead" keeps the last year. */
+export const IS_ONE_END = new RegExp(`^(?:start|begin|end|stop|cap|${FIRST_ONE}|${LAST_ONE})(?!\\p{L}*ly)|(?:${FIRST_ONE}|${LAST_ONE})$`, "u");
+/** In front of an order: "don't drop the upper limit" is none. */
+export const NOT_DENIED = "(?<!(?:not|never|no need to) )";
+/** An order to take one away: "drop the upper limit", "no end date", "don't cap the end". */
+export const OPENS = {
+  from: openEnd(`${FIRST_ONE}|(?:start|beginning)(?: (?:year|date))?`),
+  to: openEnd(`${LAST_ONE}|end(?: (?:year|date))?`),
+};
+function openEnd(end: string): string {
+  return `${NOT_DENIED}(?:remove|delete|drop|skip|ignore|disregard|forget(?: about)?|lift|take away|get rid of|clear|reset|open|not (?:cap|limit|set)) (?:the|my|any|an?) (?:${end})|(?:no|without)(?: an?| any)? (?:${end})|the (?:${end}) (?:open|(?:is|does|can be|stays?) (?:not (?:matter|important)|open|irrelevant|unimportant))`;
+}
 /** The year is of something else: of a diagnosis, a treatment, or the data. "Trials conducted since 2020" may mean the papers. */
 const OF_SOMETHING_ELSE = new RegExp(
   `(?<![\\p{L}\\p{Nd}])(?:(?:born|diagnos\\p{L}+|treated|enrol\\p{L}+|recruit\\p{L}+|followed|admitted|hospitali[sz]\\p{L}+|operated|collected|(?<!(?:${PAPERS}) )(?:conducted|performed))(?: [^ ,.;]+){0,4}|data|cohorts?) $`,

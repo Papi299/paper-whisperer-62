@@ -43,10 +43,14 @@ describe("the years of a message", () => {
   it("begin with a year", () => {
     for (const word of words("since, in or after, on and after, during or after, starting, starting in, starting from, starting with, beginning, beginning in, start in, start at, starts in, begin in, begins with, the start is, the start should have been, the start year should be, change the start year to, the start date must be, set the start to, back to, back until, as of, as from, seit, ab, desde, depuis, \u05de\u05d0\u05d6")) expectOnly(`sleep, ${word} 2015`, [[2015, null]]);
     for (const word of words("onward, onwards, forward, forwards, and later, or later, or newer, and after, and up, or up, and onwards, and beyond, or more recent, and more recent")) expectOnly(`sleep, 2015 ${word}`, [[2015, null]]);
+    for (const word of words("lower limit, the lower limit is, a lower limit of, lower bound, lower end, bottom limit, first year, the first year should be, earliest year")) expectOnly(`sleep, ${word} 2015`, [[2015, null]]);
+    for (const word of words("as the first year, is the earliest year, as my lower limit, should be the lower bound, the first year, to be the lower limit, must be the first year")) expectOnly(`sleep, with 2015 ${word}`, [[2015, null]]);
     for (const text of ["sleep, 2015+", "sleep, from 2015 on", "from 2015 on, sleep", "sleep, since 2015 onwards", "sleep since the year 2015", "sleep since the beginning of 2015", "sleep since the start of the year 2015", "sleep from the beginning of 2015 onwards"]) expectOnly(text, [[2015, null]]);
   });
   it("end with a year", () => {
     for (const word of words("until, in or before, on and before, till, up to, through, ending, ending in, end in, ends at, ends with, the end is, the end year should be, change the end to, set the end to, bis, hasta, jusqu'en, \u05e2\u05d3")) expectOnly(`sleep, ${word} 2015`, [[null, 2015]]);
+    for (const word of words("stop at, stops in, stopping at, cap at, capped at, cap it at, cap this at, cap that at, cap them at, cap the years at, cap the range at, cap the search at, upper limit, the upper limit is, an upper limit of, upper bound, upper end, top limit, last year, the last year is, final year, the latest year should be")) expectOnly(`sleep, ${word} 2015`, [[null, 2015]]);
+    for (const word of words("as the last year, is the final year, as my upper limit, should be the upper bound, the latest year, to be the upper limit, must be the last year")) expectOnly(`sleep, with 2015 ${word}`, [[null, 2015]]);
     for (const word of words("and older, or older, or earlier, and earlier, or before, and before")) expectOnly(`sleep, 2015 ${word}`, [[null, 2015]]);
     for (const word of words("up to and including, until and including, up until, until the end of, up to the end of, through the end of, published by the end of")) expectOnly(`sleep, ${word} 2015`, [[null, 2015]]);
     // Nobody says whether 2015 is one of them.
