@@ -225,7 +225,7 @@ async function checkFilters(visit: Visit, state: SearchState): Promise<Searched 
 // ── The actions ────────────────────────────────────────────────────────────
 
 /** A change for the user to agree to, and what it would do. */
-const offer = (state: SearchState, proposal: AskStep | null) => ({ proposal, change: proposal && describeChange(state, applyStep([state], proposal) as SearchState) });
+const offer = (state: SearchState, { proposal, missing }: Pick<AskNotSearched, "proposal" | "missing">) => ({ proposal, change: proposal && describeChange(state, applyStep([state], proposal) as SearchState), missing });
 
 const catalogOf = ({ client, timeout, deps }: Visit) => readCatalog(client, timeout, deps.getSystemDefaultModel(), (name) => deps.getProviderCredential(name));
 
@@ -264,8 +264,8 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
   const current = currentSearch(request);
   if ("refusal" in current) return current.refusal;
   const { state } = current;
-  const notSearched = (charge: AskCharge, reason: AskNotSearched["reason"], names: readonly string[] = [], filters: readonly LocalLimitKind[] = [], proposal: AskStep | null = null) =>
-    json(200, { ...head(charge), outcome: "not_searched", reason, names, filters, ...offer(state, proposal) });
+  const notSearched = (charge: AskCharge, reason: AskNotSearched["reason"], names: readonly string[] = [], filters: readonly LocalLimitKind[] = [], offered: Pick<AskNotSearched, "proposal" | "missing"> = { proposal: null, missing: [] }) =>
+    json(200, { ...head(charge), outcome: "not_searched", reason, names, filters, ...offer(state, offered) });
   if (asksAboutPresets(message)) return json(200, { ...head("none"), outcome: "preset_question", search: modelContext(state) });
   if (request.steps.length >= ASK_LIMITS.maxSteps) return notSearched("none", "conversation_full");
   const unclear = unclearSigns(message);
@@ -335,11 +335,11 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
       case "unusable":
         return fail("model_failed", { ...about, charge: paid, code: classOf(call) });
       case "questions":
-        return json(200, { ...head(paid), outcome: "clarification", questions: judgement.questions, unsupported: judgement.unsupported, ...offer(state, judgement.proposal) });
+        return json(200, { ...head(paid), outcome: "clarification", questions: judgement.questions, unsupported: judgement.unsupported, ...offer(state, judgement) });
       case "unsupported":
-        return json(200, { ...head(paid), outcome: "unsupported", unsupported: judgement.unsupported, ...offer(state, judgement.proposal) });
+        return json(200, { ...head(paid), outcome: "unsupported", unsupported: judgement.unsupported, ...offer(state, judgement) });
       case "refused":
-        return notSearched(paid, judgement.reason, judgement.names, [], judgement.proposal);
+        return notSearched(paid, judgement.reason, judgement.names, [], judgement);
       case "change":
         if (searched?.kind === "found") return json(200, { ...head(paid), outcome: "answered", step: judgement.step, change: describeChange(state, judgement.state), warnings: judgement.warnings, ...searched.result });
         if (searched?.kind === "not_searched") return notSearched(paid, searched.reason, searched.names, searched.filters);

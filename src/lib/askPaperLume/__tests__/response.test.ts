@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   ASK_NOT_SENT,
   ASK_SENT,
+  ASK_VERSION,
   messageRequest,
   createSession,
   readAskResponse,
@@ -24,7 +25,7 @@ import {
 } from "@/lib/askPaperLume";
 import { modelContext, type SearchEdit } from "@/lib/librarySearch";
 import file from "../__fixtures__/examples.json";
-import { answered, offer, ran, said, statesAfter, topic, uuid, type Body } from "./answers";
+import { answered, NO_OFFER, offer, ran, said, statesAfter, topic, uuid, type Body } from "./answers";
 
 interface Example {
   readonly name: string;
@@ -42,14 +43,14 @@ const keysOf = <T extends string>(members: Record<T, true>) => Object.keys(membe
 
 const DEFAULT = { model: null, reasoning: null };
 const ask = (steps: readonly AskStep[] = [], n = 1): AskMessageRequest => ({ ...messageRequest(createSession(), { requestId: uuid(n), text: "sleep", selection: DEFAULT, confirmation: null }), steps, base_revision: steps.length });
-const run = (steps: readonly AskStep[], changes: Partial<AskRunRequest> = {}): AskRunRequest => ({ version: 1, action: "run", base_revision: steps.length, steps, page: { limit: 25, offset: 0 }, with_ids: false, ...changes });
-const options = (selection: AskOptionsRequest["selection"] = DEFAULT): AskOptionsRequest => ({ version: 1, action: "options", selection });
+const run = (steps: readonly AskStep[], changes: Partial<AskRunRequest> = {}): AskRunRequest => ({ version: ASK_VERSION, action: "run", base_revision: steps.length, steps, page: { limit: 25, offset: 0 }, with_ids: false, ...changes });
+const options = (selection: AskOptionsRequest["selection"] = DEFAULT): AskOptionsRequest => ({ version: ASK_VERSION, action: "options", selection });
 
 /** No example has a picked filter and is refused for another reason. */
 const REFUSED_WITH_A_FILTER: Example = {
   name: "refused-with-a-filter",
   request: run([{ kind: "set_filter", limit: { kind: "projects", include: [uuid(1)], match: "any", exclude: [] } }]),
-  response: { version: 1, outcome: "not_run", base_revision: 1, reason: "too_large", names: [], filters: [] },
+  response: { version: ASK_VERSION, outcome: "not_run", base_revision: 1, reason: "too_large", names: [], filters: [] },
 };
 
 describe("an answer of the service", () => {
@@ -79,6 +80,13 @@ describe("an answer of the service", () => {
     expect(isTaken(request, { ...response, questions: (response.questions as Body[]).map((question) => ({ ...question, later: 1 })) })).toBe(true);
   });
 
+  it("may say what a proposal leaves undone", () => {
+    for (const name of ["sign-lost", "direction-unclear", "scope-unclear", "clarification", "unsupported"]) {
+      const { request, response } = named(name);
+      expect([name, readAskResponse(request, { ...response, missing: ["since 2020", "case reports"] })]).toEqual([name, expect.objectContaining({ ok: true, response: expect.objectContaining({ missing: ["since 2020", "case reports"] }) })]);
+    }
+  });
+
   it("is not read without one of its fields", () => {
     // What an error may leave out: a code, and the request it is about if it can come before that is known.
     const optional: Record<string, readonly string[]> = { "model-failed": ["code"], "quota-exceeded": ["code"], "charge-unknown": ["request_id", "base_revision"] };
@@ -104,8 +112,8 @@ describe("an answer of the service", () => {
 
   it("is not taken from a page of another version, or by one", () => {
     for (const { name, request, response } of examples) {
-      for (const version of [0, 2, 999]) expect([name, readAskResponse(request, { ...response, version })]).toEqual([name, OTHER_VERSION]);
-      for (const version of ["1", null, undefined, [1]]) expect([name, readAskResponse(request, { ...response, version })]).toEqual([name, UNREADABLE]);
+      for (const version of [0, ASK_VERSION - 1, ASK_VERSION + 1, 999]) expect([name, readAskResponse(request, { ...response, version })]).toEqual([name, OTHER_VERSION]);
+      for (const version of [String(ASK_VERSION), null, undefined, [ASK_VERSION]]) expect([name, readAskResponse(request, { ...response, version })]).toEqual([name, UNREADABLE]);
     }
     // The disclosure has a number of its own, for the words the page has for it.
     for (const name of ["options-tester", "options-chosen", "confirmation-needed"]) {
@@ -133,7 +141,7 @@ describe("what is no answer", () => {
     ["an error of the hosting platform", () => ({ code: 546, message: "WORKER_LIMIT" })],
     ["another error of it", () => ({ message: "Internal Server Error" })],
     ["an answer and an error in one", () => ({ ...named("first-search").response, error: "internal_error", message: "Something went wrong." })],
-    ["neither of them", () => ({ version: 1, charge: "none" })],
+    ["neither of them", () => ({ version: ASK_VERSION, charge: "none" })],
     ["a field that cannot be looked at", () => ({ ...named("first-search").response, later: deep() })],
     ["a field that throws", () => Object.defineProperty({ ...named("first-search").response }, "answer", { enumerable: true, get: () => { throw new Error("no"); } })],
   ])("does not throw: %s", (_, value) => {
@@ -210,6 +218,16 @@ describe("a fault in an answer", () => {
     ["a failed search with a proposal that is none", "search-timed-out", into("proposal", null)],
     ["a proposal beside an error that has none", "model-failed", (response) => ({ ...response, ...offer([], topic(0, "sleep")) })],
     ["a proposal for a term that has to be written again", "term-unclear", (response) => ({ ...response, ...offer([], topic(0, "breast cancer")) })],
+    // What a proposal does not do of what was asked for.
+    ["a proposal that does not say what it leaves undone", "sign-lost", (response) => ({ ...response, missing: undefined })],
+    ["a proposal beside a question that does not say it", "clarification", (response) => ({ ...response, missing: undefined })],
+    ["a proposal without a wish that does not say it", "unsupported", (response) => ({ ...response, missing: undefined })],
+    ["what it leaves undone as a text", "scope-unclear", into("missing", "since 2020")],
+    ["what it leaves undone without words", "scope-unclear", into("missing", ["since 2020", " "])],
+    ["what it leaves undone as a number", "scope-unclear", into("missing", [2020])],
+    ["what no proposal leaves undone", "term-unclear", into("missing", ["since 2020"])],
+    ["what no proposal leaves undone, with another reason", "too-many-minus-names", into("missing", ["since 2020"])],
+    ["no list of it, without a proposal", "term-unclear", (response) => ({ ...response, missing: undefined })],
     // Questions, wishes and reasons.
     ["a question without words", "clarification", into("questions.0.words", " ")],
     ["a question that is too long", "clarification", into("questions.0.words", "a".repeat(201))],
@@ -288,7 +306,7 @@ describe("a fault in an answer", () => {
     for (const request of [{ ...run([topic(0, "sleep")]), base_revision: 2 }, run([topic(1, "sleep")])]) {
       const response = { ...ran(run([topic(0, "sleep")])), base_revision: request.base_revision };
       expect(readAskResponse(request, response)).toEqual(UNREADABLE);
-      expect(isTaken(request, { version: 1, error: "invalid_request", message: "The request is not valid.", charge: "none", base_revision: request.base_revision, issues: [{ path: "request.steps[0]", code: "stale_revision" }] })).toBe(true);
+      expect(isTaken(request, { version: ASK_VERSION, error: "invalid_request", message: "The request is not valid.", charge: "none", base_revision: request.base_revision, issues: [{ path: "request.steps[0]", code: "stale_revision" }] })).toBe(true);
     }
   });
 });
@@ -296,7 +314,7 @@ describe("a fault in an answer", () => {
 describe("every member of the closed lists", () => {
   const message = ask();
   const CHARGES: Record<AskCharge, true> = { none: true, counted: true, returned: true, return_failed: true, unknown: true };
-  const empty = { names: [], filters: [], proposal: null, change: null };
+  const empty = { names: [], filters: [], ...NO_OFFER };
 
   it("has the charges", () => {
     for (const charge of keysOf(CHARGES)) {
@@ -326,7 +344,7 @@ describe("every member of the closed lists", () => {
       const filters = reason === "filter_unavailable" ? ["tags", "projects"] : [];
       const refused = said(about, { outcome: "not_searched", reason, ...empty, filters });
       expect([reason, isTaken(about, refused), isTaken(about, { ...refused, ...offer(filtered, topic(2, "sleep")) })]).toEqual([reason, true, more === "to review"]);
-      expect([reason, isTaken(run(filtered), { version: 1, outcome: "not_run", base_revision: 2, reason, names: [], filters })]).toEqual([reason, reason in inARun]);
+      expect([reason, isTaken(run(filtered), { version: ASK_VERSION, outcome: "not_run", base_revision: 2, reason, names: [], filters })]).toEqual([reason, reason in inARun]);
     }
   });
 
@@ -335,7 +353,7 @@ describe("every member of the closed lists", () => {
     const chosen = { model: "anthropic/claude-opus-5-6", reasoning: "high" };
     const problems: Record<AskSelectionProblem, AskOptionsRequest["selection"]> = { choice_not_allowed: chosen, model_unavailable: chosen, reasoning_unavailable: chosen, default_unavailable: DEFAULT };
     for (const [problem, selection] of Object.entries(problems)) {
-      expect([problem, isTaken(options(selection), { version: 1, outcome: "options", can_choose: false, models: [], disclosure: null, confirmation: null, problem })]).toEqual([problem, true]);
+      expect([problem, isTaken(options(selection), { version: ASK_VERSION, outcome: "options", can_choose: false, models: [], disclosure: null, confirmation: null, problem })]).toEqual([problem, true]);
       const other = selection === DEFAULT ? chosen : DEFAULT;
       for (const choice of [selection, other]) expect([problem, isTaken({ ...message, selection: choice }, said(message, { error: "selection_refused", problem }))]).toEqual([problem, choice === selection]);
     }
@@ -366,7 +384,7 @@ describe("every member of the closed lists", () => {
     };
     const requests = [message, run([topic(0, "sleep")]), options()];
     for (const [error, rule] of Object.entries(errors)) {
-      const early = { version: 1, error, message: "It did not work.", charge: "none", ...rule.needs };
+      const early = { version: ASK_VERSION, error, message: "It did not work.", charge: "none", ...rule.needs };
       for (const request of requests) {
         const about = request.action === "ask" ? { request_id: request.request_id, base_revision: 0 } : request.action === "run" ? { base_revision: 1 } : {};
         const named = request.action !== "options";
@@ -379,16 +397,16 @@ describe("every member of the closed lists", () => {
       expect([error, brings]).toEqual([error, error === "search_timed_out" || error === "search_failed"]);
     }
     // A search without a message has nothing to propose.
-    expect(isTaken(requests[1], { version: 1, error: "search_failed", message: "It did not work.", charge: "none", base_revision: 1, ...offer([topic(0, "sleep")], topic(1, "naps")) })).toBe(false);
+    expect(isTaken(requests[1], { version: ASK_VERSION, error: "search_failed", message: "It did not work.", charge: "none", base_revision: 1, ...offer([topic(0, "sleep")], topic(1, "naps")) })).toBe(false);
   });
 
   it("has the kinds of questions and wishes, with a proposal or without", () => {
     for (const kind of ["projects", "tags", "keywords", "assigned_study_types", "selection", "meaning", "dates"]) {
-      expect([kind, isTaken(message, said(message, { outcome: "clarification", questions: [{ kind, words: "Which?" }], unsupported: [], proposal: null, change: null }))]).toEqual([kind, true]);
+      expect([kind, isTaken(message, said(message, { outcome: "clarification", questions: [{ kind, words: "Which?" }], unsupported: [], ...NO_OFFER }))]).toEqual([kind, true]);
     }
     for (const kind of ["participant_condition", "sample_size", "study_duration", "finding_or_effect", "evidence_summary", "date_precision", "full_text", "other"]) {
       const wish = { kind, words: "at least 100 people" };
-      expect([kind, isTaken(message, said(message, { outcome: "unsupported", unsupported: [wish], proposal: null, change: null }))]).toEqual([kind, true]);
+      expect([kind, isTaken(message, said(message, { outcome: "unsupported", unsupported: [wish], ...NO_OFFER }))]).toEqual([kind, true]);
       const aside = { ...topic(0, "sleep"), without_unsupported: true, edit: { ...(topic(0, "sleep") as { edit: SearchEdit }).edit, unsupported: [wish] } } as AskStep;
       const asked = said(message, { outcome: "clarification", questions: [{ kind: "meaning", words: "Which?" }], unsupported: [wish], ...offer([], aside) });
       expect([kind, isTaken(message, asked), isTaken(message, { ...asked, unsupported: [] })]).toEqual([kind, true, false]);

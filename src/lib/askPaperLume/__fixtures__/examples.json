@@ -7,7 +7,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "options",
         "selection": {
           "model": null,
@@ -16,7 +16,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "outcome": "options",
         "can_choose": false,
         "models": [],
@@ -84,7 +84,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c001",
         "message": "Find papers about semaglutide and appetite.",
@@ -98,7 +98,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c001",
         "base_revision": 0,
         "charge": "counted",
@@ -582,7 +582,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c002",
         "message": "Only randomized trials published since 2020.",
@@ -640,7 +640,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c002",
         "base_revision": 1,
         "charge": "counted",
@@ -908,7 +908,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c003",
         "message": "Only since 2022.",
@@ -996,7 +996,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c003",
         "base_revision": 2,
         "charge": "returned",
@@ -1059,7 +1059,8 @@
               "kind": "years"
             }
           ]
-        }
+        },
+        "missing": []
       }
     },
     {
@@ -1075,7 +1076,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c004",
         "message": "Exclude animal studies.",
@@ -1163,7 +1164,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c004",
         "base_revision": 2,
         "charge": "counted",
@@ -1199,7 +1200,8 @@
           ],
           "removed": [],
           "altered": []
-        }
+        },
+        "missing": []
       }
     },
     {
@@ -1208,7 +1210,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c005",
         "message": "Can I save this as a preset?",
@@ -1296,7 +1298,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c005",
         "base_revision": 2,
         "charge": "none",
@@ -1361,7 +1363,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "run",
         "base_revision": 3,
         "steps": [
@@ -1463,7 +1465,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "base_revision": 3,
         "outcome": "ran",
         "search": {
@@ -1686,7 +1688,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "run",
         "base_revision": 3,
         "steps": [
@@ -1788,7 +1790,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "base_revision": 3,
         "outcome": "ran",
         "search": {
@@ -1971,7 +1973,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "run",
         "base_revision": 4,
         "steps": [
@@ -2084,7 +2086,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "base_revision": 4,
         "outcome": "ran",
         "search": {
@@ -2274,7 +2276,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "run",
         "base_revision": 5,
         "steps": [
@@ -2391,7 +2393,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "base_revision": 5,
         "outcome": "ran",
         "search": {
@@ -2618,7 +2620,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c006",
         "message": "Only those by Okafor from 2022 on.",
@@ -2737,7 +2739,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c006",
         "base_revision": 5,
         "charge": "counted",
@@ -2920,7 +2922,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c007",
         "message": "ER + breast cancer",
@@ -2934,7 +2936,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c007",
         "base_revision": 0,
         "charge": "none",
@@ -2986,7 +2988,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c008",
         "message": "ER+ breast cancer",
@@ -3000,7 +3002,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c008",
         "base_revision": 0,
         "charge": "counted",
@@ -3196,7 +3198,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c009",
         "message": "papers by Smith A -",
@@ -3210,7 +3212,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c009",
         "base_revision": 0,
         "charge": "none",
@@ -3258,7 +3260,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c010",
         "message": "ER+ breast cancer",
@@ -3272,7 +3274,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c010",
         "base_revision": 0,
         "charge": "returned",
@@ -3351,7 +3353,8 @@
           ],
           "removed": [],
           "altered": []
-        }
+        },
+        "missing": []
       }
     },
     {
@@ -3360,7 +3363,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "run",
         "base_revision": 1,
         "steps": [
@@ -3411,7 +3414,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "base_revision": 1,
         "outcome": "ran",
         "search": {
@@ -3591,7 +3594,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c011",
         "message": "Exclude ER+ breast cancer",
@@ -3605,7 +3608,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c011",
         "base_revision": 0,
         "charge": "returned",
@@ -3684,7 +3687,8 @@
           ],
           "removed": [],
           "altered": []
-        }
+        },
+        "missing": []
       }
     },
     {
@@ -3706,7 +3710,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c012",
         "message": "Find studies about breast cancer",
@@ -3720,7 +3724,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c012",
         "base_revision": 0,
         "charge": "returned",
@@ -3731,7 +3735,8 @@
         ],
         "filters": [],
         "proposal": null,
-        "change": null
+        "change": null,
+        "missing": []
       }
     },
     {
@@ -3740,7 +3745,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c013",
         "message": "Tumours that are HER2-, CD1-, CD2-, CD3-, CD4-, CD5-, CD6-, CD7-, CD8-",
@@ -3754,7 +3759,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c013",
         "base_revision": 0,
         "charge": "none",
@@ -3773,7 +3778,8 @@
         ],
         "filters": [],
         "proposal": null,
-        "change": null
+        "change": null,
+        "missing": []
       }
     },
     {
@@ -3801,7 +3807,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c014",
         "message": "Semaglutide papers in my obesity project",
@@ -3815,7 +3821,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "request_id": "a5c00000-0000-4000-8000-00000000c014",
         "base_revision": 0,
         "charge": "counted",
@@ -3870,7 +3876,8 @@
           ],
           "removed": [],
           "altered": []
-        }
+        },
+        "missing": []
       }
     },
     {
@@ -3879,7 +3886,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c015",
         "message": "Sleep and appetite",
@@ -3893,7 +3900,7 @@
       },
       "status": 409,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "confirmation_needed",
         "message": "Please confirm what is sent, and to whom, before your message is sent.",
         "charge": "none",
@@ -3934,7 +3941,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c016",
         "message": "since 2020",
@@ -3948,7 +3955,7 @@
       },
       "status": 409,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "stale_revision",
         "message": "The search has changed since this message was written. Look at the current search and send it again.",
         "charge": "none",
@@ -3962,7 +3969,7 @@
       "account": "tester",
       "model_answer": "Here is your search.",
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c017",
         "message": "Sleep and appetite",
@@ -3976,7 +3983,7 @@
       },
       "status": 503,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "model_failed",
         "message": "The model gave no usable answer. Your search has not changed. Please try again.",
         "charge": "returned",
@@ -4004,7 +4011,7 @@
         ]
       },
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c018",
         "message": "Sleep and appetite",
@@ -4018,7 +4025,7 @@
       },
       "status": 504,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "search_timed_out",
         "message": "The search took too long and was stopped. Your search has not changed. Use fewer terms, or fewer names with a plus or a minus such as HER2+.",
         "charge": "returned",
@@ -4076,7 +4083,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "run",
         "base_revision": 1,
         "steps": [
@@ -4100,7 +4107,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "base_revision": 1,
         "outcome": "not_run",
         "reason": "filter_unavailable",
@@ -4116,7 +4123,7 @@
       "account": "second",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c019",
         "message": "Sleep and appetite",
@@ -4130,7 +4137,7 @@
       },
       "status": 402,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "quota_exceeded",
         "message": "You have used all of your AI requests.",
         "charge": "none",
@@ -4153,7 +4160,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c001",
         "message": "Find papers about semaglutide and appetite.",
@@ -4167,7 +4174,7 @@
       },
       "status": 409,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "request_ended",
         "message": "This message was already dealt with, and its answer was not kept. Send it again as a new message if you still need it.",
         "charge": "none",
@@ -4183,7 +4190,7 @@
       "account": "second",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "ask",
         "request_id": "a5c00000-0000-4000-8000-00000000c020",
         "message": "Sleep and appetite",
@@ -4197,7 +4204,7 @@
       },
       "status": 503,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "temporarily_unavailable",
         "message": "Ask PaperLume is temporarily unavailable. Please try again later.",
         "charge": "unknown",
@@ -4211,7 +4218,7 @@
       "account": "manager",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "options",
         "selection": {
           "model": null,
@@ -4220,7 +4227,7 @@
       },
       "status": 403,
       "response": {
-        "version": 1,
+        "version": 2,
         "error": "not_enabled",
         "message": "Ask PaperLume is not enabled for your account.",
         "charge": "none"
@@ -4232,7 +4239,7 @@
       "account": "owner",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "options",
         "selection": {
           "model": null,
@@ -4241,7 +4248,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "outcome": "options",
         "can_choose": true,
         "models": [
@@ -4337,7 +4344,7 @@
       "account": "owner",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "options",
         "selection": {
           "model": "anthropic/claude-opus-5-6",
@@ -4346,7 +4353,7 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "outcome": "options",
         "can_choose": true,
         "models": [
@@ -4442,7 +4449,7 @@
       "account": "tester",
       "model_answer": null,
       "request": {
-        "version": 1,
+        "version": 2,
         "action": "options",
         "selection": {
           "model": "anthropic/claude-opus-5-6",
@@ -4451,13 +4458,157 @@
       },
       "status": 200,
       "response": {
-        "version": 1,
+        "version": 2,
         "outcome": "options",
         "can_choose": false,
         "models": [],
         "disclosure": null,
         "confirmation": null,
         "problem": "choice_not_allowed"
+      }
+    },
+    {
+      "name": "part-missing",
+      "about": "The model took other years and left out one of two things. Nothing was searched, and the unit went back. The panel shows the change, and beside it what the message asks for and the change does not do.",
+      "account": "tester",
+      "model_answer": {
+        "add_concepts": [
+          {
+            "role": "require",
+            "terms": [
+              {
+                "text": "semaglutide",
+                "match": "words",
+                "relation": "literal"
+              }
+            ]
+          },
+          {
+            "role": "exclude",
+            "terms": [
+              {
+                "text": "reviews",
+                "match": "words",
+                "relation": "literal"
+              }
+            ]
+          }
+        ],
+        "set_years": [
+          {
+            "from": 2015,
+            "to": 2018
+          }
+        ]
+      },
+      "request": {
+        "version": 2,
+        "action": "ask",
+        "request_id": "a5c00000-0000-4000-8000-00000000c021",
+        "message": "Semaglutide since 2020, no reviews or case reports",
+        "base_revision": 0,
+        "steps": [],
+        "selection": {
+          "model": null,
+          "reasoning": null
+        },
+        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+      },
+      "status": 200,
+      "response": {
+        "version": 2,
+        "request_id": "a5c00000-0000-4000-8000-00000000c021",
+        "base_revision": 0,
+        "charge": "returned",
+        "outcome": "not_searched",
+        "reason": "direction_unclear",
+        "names": [],
+        "filters": [],
+        "proposal": {
+          "kind": "edit",
+          "edit": {
+            "version": 1,
+            "base_revision": 0,
+            "operations": [
+              {
+                "op": "add_concept",
+                "concept": {
+                  "role": "require",
+                  "alternatives": [
+                    {
+                      "text": "semaglutide",
+                      "match": "words",
+                      "relation": "literal"
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "add_concept",
+                "concept": {
+                  "role": "exclude",
+                  "alternatives": [
+                    {
+                      "text": "reviews",
+                      "match": "words",
+                      "relation": "literal"
+                    }
+                  ]
+                }
+              },
+              {
+                "op": "add_limit",
+                "limit": {
+                  "kind": "years",
+                  "from": 2015,
+                  "to": 2018
+                }
+              }
+            ],
+            "unsupported": [],
+            "questions": []
+          },
+          "without_unsupported": false
+        },
+        "change": {
+          "added": [
+            {
+              "kind": "concept",
+              "ref": "c1",
+              "role": "require",
+              "terms": [
+                {
+                  "ref": "a2",
+                  "text": "semaglutide",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            },
+            {
+              "kind": "concept",
+              "ref": "c3",
+              "role": "exclude",
+              "terms": [
+                {
+                  "ref": "a4",
+                  "text": "reviews",
+                  "match": "words",
+                  "relation": "literal"
+                }
+              ]
+            },
+            {
+              "kind": "years"
+            }
+          ],
+          "removed": [],
+          "altered": []
+        },
+        "missing": [
+          "since 2020",
+          "case reports"
+        ]
       }
     }
   ]

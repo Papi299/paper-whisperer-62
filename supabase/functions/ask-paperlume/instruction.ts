@@ -35,7 +35,7 @@ In "ER+", "HER2-", "CD4+" or "HIV-" the sign decides whom a paper is about. Keep
 In a concept with such a name, every term must have the same sign or say it in words: "HIV+", "HIV-positive", "HIV-infected", "people living with HIV". Leave out a term that does not say it, such as "HIV", or an abbreviation such as "PLWH". The same holds for an excluded concept. Only if the researcher asks for either, as in "HER2-low or HER2+", may both stand in one concept.
 
 LIMITS (one of each kind)
-- set_years: "from" and "to" are inclusive years, and null leaves an end open. "Since 2020" is from 2020. Papers without a recorded year are left out.
+- set_years: "from" and "to" are inclusive years, and null leaves an end open. "Since 2020" is from 2020, "after 2020" is from 2021, and "before 2018" is to 2017. The entry replaces both ends, so repeat one that stays. Papers without a recorded year are left out.
 - set_study_design: "designs" from the list in the format below. With "include_unconfirmed": false only papers whose record states the design are found. With true also papers whose text only mentions it. Use false when the researcher wants only that design. PaperLume then says how many papers were left out for this reason.
 - set_indexed_age: reads the official age headings only. "exclude_child_only" leaves out papers indexed for children and not for adults, "exclude_any_child" every paper indexed for children, "require_adult", "require_adult_only" and "require_child" keep only papers with such headings.
 - set_notes: whether the researcher wrote a private note about the paper.

@@ -200,8 +200,10 @@ function changed(states: readonly SearchState[], step: unknown, change: unknown,
   if (Array.isArray(next)) return null;
   return sameJson(describeChange(states[states.length - 1], next as SearchState), change) ? (next as SearchState) : null;
 }
-/** A change the user is asked about, or none. */
-const isOffer = (states: readonly SearchState[], { proposal, change, unsupported }: Body) => (proposal === null ? change === null : changed(states, proposal, change, unsupported) !== null);
+const isNoOffer = ({ proposal, change, missing }: Body) => proposal === null && change === null && list(words, 0, 0)(missing);
+/** A change the user is asked about, with what it would not do, or none. */
+const isOffer = (states: readonly SearchState[], body: Body) =>
+  isNoOffer(body) || (list(words, 0, ASK_LIMITS.maxMessageLength)(body.missing) && changed(states, body.proposal, body.change, body.unsupported) !== null);
 
 /** Filters are named if and only if they are the reason, and only those that this search has. */
 const namesFiltersOf = ({ local }: SearchState, body: Body) => {
@@ -247,7 +249,7 @@ function readOutcome(request: AskRequest, body: Body): Verdict {
     case "unsupported":
       return unless(!wishes(1)(body.unsupported) || !isOffer(states, body));
     case "not_searched":
-      return unless(!notSearched(body) || !namesFiltersOf(current, body) || !(TO_REVIEW.includes(body.reason) ? isOffer(states, body) : body.proposal === null && body.change === null));
+      return unless(!notSearched(body) || !namesFiltersOf(current, body) || !(TO_REVIEW.includes(body.reason) ? isOffer(states, body) : isNoOffer(body)));
     case "sign_unclear":
       return unless(!signUnclear(body));
     case "preset_question":

@@ -37,7 +37,7 @@ import type { ModelContext, SearchWarning } from "../librarySearch/state.ts";
 import type { FoundPapers } from "../librarySearch/answer.ts";
 
 /** Raised whenever an older browser and a newer function could misread each other. */
-export const ASK_VERSION = 1 as const;
+export const ASK_VERSION = 2 as const;
 
 export const ASK_LIMITS = Object.freeze({
   /** The whole request: 60 steps of ordinary size, or a few with the largest lists a filter may have. */
@@ -252,6 +252,19 @@ interface AnswerToMessage {
   readonly charge: AskCharge;
 }
 
+/** A change that is not applied yet, and what it would and would not do. */
+interface Offer {
+  readonly proposal: AskStep | null;
+  /** What `proposal` would do. Null exactly when there is none. */
+  readonly change: SearchChange | null;
+  /**
+   * Parts of the message that `proposal` does not do, in the user's words, such as "since 2020" or "case reports". `change` cannot show them.
+   * They have to stand beside it, or the proposal looks like all that was asked for. Empty when nothing is known to be missing, which is
+   * no promise that nothing is, and when there is no proposal.
+   */
+  readonly missing: readonly string[];
+}
+
 export interface AskAnswered extends AnswerToMessage, AskResult {
   readonly outcome: "answered";
   /** Append this. The new revision is `search.revision`. */
@@ -261,7 +274,7 @@ export interface AskAnswered extends AnswerToMessage, AskResult {
 }
 
 /** The model asks before it changes anything. It will see neither its question nor this message again. */
-export interface AskClarification extends AnswerToMessage {
+export interface AskClarification extends AnswerToMessage, Offer {
   readonly outcome: "clarification";
   readonly questions: readonly SearchQuestion[];
   /** Parts of the wish that have no stored field, to be named together with the question. A `proposal` sets them aside. */
@@ -272,12 +285,10 @@ export interface AskClarification extends AnswerToMessage {
    * applied, and the user's own words have to go again together with the answer.
    */
   readonly proposal: AskStep | null;
-  /** What `proposal` would do. Null exactly when there is none. */
-  readonly change: SearchChange | null;
 }
 
 /** Part of the wish has no stored field. Nothing changed. */
-export interface AskUnsupported extends AnswerToMessage {
+export interface AskUnsupported extends AnswerToMessage, Offer {
   readonly outcome: "unsupported";
   readonly unsupported: readonly UnsupportedRequest[];
   /**
@@ -285,8 +296,6 @@ export interface AskUnsupported extends AnswerToMessage {
    * search as not applied, also when nothing else changes. Null when there would be nothing to search for.
    */
   readonly proposal: AskStep | null;
-  /** What `proposal` would do. Null exactly when there is none. */
-  readonly change: SearchChange | null;
 }
 
 /**
@@ -308,22 +317,22 @@ export interface AskPresetQuestion extends AnswerToMessage {
 
 /**
  * The change was not applied, and nothing was searched. With the first three reasons the proposal may not be what the user asked
- * for, or even the opposite of it. Nobody can be sure from the words alone, so the user has to look at it and decide.
+ * for, or only a part of it, or even the opposite. Nobody can be sure from the words alone, so the user has to look at it and decide.
  */
-export interface AskNotSearched extends AnswerToMessage {
+export interface AskNotSearched extends AnswerToMessage, Offer {
   readonly outcome: "not_searched";
   readonly reason:
     /** The proposal lost or changed a sign the user typed, listed in `names`. */
     | "sign_changed"
     /**
      * It requires the terms in `names` although the message leaves them out, or the reverse, or the words of the message do not show
-     * which of the two is meant. Without names: a limit goes the other way than the message, as up to 2018 for "nothing before 2018", or the
-     * message leaves something out and the proposal does not.
+     * which of the two is meant. Without names: a limit has other years than the message, or goes the other way, as up to 2018 for "nothing
+     * before 2018", or the proposal does only a part of what the message asks for (`missing`).
      */
     | "direction_unclear"
     /**
-     * It does more than the message speaks of. It takes out, replaces or widens a part of the search, or it picks out a group, as "ER+ breast
-     * cancer" does for "breast cancer". `names` has the terms concerned. Without names it is a limit or a criterion.
+     * It does more than the message speaks of. It puts in, takes out, replaces or widens a part of the search, or it picks out a group, as
+     * "ER+ breast cancer" does for "breast cancer". `names` has the terms concerned. Without names it is a limit or a criterion.
      */
     | "scope_unclear"
     /** The terms in `names` have a sign that can be read in two ways, such as "ER + breast cancer". They are not searched and not offered either: they have to be written again. */
@@ -344,11 +353,9 @@ export interface AskNotSearched extends AnswerToMessage {
   readonly filters: readonly LocalLimitKind[];
   /**
    * With the first three reasons, the change as the model proposed it, unless something else stands in its way as well. Show `change`
-   * first. A user who wants just that can have it: append it and `run`, which is free. Null for every other reason.
+   * and `missing` first. A user who wants just that can have it: append it and `run`, which is free. Null for every other reason.
    */
   readonly proposal: AskStep | null;
-  /** What `proposal` would do. Null exactly when there is none. */
-  readonly change: SearchChange | null;
 }
 
 export interface AskRan extends AskResult {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ASK_DISCLOSURE_VERSION, ASK_LIMITS, begin, cancel, createSession, describeChange, editStep, messageRequest, readAskRequest, receive, replaySteps, runRequest, type AskSession, type AskStep } from "@/lib/askPaperLume";
+import { ASK_DISCLOSURE_VERSION, ASK_LIMITS, ASK_VERSION, begin, cancel, createSession, describeChange, editStep, messageRequest, readAskRequest, receive, replaySteps, runRequest, type AskSession, type AskStep } from "@/lib/askPaperLume";
 import { modelContext, type SearchEdit } from "@/lib/librarySearch";
-import { answered, offer, ran, said, statesAfter, topic, uuid, type Body } from "./answers";
+import { answered, NO_OFFER, offer, ran, said, statesAfter, topic, uuid, type Body } from "./answers";
 
 const [ID, OTHER] = [uuid(1), uuid(2)];
 const DEFAULT = { model: null, reasoning: null };
@@ -82,7 +82,7 @@ describe("what a repeated message is told about its unit", () => {
   it.each<[name: string, before: AskSession]>([
     ["no answer came", receive(waiting, OTHER, null).session],
     ["the answer could not be read", receive(waiting, OTHER, { ...answered(request, topic(1, "naps")), answer: null }).session],
-    ["the answer was of another version", receive(waiting, OTHER, { version: 2 }).session],
+    ["the answer was of another version", receive(waiting, OTHER, { version: ASK_VERSION + 1 }).session],
     ["the answer did not know", receive(waiting, OTHER, failure("temporarily_unavailable", { charge: "unknown" })).session],
     ["it is still worked on", receive(waiting, OTHER, failure("request_in_progress", { retry_after_seconds: 90 })).session],
     ["the user stopped waiting", cancel(waiting)],
@@ -108,7 +108,7 @@ describe("what a repeated message is told about its unit", () => {
     const other = ask(before, uuid(3));
     expect(receive(begin(before, uuid(3), other), uuid(3), said(other, { error: "temporarily_unavailable", charge: "none" }))).toMatchObject({ response: { charge: "none" }, session: { unsettled: [OTHER] } });
     const page = runRequest(before);
-    expect(receive(begin(before, "page", page), "page", { version: 1, error: "temporarily_unavailable", message: "Not now.", charge: "none", base_revision: 1 })).toMatchObject({ response: { charge: "none" }, session: { unsettled: [OTHER] } });
+    expect(receive(begin(before, "page", page), "page", { version: ASK_VERSION, error: "temporarily_unavailable", message: "Not now.", charge: "none", base_revision: 1 })).toMatchObject({ response: { charge: "none" }, session: { unsettled: [OTHER] } });
   });
 });
 
@@ -133,12 +133,11 @@ describe("taking in an answer", () => {
   const steps = [topic(0, "sleep")];
   const wish = { kind: "sample_size", words: "at least 100 people" };
   const aside = { ...topic(1, "naps"), without_unsupported: true, edit: { ...(topic(1, "naps") as { edit: SearchEdit }).edit, unsupported: [wish] } } as unknown as AskStep;
-  const NONE = { proposal: null, change: null };
   it.each<[name: string, fields: Body]>([
     ["a question", { outcome: "clarification", questions: [{ kind: "meaning", words: "Which one?" }], unsupported: [], ...offer(steps, topic(1, "naps")) }],
     ["a proposal that needs the user's consent", { outcome: "unsupported", unsupported: [wish], ...offer(steps, aside) }],
     ["a change that was not applied", { outcome: "not_searched", reason: "sign_changed", names: ["ER+"], filters: [], ...offer(steps, topic(1, "naps")) }],
-    ["a change that cannot be searched", { outcome: "not_searched", reason: "cannot_be_searched", names: ["of the"], filters: [], ...NONE }],
+    ["a change that cannot be searched", { outcome: "not_searched", reason: "cannot_be_searched", names: ["of the"], filters: [], ...NO_OFFER }],
     ["a sign that can be read in two ways", { outcome: "sign_unclear", signs: [{ name: "ER", sign: "+" }], readings: [{ meaning: "sign", message: "ER+" }] }],
     ["a question about presets", { outcome: "preset_question", search: modelContext(statesAfter(steps)[1]) }],
     ["a search that ended too late", { error: "search_timed_out", ...offer(steps, topic(1, "naps")) }],
@@ -154,7 +153,7 @@ describe("taking in an answer", () => {
   it("takes in that a search with further steps was not run", () => {
     const session = searched();
     const request = runRequest(session, { add: [{ kind: "restore", revision: 0 }] });
-    const response = { version: 1, outcome: "not_run", base_revision: 2, reason: "nothing_left", names: [], filters: [] };
+    const response = { version: ASK_VERSION, outcome: "not_run", base_revision: 2, reason: "nothing_left", names: [], filters: [] };
     expect(receive(begin(session, "undo", request), "undo", response)).toEqual({ session, taken: true, response });
   });
 
@@ -189,7 +188,7 @@ describe("taking in an answer", () => {
     // Nor can a question or a proposal go on from there, also when the new search only has fewer steps.
     const proposed = offer(old.steps, topic(1, "naps"));
     const about: readonly Body[] = [
-      { outcome: "clarification", questions: [{ kind: "meaning", words: "Which one?" }], unsupported: [], ...NONE },
+      { outcome: "clarification", questions: [{ kind: "meaning", words: "Which one?" }], unsupported: [], ...NO_OFFER },
       { outcome: "unsupported", unsupported: [wish], ...offer(old.steps, aside) },
       { outcome: "sign_unclear", signs: [{ name: "ER", sign: "+" }], readings: [{ meaning: "sign", message: "ER+" }] },
       { outcome: "not_searched", reason: "sign_changed", names: ["ER+"], filters: [], ...proposed },
@@ -224,6 +223,6 @@ describe("taking in an answer", () => {
       // Nothing is sent again by itself. The user can, and then the answer is taken.
       expect(receive(begin(after, OTHER, request), OTHER, right)).toMatchObject({ taken: true, session: { pending: null, last: { answer: { total: 1 } } } });
     }
-    expect(receive(waiting, OTHER, { ...right, version: 2 })).toEqual({ session: { ...session, unsettled: [OTHER] }, taken: false, reason: "other_version" });
+    expect(receive(waiting, OTHER, { ...right, version: ASK_VERSION + 1 })).toEqual({ session: { ...session, unsettled: [OTHER] }, taken: false, reason: "other_version" });
   });
 });

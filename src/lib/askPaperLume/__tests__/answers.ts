@@ -2,7 +2,7 @@
  * Whole answers of the service for the tests: no field is missing, and every number fits the
  * others. What the service itself wrote is in `../__fixtures__/examples.json`.
  */
-import { describeChange, notesFor, replaySteps, type AskMessageRequest, type AskRunRequest, type AskStep } from "@/lib/askPaperLume";
+import { ASK_VERSION, describeChange, notesFor, replaySteps, type AskMessageRequest, type AskRunRequest, type AskStep } from "@/lib/askPaperLume";
 import { modelContext, type FoundPapers, type SearchEdit, type SearchState } from "@/lib/librarySearch";
 
 export const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -60,12 +60,13 @@ export function found(state: SearchState, total: number, { limit, offset }: AskR
   };
 }
 
-const head = ({ request_id, base_revision }: AskMessageRequest) => ({ version: 1, request_id, base_revision, charge: "counted" });
-/** What a step does, as the service says it beside the step. */
-export function offer(steps: readonly AskStep[], proposal: AskStep): Body {
+const head = ({ request_id, base_revision }: AskMessageRequest) => ({ version: ASK_VERSION, request_id, base_revision, charge: "counted" });
+/** What a step does, as the service says it beside the step, and what of the message it does not do. */
+export function offer(steps: readonly AskStep[], proposal: AskStep, missing: readonly string[] = []): Body {
   const states = statesAfter([...steps, proposal]);
-  return sent({ proposal, change: describeChange(states[states.length - 2], states[states.length - 1]) });
+  return sent({ proposal, change: describeChange(states[states.length - 2], states[states.length - 1]), missing });
 }
+export const NO_OFFER = { proposal: null, change: null, missing: [] };
 
 export function answered(request: AskMessageRequest, step: AskStep, total = 1): Body {
   const states = statesAfter([...request.steps, step]);
@@ -79,7 +80,7 @@ export function ran(request: AskRunRequest, total = 1): Body {
   const states = statesAfter(request.steps);
   const state = states[states.length - 1];
   const answer = found(state, total, request.page, request.with_ids);
-  return sent({ version: 1, outcome: "ran", base_revision: request.base_revision, search: modelContext(state), answer, notes: notesFor(state, answer) });
+  return sent({ version: ASK_VERSION, outcome: "ran", base_revision: request.base_revision, search: modelContext(state), answer, notes: notesFor(state, answer) });
 }
 
 /** Any other outcome of a message, or an error, with the fields that are its own. */

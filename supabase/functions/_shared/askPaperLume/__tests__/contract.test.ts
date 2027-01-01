@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { ASK_DISCLOSURE_TEXT, ASK_DISCLOSURE_VERSION, ASK_NOT_SENT, ASK_SENT, readAskRequest } from "../contract.ts";
+import { ASK_DISCLOSURE_TEXT, ASK_DISCLOSURE_VERSION, ASK_NOT_SENT, ASK_SENT, ASK_VERSION, readAskRequest } from "../contract.ts";
 
 type Json = Record<string, unknown>;
 
@@ -13,9 +13,9 @@ const STEPS: Json[] = [
 ];
 const ID = "0a0b0c0d-1111-4222-8333-444455556666";
 const VALID = {
-  options: { version: 1, action: "options", selection: { model: null, reasoning: null } },
+  options: { version: ASK_VERSION, action: "options", selection: { model: null, reasoning: null } },
   ask: {
-    version: 1,
+    version: ASK_VERSION,
     action: "ask",
     request_id: ID,
     message: "Find papers about semaglutide.",
@@ -24,7 +24,7 @@ const VALID = {
     selection: { model: "anthropic/claude-opus-5-6", reasoning: "high" },
     confirmation: "0123456789abcdef".repeat(4),
   },
-  run: { version: 1, action: "run", base_revision: 4, steps: STEPS, page: { limit: 25, offset: 0 }, with_ids: false },
+  run: { version: ASK_VERSION, action: "run", base_revision: 4, steps: STEPS, page: { limit: 25, offset: 0 }, with_ids: false },
 } satisfies Record<string, Json>;
 type Action = keyof typeof VALID;
 const ACTIONS = Object.keys(VALID) as Action[];
@@ -89,7 +89,7 @@ describe("a request that is refused, with the place and the reason", () => {
   });
 
   it.each<[path: string, code: string, values: unknown[]]>([
-    ["version", "unsupported_version", [0, 2, "1", null, [1]]],
+    ["version", "unsupported_version", [0, ASK_VERSION - 1, ASK_VERSION + 1, String(ASK_VERSION), null, [ASK_VERSION]]],
     ["action", "invalid_value", ["search", "Ask", "", null, 1, ["ask"], "toString"]],
     ["request_id", "invalid_value", ["", ID.slice(1), `${ID} `, `{${ID}}`, ID.replaceAll("-", ""), 7, null, [ID]]],
     ["message", "invalid_value", [null, 7, ["text"], {}]],

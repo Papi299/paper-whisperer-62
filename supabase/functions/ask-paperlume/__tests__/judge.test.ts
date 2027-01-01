@@ -37,6 +37,8 @@ function judge(message: string, state: SearchState, answer: unknown) {
     expect(next).toMatchObject({ revision: state.revision + 1 });
     if (judgement.kind === "change") expect(next).toEqual(judgement.state);
   }
+  // Nothing is missing from a change that is not there.
+  else if ("missing" in judgement) expect(judgement.missing).toEqual([]);
   return judgement;
 }
 /** The operations of a proposal, as the kinds of change they make. */
@@ -69,7 +71,7 @@ describe("no usable answer", () => {
 describe("a proposal that is refused", () => {
   it("cannot_be_searched, with every term and name concerned", () => {
     const answer = { add_concepts: [requires("appetite", "HER2 -"), requires("1\u00bd tablets")], set_authors: [{ names: ["Larsen I", "Smith A -"] }] };
-    expect(judge("HER2", search, answer)).toEqual({ kind: "refused", reason: "cannot_be_searched", names: ["HER2 -", "1\u00bd tablets", "Smith A -"], proposal: null });
+    expect(judge("HER2", search, answer)).toEqual({ kind: "refused", reason: "cannot_be_searched", names: ["HER2 -", "1\u00bd tablets", "Smith A -"], proposal: null, missing: [] });
     expect(judge("HER2", search, { add_terms: [{ ref: "c1", terms: words("HER2 -") }] })).toMatchObject({ reason: "cannot_be_searched", names: ["HER2 -"] });
   });
 
@@ -81,7 +83,7 @@ describe("a proposal that is refused", () => {
     ["concepts in the search", { add_concepts: many(6).map((text) => requires(text)) }],
     ["characters in the search", { add_concepts: [requires(...many(12, 80)), requires("appetite", "food intake")], add_terms: [{ ref: "c1", terms: words(...many(3, 40)) }] }],
   ])("too_large: %s", (_, answer) => {
-    expect(judge("more", search, answer)).toEqual({ kind: "refused", reason: "too_large", names: [], proposal: null });
+    expect(judge("more", search, answer)).toEqual({ kind: "refused", reason: "too_large", names: [], proposal: null, missing: [] });
   });
 
   it("too_large: the request, when the picked filters fill it", () => {
@@ -90,12 +92,12 @@ describe("a proposal that is refused", () => {
       { kind: "set_filter", limit: { kind: "keywords", include: texts("in"), match: "any", exclude: texts("out") } },
       { kind: "set_filter", limit: { kind: "assigned_study_types", group: "Trials", values: texts("type") } },
     );
-    expect(judge("since 2020", picked, { set_years: [year] })).toEqual({ kind: "refused", reason: "too_large", names: [], proposal: null });
+    expect(judge("since 2020", picked, { set_years: [year] })).toEqual({ kind: "refused", reason: "too_large", names: [], proposal: null, missing: [] });
     // Whatever else the answer says, the user learns that the search cannot be made.
     const questions = [{ kind: "meaning", words: "Which year?" }];
     for (const more of [{ unsupported: [other("in Dutch")] }, { questions }]) expect(judge("since 2020", picked, { set_years: [year], ...more })).toMatchObject({ kind: "refused", reason: "too_large" });
     // A lost sign comes first, and then there is nothing to run.
-    expect(judge("ER+ since 2020", picked, { set_years: [year] })).toEqual({ kind: "refused", reason: "sign_changed", names: ["ER+"], proposal: null });
+    expect(judge("ER+ since 2020", picked, { set_years: [year] })).toEqual({ kind: "refused", reason: "sign_changed", names: ["ER+"], proposal: null, missing: [] });
   });
 
   it("sign_changed, with the names as they were typed", () => {
@@ -112,7 +114,7 @@ describe("a proposal that is refused", () => {
   });
   it("sign_changed, without a change that could not be run", () => {
     const nine = Array.from({ length: 9 }, (_, i) => `CD${i + 1}-`);
-    const refused = { kind: "refused", reason: "sign_changed", names: ["ER+"], proposal: null };
+    const refused = { kind: "refused", reason: "sign_changed", names: ["ER+"], proposal: null, missing: [] };
     expect(judge("ER+ tumours", search, { start_over: true })).toEqual(refused);
     expect(judge(`ER+ tumours, ${nine.join(" ")}`, search, { add_concepts: [requires(...nine)] })).toEqual(refused);
     expect(judge("ER+ tumours that worked", search, { add_concepts: [requires("ER")], unsupported: [other("that worked")] })).toEqual(refused);
@@ -120,7 +122,7 @@ describe("a proposal that is refused", () => {
   });
 
   it("nothing_left", () => {
-    expect(judge("drop semaglutide", search, { remove_concepts: ["c1"] })).toEqual({ kind: "refused", reason: "nothing_left", names: [], proposal: null });
+    expect(judge("drop semaglutide", search, { remove_concepts: ["c1"] })).toEqual({ kind: "refused", reason: "nothing_left", names: [], proposal: null, missing: [] });
     expect(judge("start again", search, { start_over: true })).toMatchObject({ reason: "nothing_left" });
     // Also when the message does not speak of it.
     expect(judge("only since 2020", search, { remove_concepts: ["c1"] })).toMatchObject({ reason: "nothing_left", proposal: null });
@@ -143,7 +145,7 @@ describe("a proposal that may not be what the message asks for", () => {
   });
 
   it("is refused for an unclear sign first, and then never offered", () => {
-    const refused = { kind: "refused", reason: "term_unclear", names: ["ER + breast cancer"], proposal: null };
+    const refused = { kind: "refused", reason: "term_unclear", names: ["ER + breast cancer"], proposal: null, missing: [] };
     // The sign is lost as well. The reading that would find the wrong papers must not be one click away.
     expect(judge("ER+ breast cancer", empty, { add_concepts: [requires("ER + breast cancer")] })).toEqual(refused);
     expect(judge("only since 2020", marked, { set_years: [year], add_terms: [{ ref: "c3", terms: words("ER + breast cancer") }] })).toEqual(refused);
@@ -156,16 +158,16 @@ describe("a proposal that may not be what the message asks for", () => {
 
   it("is refused also beside a question or a part that cannot be applied, and then it is not offered", () => {
     for (const more of [{ questions: [{ kind: "projects", words: "Which Project?" }] }, { unsupported: [other("in Dutch")] }]) {
-      expect(judge("Exclude ER+ tumours, in my Project, in Dutch", search, { add_concepts: [requires("ER+")], ...more })).toEqual({ kind: "refused", reason: "direction_unclear", names: ["ER+"], proposal: null });
-      expect(judge("since 2020, in my Project, in Dutch", marked, { remove_concepts: ["c1"], set_years: [year], ...more })).toEqual({ kind: "refused", reason: "scope_unclear", names: ["ER+"], proposal: null });
+      expect(judge("Exclude ER+ tumours, in my Project, in Dutch", search, { add_concepts: [requires("ER+")], ...more })).toEqual({ kind: "refused", reason: "direction_unclear", names: ["ER+"], proposal: null, missing: [] });
+      expect(judge("since 2020, in my Project, in Dutch", marked, { remove_concepts: ["c1"], set_years: [year], ...more })).toEqual({ kind: "refused", reason: "scope_unclear", names: ["ER+"], proposal: null, missing: [] });
     }
     // Here nothing would be left to search for, and the question would hide it.
-    expect(judge("the ones in my Project", search, { remove_concepts: ["c1"], questions: [{ kind: "projects", words: "Which Project?" }] })).toEqual({ kind: "refused", reason: "scope_unclear", names: ["semaglutide"], proposal: null });
+    expect(judge("the ones in my Project", search, { remove_concepts: ["c1"], questions: [{ kind: "projects", words: "Which Project?" }] })).toEqual({ kind: "refused", reason: "scope_unclear", names: ["semaglutide"], proposal: null, missing: [] });
   });
 
   it("is not offered when it could not be run", () => {
     const nine = Array.from({ length: 9 }, (_, i) => `CD${i + 1}-`);
-    expect(judge(`Exclude ${nine.join(", ")}`, search, { add_concepts: [requires(...nine)] })).toEqual({ kind: "refused", reason: "direction_unclear", names: nine, proposal: null });
+    expect(judge(`Exclude ${nine.join(", ")}`, search, { add_concepts: [requires(...nine)] })).toEqual({ kind: "refused", reason: "direction_unclear", names: nine, proposal: null, missing: [] });
   });
 });
 
@@ -176,7 +178,7 @@ describe("names with a number and a minus", () => {
   it("may be eight in a search, not nine, and all nine are named", () => {
     expect(ASK_LIMITS.maxMinusNames).toBe(8);
     expect(ask(empty, names(8)).kind).toBe("change");
-    expect(ask(empty, names(9))).toEqual({ kind: "refused", reason: "too_many_minus_names", names: names(9), proposal: null });
+    expect(ask(empty, names(9))).toEqual({ kind: "refused", reason: "too_many_minus_names", names: names(9), proposal: null, missing: [] });
   });
 
   it("count together with those the search has, and without those it loses", () => {
@@ -201,10 +203,10 @@ describe("a question", () => {
   });
 
   it("stands alone when the model only asks", () => {
-    expect(judge("in my Project", search, { questions })).toEqual({ kind: "questions", questions, unsupported: [], proposal: null });
+    expect(judge("in my Project", search, { questions })).toEqual({ kind: "questions", questions, unsupported: [], proposal: null, missing: [] });
     // A proposal with nothing but the wish would hide that the topic of the message is not in it.
     for (const message of ["sleep papers in my Project, more than 100 participants", "ER+ tumours in my Project, more than 100 participants"]) {
-      expect(judge(message, search, { questions, unsupported })).toEqual({ kind: "questions", questions, unsupported, proposal: null });
+      expect(judge(message, search, { questions, unsupported })).toEqual({ kind: "questions", questions, unsupported, proposal: null, missing: [] });
     }
   });
 
@@ -214,8 +216,8 @@ describe("a question", () => {
     ["too_many_minus_names", nine.join(" "), { add_concepts: [requires(...nine)] }, nine],
     ["cannot_be_searched", "HER2 in my Project", { add_concepts: [requires("HER2 -")] }, ["HER2 -"]],
   ])("does not hide a change that is refused: %s", (reason, message, answer, names) => {
-    expect(judge(message, search, { ...answer, questions })).toEqual({ kind: "refused", reason, names, proposal: null });
-    expect(judge(message, search, { ...answer, questions, unsupported })).toEqual({ kind: "refused", reason, names, proposal: null });
+    expect(judge(message, search, { ...answer, questions })).toEqual({ kind: "refused", reason, names, proposal: null, missing: [] });
+    expect(judge(message, search, { ...answer, questions, unsupported })).toEqual({ kind: "refused", reason, names, proposal: null, missing: [] });
   });
 
   it("may leave the search empty until it is answered: a new search in a Project", () => {
@@ -223,7 +225,7 @@ describe("a question", () => {
   });
 
   it("hides nothing behind a new search where there was none", () => {
-    for (const more of [{}, { unsupported }]) expect(judge("start over, in my Project", empty, { start_over: true, questions, ...more })).toEqual({ kind: "questions", questions, unsupported: [], ...more, proposal: null });
+    for (const more of [{}, { unsupported }]) expect(judge("start over, in my Project", empty, { start_over: true, questions, ...more })).toEqual({ kind: "questions", questions, unsupported: [], ...more, proposal: null, missing: [] });
     // It is a change where the search has anything, a picked filter or a wish too, and with a topic.
     const picked = after({ kind: "set_filter", limit: { kind: "projects", include: [id(7)], match: "any", exclude: [] } });
     for (const state of [search, picked, after(change(0, [], [other("that worked")])), after(change(0, [{ op: "add_limit", limit: { kind: "years", ...year } }]))]) {
@@ -255,7 +257,7 @@ describe("a wish that cannot be applied", () => {
   });
 
   it("stands alone when nothing would be left to search for", () => {
-    expect(judge("only those that worked", empty, { unsupported })).toEqual({ kind: "unsupported", unsupported, proposal: null });
+    expect(judge("only those that worked", empty, { unsupported })).toEqual({ kind: "unsupported", unsupported, proposal: null, missing: [] });
     expect(judge("drop semaglutide, only those that worked", search, { remove_concepts: ["c1"], unsupported })).toMatchObject({ kind: "unsupported", proposal: null });
   });
 
@@ -306,7 +308,7 @@ describe("a wish to leave out animals", () => {
     ["beside a new topic that names an animal", "studies in mice but not in rats", { add_concepts: [requires("mice")] }, [other("rats")], ["add_concept"]],
     ["made an exclusion beside other words in quotes", "\"food noise\" in the title, no mice", { add_concepts: [requires("food noise"), excluding("mice")] }, [other("mice")], ["add_concept"]],
     ["made an exclusion beside other words that are mentioned", "papers that mention hunger, I don't like mice", { add_concepts: [requires("hunger"), excluding("mice")] }, [other("mice")], ["add_concept"]],
-    ["beside another exclusion", "no rats, no adolescents", { add_concepts: [excluding("adolescents")], add_terms: [{ ref: "c3", terms: words("infants") }] }, [other("rats")], ["add_concept", "add_alternatives"]],
+    ["beside another exclusion", "no rats, no adolescents or infants", { add_concepts: [excluding("adolescents")], add_terms: [{ ref: "c3", terms: words("infants") }] }, [other("rats")], ["add_concept", "add_alternatives"]],
   ])("is reported when it was %s", (_, message, answer, unsupported, ops) => {
     const judgement = judge(message, adults, answer);
     expect(judgement.kind).toBe("unsupported");
@@ -330,7 +332,7 @@ describe("a wish to leave out animals", () => {
 
   it("is reported beside a wish about words", () => {
     for (const more of [{}, { add_concepts: [excluding("mice")] }]) {
-      const judgement = judge("exclude mice in the title, and no animal studies", search, { set_years: [year], ...more });
+      const judgement = judge("since 2020, exclude mice in the title, and no animal studies", search, { set_years: [year], ...more });
       expect(judgement).toMatchObject({ kind: "unsupported", unsupported: [other("animal studies")] });
       expect("proposal" in judgement && opsOf(judgement.proposal)).toEqual(["add_limit"]);
     }
@@ -349,8 +351,8 @@ describe("a wish to leave out animals", () => {
 
   it("is reported beside a question, and an animal that is only named is not", () => {
     const questions = [{ kind: "projects", words: "Which Project do you mean?" }];
-    expect(judge("no mice, in my Project", search, { questions })).toEqual({ kind: "questions", questions, unsupported: [other("mice")], proposal: null });
-    expect(judge("sleep in mice, in my Project", search, { questions })).toEqual({ kind: "questions", questions, unsupported: [], proposal: null });
+    expect(judge("no mice, in my Project", search, { questions })).toEqual({ kind: "questions", questions, unsupported: [other("mice")], proposal: null, missing: [] });
+    expect(judge("sleep in mice, in my Project", search, { questions })).toEqual({ kind: "questions", questions, unsupported: [], proposal: null, missing: [] });
     // Once it proposes something, it should have come to the mice as well.
     expect(judge("sleep in mice, in my Project", search, { questions, add_concepts: [requires("sleep")] })).toMatchObject({ kind: "questions", unsupported: [other("mice")] });
   });
@@ -362,7 +364,7 @@ describe("a wish to leave out animals", () => {
 
   it("is not reported twice when the model asks about it", () => {
     const questions = [{ kind: "meaning", words: "Do you also mean animal cells?" }];
-    expect(judge("no animal studies", search, { add_concepts: [excluding("animals")], questions })).toEqual({ kind: "questions", questions, unsupported: [], proposal: null });
+    expect(judge("no animal studies", search, { add_concepts: [excluding("animals")], questions })).toEqual({ kind: "questions", questions, unsupported: [], proposal: null, missing: [] });
   });
 
   it("can be taken back", () => {
@@ -395,8 +397,8 @@ describe("a wish to leave out animals", () => {
     expect(judge("semaglutide in mice", empty, { add_concepts: [requires("semaglutide"), requires("murine")] }).kind).toBe("change");
     expect(judge("or mouse studies", search, { add_terms: [{ ref: "c1", terms: words("mouse") }] }).kind).toBe("change");
     expect(judge("leave out papers that mention mice", search, { add_concepts: [excluding("mice")] }).kind).toBe("change");
-    // An exclusion of mice has nothing of a search for dogs, but names an animal. That is as far as this looks.
-    expect(judge("no papers with the word mice, in dogs", search, { add_concepts: [excluding("mice")] }).kind).toBe("change");
+    // An exclusion of mice has nothing of a search for dogs, but names an animal. That is as far as this looks. Another check misses the dogs.
+    expect(judge("no papers with the word mice, in dogs", search, { add_concepts: [excluding("mice")] })).toMatchObject({ kind: "refused", reason: "direction_unclear", missing: ["dogs"] });
   });
 
   it("takes no word for people as a topic", () => {
@@ -412,7 +414,7 @@ describe("a wish to leave out animals", () => {
     const both = judge("compare mice and humans", search, { add_concepts: [requires("humans")] });
     expect(both).toMatchObject({ kind: "unsupported", unsupported: [other("mice")] });
     expect("proposal" in both && opsOf(both.proposal)).toEqual(["add_concept"]);
-    const without = judge("only in humans, no patients", search, { add_concepts: [excluding("people")] });
+    const without = judge("only in humans, no patients", search, { add_concepts: [excluding("patients")] });
     expect("proposal" in without && opsOf(without.proposal)).toEqual(["add_concept"]);
   });
 

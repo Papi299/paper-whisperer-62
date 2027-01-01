@@ -25,6 +25,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAskResponse } from "../../src/lib/askPaperLume/response.ts";
+import { ASK_VERSION } from "../../supabase/functions/_shared/askPaperLume/contract.ts";
 import { begin, createSession, messageRequest, receive, runRequest } from "../../src/lib/askPaperLume/session.ts";
 import { jsonLiteral, literal, localDatabase } from "../library-search/local-database.mjs";
 import { envelope } from "../../supabase/functions/ask-paperlume/__tests__/support.ts";
@@ -116,7 +117,7 @@ async function makeExamples({ owner, tester, second, manager }) {
     examples.push({ name, about, account: by, model_answer: reply, request, status, response: body });
     return body;
   };
-  const options = (selection = DEFAULT) => ({ version: 1, action: "options", selection });
+  const options = (selection = DEFAULT) => ({ version: ASK_VERSION, action: "options", selection });
   const { confirmation } = await example("options-tester", "What an ordinary tester may use: the default model. The panel shows this disclosure before the first message.", options());
   const ask = (session, text, changes = {}) => ({ ...messageRequest(session, { requestId: id("c0", (next += 1)), text, selection: DEFAULT, confirmation }), ...changes });
 
@@ -186,6 +187,9 @@ async function makeExamples({ owner, tester, second, manager }) {
   await example("options-owner", "An account that may choose a model.", options(), { by: "owner" });
   await example("options-chosen", "The disclosure for a chosen model and level.", options({ model: "anthropic/claude-opus-5-6", reasoning: "high" }), { by: "owner" });
   await example("choice-refused", "An account that may not choose a model asks for one. The panel falls back to the default and says so.", options({ model: "anthropic/claude-opus-5-6", reasoning: "high" }));
+  await example("part-missing", "The model took other years and left out one of two things. Nothing was searched, and the unit went back. The panel shows the change, and beside it what the message asks for and the change does not do.", ask(fresh, "Semaglutide since 2020, no reviews or case reports"), {
+    reply: { add_concepts: [topic(term("semaglutide")), { role: "exclude", terms: [term("reviews")] }], set_years: [{ from: 2015, to: 2018 }] },
+  });
   return examples;
 }
 
@@ -387,7 +391,7 @@ async function checkLostCalls(tester, confirmation) {
 async function checkAccess({ owner, tester, manager, stranger }, confirmation) {
   const request = () => messageRequest(createSession(), { requestId: crypto.randomUUID(), text: "semaglutide", selection: DEFAULT, confirmation });
   const refused = async (who, name) => {
-    for (const body of [{ version: 1, action: "options", selection: DEFAULT }, request(), runRequest(createSession())]) {
+    for (const body of [{ version: ASK_VERSION, action: "options", selection: DEFAULT }, request(), runRequest(createSession())]) {
       const answer = await askInstance(local, { token: who.token, request: body });
       assert.deepEqual([name, answer.status, answer.body.error, answer.sent.length], [name, 403, "not_enabled", 0]);
     }

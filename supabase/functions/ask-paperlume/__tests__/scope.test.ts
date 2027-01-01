@@ -4,7 +4,7 @@ import { ASK_LIMITS } from "../../_shared/askPaperLume/contract.ts";
 import { applySearchEdit, createSearch, type SearchState } from "../../_shared/librarySearch/state.ts";
 import { judgeAnswer } from "../judge.ts";
 import { readProposal } from "../proposal.ts";
-import { againstTheMessage, unasked, unclearTerms } from "../scope.ts";
+import { againstTheMessage, unasked, unclearTerms, unfulfilled } from "../scope.ts";
 import { lostSigns } from "../signs.ts";
 import { requires, words, type Row } from "./support.ts";
 
@@ -22,6 +22,8 @@ function apply(state: SearchState, answer: Row): SearchState {
 /** A search from topics and limits, one step each. */
 const search = (...parts: Row[]) => parts.reduce((state: SearchState, part) => apply(state, "role" in part ? { add_concepts: [part] } : part), createSearch());
 
+/** "The last five years" begin in 2022. */
+const THIS_YEAR = 2027;
 const since = { set_years: [{ from: 2020, to: null }] };
 const trials = { set_study_design: [{ designs: ["randomized_controlled_trial"], include_unconfirmed: false }] };
 const nothing = createSearch();
@@ -71,7 +73,7 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["I can't find papers on ER+ tumours", nothing, { add_concepts: [R("ER+")] }],
     ["papers on ER+ tumours except in men", nothing, { add_concepts: [R("ER+"), X("men|male")] }],
     ["exclude only ER+ tumours", S, { add_concepts: [X("ER+")] }],
-    ["no reviews, only ER+ tumours", nothing, { add_concepts: [R("ER+")], set_study_design: [{ designs: ["randomized_controlled_trial", "clinical_trial", "observational_study"], include_unconfirmed: true }] }],
+    ["no reviews, only ER+ tumours", nothing, { add_concepts: [R("ER+"), X("review")] }],
     ["no reviews and find ER+ tumours", nothing, { add_concepts: [R("ER+"), X("review")] }],
     ["exclude chemotherapy", S, { add_concepts: [X("chemotherapy|chemoradiotherapy")] }],
     ["Exclude heart attack", S, { add_concepts: [X("myocardial infarction|heart attack")] }],
@@ -83,7 +85,6 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["NO donors in hypertension", nothing, { add_concepts: [R("NO donors|nitric oxide donors"), R("hypertension")] }],
     ["NO synthase and sepsis", nothing, { add_concepts: [R("nitric oxide synthase"), R("sepsis")] }],
     ["No, only in rats", S, { add_concepts: [R("rats")] }],
-    ["no papers with the word mice, in dogs", S, { add_concepts: [X("mice")] }],
     ["no papers with mice in the title", S, { add_concepts: [X("mice")] }],
     ["without the word \"mice\"", S, { add_concepts: [X("mice")] }],
     ["exclude papers that mention mice", S, { add_concepts: [X("mice")] }],
@@ -130,11 +131,10 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["Which of my papers deal with long COVID in children?", nothing, { add_concepts: [R("long COVID|post-COVID condition"), R("children|pediatric")] }],
     ["papers about depression, but no cell models", nothing, { add_concepts: [R("depression"), X("cell model")] }],
     ["GLP-1 agonists and the gut microbiome, excluding reviews", nothing, { add_concepts: [R("GLP-1 agonists"), R("gut microbiome"), X("review")] }],
-    ["GLP-1 agonists and the gut microbiome, excluding reviews", nothing, { add_concepts: [R("GLP-1 agonists"), R("gut microbiome")], set_study_design: [{ designs: ["randomized_controlled_trial", "clinical_trial", "observational_study"], include_unconfirmed: true }] }],
     ["Excluding reviews, show me papers on ER+ breast cancer", nothing, { add_concepts: [R("ER+"), R("breast cancer"), X("review")] }],
     ["Without reviews: ER+ breast cancer", nothing, { add_concepts: [R("ER+"), R("breast cancer"), X("review")] }],
     ["I don't want reviews, just trials of semaglutide", nothing, { add_concepts: [R("semaglutide"), X("review")], ...trials }],
-    ["I don't want reviews, I want trials of semaglutide", nothing, { add_concepts: [R("semaglutide"), X("review")] }],
+    ["I don't want reviews, I want trials of semaglutide", nothing, { add_concepts: [R("semaglutide"), X("review")], ...trials }],
     ["semaglutide, not in adolescents", nothing, { add_concepts: [R("semaglutide"), X("adolescents|adolescent")] }],
     ["semaglutide, not in adolescents", nothing, { add_concepts: [R("semaglutide")], set_indexed_age: [{ rule: "exclude_any_child" }] }],
     ["HIV-negative men", nothing, { add_concepts: [R("HIV-|HIV-negative"), R("men")] }],
@@ -176,7 +176,7 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["exclude HER2+ too", BX, { add_terms: [{ ref: "c3", terms: terms("HER2+") }] }],
     ["allow ER+ after all", BX, { remove_concepts: ["c3"] }],
     ["ER+ is okay", BX, { remove_concepts: ["c3"] }],
-    ["ER+ breast cancer since 2020 without reviews", nothing, { add_concepts: [R("ER+"), R("breast cancer")], ...since, set_study_design: [{ designs: ["randomized_controlled_trial"], include_unconfirmed: true }] }],
+    ["ER+ breast cancer since 2020 without reviews", nothing, { add_concepts: [R("ER+"), R("breast cancer"), X("review")], ...since }],
     ["no older than 2015", S, { set_years: [{ from: 2015, to: null }] }],
     ["only papers without my notes", S, { set_notes: [{ present: false }] }],
     ["no reviews of semaglutide", S, { add_concepts: [X("review")] }],
@@ -240,7 +240,7 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["exclude: surgery", BC, { add_concepts: [X("surgery")] }],
     ["Exclude:\n- ER+\n- HER2+", BC, { add_concepts: [X("ER+"), X("HER2+")] }],
     ["Topics:\n- sleep\n- insomnia", nothing, { add_concepts: [R("sleep"), R("insomnia")] }],
-    ["exclude in vitro and cell studies", BC, { add_concepts: [X("cell studies")] }],
+    ["exclude in vitro and cell studies", BC, { add_concepts: [X("in vitro"), X("cell studies")] }],
     ["semaglutide and obesity, reviews excluded", nothing, { add_concepts: [R("semaglutide"), R("obesity"), X("review")] }],
     ["nothing before 2018, sleep and obesity", nothing, { add_concepts: [R("sleep"), R("obesity")], set_years: [{ from: 2018, to: null }] }],
     ["statins did not help, now ER+ tumours", nothing, { add_concepts: [R("ER+")] }],
@@ -305,6 +305,9 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["I don't want ER+ papers", S, { add_concepts: [R("ER+")] }],
     ["do not exclude ER+ tumours", S, { add_concepts: [X("ER+")] }],
     ["ER- rather than ER+", nothing, { add_concepts: [R("ER-"), R("ER+")] }],
+    // Papers in dogs, or none of them?
+    ["no papers with the word mice, in dogs", S, { add_concepts: [X("mice"), R("dogs")] }],
+    ["no papers with the word mice, in dogs", S, { add_concepts: [X("mice")] }],
     ["papers about sleep", nothing, { add_concepts: [X("sleep")] }],
     ["exclude chemotherapy", S, { add_concepts: [R("chemotherapy")] }],
     ["Exclude heart attack", S, { add_concepts: [R("myocardial infarction")] }],
@@ -409,6 +412,10 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["adults aged 18 to 65 years", SYD, { add_concepts: [R("adults")], remove_limits: ["years"] }],
     ["patients 65 years and older", SYD, { add_concepts: [R("aged 65|~elderly")], remove_limits: ["years"] }],
     ["nothing older than 10 years", SY, { set_years: [{ from: 2017, to: null }], add_concepts: [R("obesity")] }],
+    // All other designs are not the same as no reviews: most papers have none on record.
+    ["no reviews, only ER+ tumours", nothing, { add_concepts: [R("ER+")], set_study_design: [{ designs: ["randomized_controlled_trial", "clinical_trial", "observational_study"], include_unconfirmed: true }] }],
+    ["GLP-1 agonists and the gut microbiome, excluding reviews", nothing, { add_concepts: [R("GLP-1 agonists"), R("gut microbiome")], set_study_design: [{ designs: ["randomized_controlled_trial", "clinical_trial", "observational_study"], include_unconfirmed: true }] }],
+    ["ER+ breast cancer since 2020 without reviews", nothing, { add_concepts: [R("ER+"), R("breast cancer")], ...since, set_study_design: [{ designs: ["randomized_controlled_trial"], include_unconfirmed: true }] }],
     ["show only papers since 2020", S, { add_concepts: [R("obesity")], ...since }],
     ["limit to 2020 onwards", S, { add_concepts: [R("obesity")], ...since }],
     ["only papers from 2020 or later", S, { add_terms: [{ ref: "c1", terms: terms("obesity") }], ...since }],
@@ -416,7 +423,7 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
 };
 
 const verdict = (message: string, state: SearchState, answer: Row) => {
-  const judgement = judgeAnswer(message, state, JSON.stringify(answer));
+  const judgement = judgeAnswer(message, state, JSON.stringify(answer), THIS_YEAR);
   return judgement.kind === "refused" ? judgement.reason : judgement.kind;
 };
 
@@ -429,6 +436,8 @@ describe.each(Object.entries(CASES))("%s", (expected, cases) => {
 // ── Any term, and every word of the lists ──────────────────────────────────
 
 const only = (...concepts: Row[]): Row => ({ add_concepts: concepts });
+/** The same for a message that also has one of these wishes. */
+const onlyFor = (message: string, ...concepts: Row[]): Row => ({ ...only(...concepts), ...(message.includes("since 2020") ? since : {}), ...(message.includes("only RCTs") ? trials : {}) });
 
 describe("a term stays on the side where the message has it", () => {
   const TERMS = ["ER+", "HER2-", "HIV-positive", "CD8+ T cells", "IL-6", "semaglutide", "heart failure", "long COVID", "Crohn's disease", "\u03b2-blockers", "vitamin B12", "children", "migraine without aura", "non-small cell lung cancer", "never smokers", "NO donors", "foot drop", "mutation carriers"];
@@ -436,8 +445,8 @@ describe("a term stays on the side where the message has it", () => {
   it.each(TERMS)("%s", (term) => {
     for (const message of [`Find ${term} papers`, `papers about ${term}`, term, `${term} since 2020`, `No reviews. ${term}`, `I want ${term}`]) {
       const more = message.startsWith("No") ? [X("review")] : [];
-      expect([message, verdict(message, nothing, only(R(term), ...more))]).toEqual([message, "change"]);
-      expect([message, verdict(message, other, only(X(term), ...more))]).toEqual([message, "direction_unclear"]);
+      expect([message, verdict(message, nothing, onlyFor(message, R(term), ...more))]).toEqual([message, "change"]);
+      expect([message, verdict(message, other, onlyFor(message, X(term), ...more))]).toEqual([message, "direction_unclear"]);
     }
     for (const message of [`Exclude ${term}`, `sleep, but no ${term}`, `sleep without ${term}`, `I don't want ${term}`, `sleep, ${term} excluded`, `leave ${term} out`]) {
       expect([message, verdict(message, other, only(X(term)))]).toEqual([message, "change"]);
@@ -545,12 +554,14 @@ describe("a limit goes the way of the message as well", () => {
   const TRIALS = "randomized_controlled_trial";
 
   it.each<[message: string, right: Row | null, opposite: Row | null]>([
-    ...["since 2020", "only since 2020", "after 2019", "from 2020 on", "2020 onwards", "2020 and newer", "newer than 2019", "nothing before 2020", "no older than 2020", "not before 2020", "exclude papers before 2020", "the last five years", "exclude surgery, since 2020", "seit 2020", "depuis 2020", "desde 2020", "\u05de\u05d0\u05d6 2020"]
+    ...["since 2020", "only since 2020", "after 2019", "from 2020 on", "2020 onwards", "2020 and newer", "newer than 2019", "nothing before 2020", "no older than 2020", "not before 2020", "exclude papers before 2020", "exclude surgery, since 2020", "seit 2020", "depuis 2020", "desde 2020", "\u05de\u05d0\u05d6 2020"]
       .map((message): [string, Row, Row] => [message, { ...from(2020), ...(message.includes("surgery") ? only(X("surgery")) : {}) }, { ...to(2020), ...(message.includes("surgery") ? only(X("surgery")) : {}) }]),
-    ...["until 2020", "before 2021", "up to 2020", "older than 2021", "2020 or earlier", "nothing after 2020", "not after 2020", "nothing newer than 2020", "bis 2020", "hasta 2020", "avant 2020", "\u05e2\u05d3 2020"].map((message): [string, Row, Row] => [message, to(2020), from(2020)]),
-    // With both ends it fits either, and one year alone has no direction.
-    ["from 2015 to 2020", { set_years: [{ from: 2015, to: 2020 }] }, null],
-    ["papers from 2020", { set_years: [{ from: 2020, to: 2020 }] }, null],
+    ...["until 2020", "before 2021", "up to 2020", "older than 2021", "2020 or earlier", "nothing after 2020", "not after 2020", "nothing newer than 2020", "bis 2020", "hasta 2020", "avant 2021", "\u05e2\u05d3 2020"].map((message): [string, Row, Row] => [message, to(2020), from(2020)]),
+    ["the last five years", from(2022), to(2022)],
+    ["from 2015 to 2020", { set_years: [{ from: 2015, to: 2020 }] }, { set_years: [{ from: 2010, to: 2014 }] }],
+    // Those of 2020, or those since then.
+    ["papers from 2020", { set_years: [{ from: 2020, to: 2020 }] }, to(2020)],
+    ["papers from 2020", from(2020), from(2019)],
     ["before 2000 or after 2020", null, from(2020)],
     ["with my notes", notes(true), notes(false)],
     ["without my notes", notes(false), notes(true)],
@@ -614,9 +625,9 @@ describe("whatever stands around the words that leave something out", () => {
     for (const shape of shapes) {
       const message = fill(shape, set);
       const asked = /\bB\b/.test(shape) ? [a, set[1]] : [a];
-      expect([message, verdict(message, nothing, only(...asked.map(R), X(x)))]).toEqual([message, "change"]);
-      expect([message, verdict(message, nothing, only(...asked.map(R), R(x)))]).toEqual([message, "direction_unclear"]);
-      for (const term of asked) expect([message, term, verdict(message, nothing, only(...asked.map((other) => (other === term ? X : R)(other)), X(x)))]).toEqual([message, term, "direction_unclear"]);
+      expect([message, verdict(message, nothing, onlyFor(message, ...asked.map(R), X(x)))]).toEqual([message, "change"]);
+      expect([message, verdict(message, nothing, onlyFor(message, ...asked.map(R), R(x)))]).toEqual([message, "direction_unclear"]);
+      for (const term of asked) expect([message, term, verdict(message, nothing, onlyFor(message, ...asked.map((other) => (other === term ? X : R)(other)), X(x)))]).toEqual([message, term, "direction_unclear"]);
     }
   });
 });
@@ -725,6 +736,7 @@ describe("the longest inputs", () => {
       lostSigns(message, before, after, []);
       againstTheMessage(message, before, after);
       unasked(message, before, after);
+      unfulfilled(message, before, after);
       expect(performance.now() - start).toBeLessThan(2_000);
     }
   });

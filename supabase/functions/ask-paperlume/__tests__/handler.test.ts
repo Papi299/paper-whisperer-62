@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LibrarySearchRequest, LocalLimit } from "../../_shared/librarySearch/contract.ts";
-import { ASK_LIMITS, type AskStep, type SearchChange } from "../../_shared/askPaperLume/contract.ts";
+import { ASK_LIMITS, ASK_VERSION, type AskStep, type SearchChange } from "../../_shared/askPaperLume/contract.ts";
 import { describeChange, replaySteps } from "../../_shared/askPaperLume/conversation.ts";
 import { DATABASE_TIMEOUT_MS, LOOKUP_TIMEOUT_MS } from "../database.ts";
 import { corsHeaders, handleAskRequest } from "../handler.ts";
@@ -119,6 +119,18 @@ describe("a request that is not one", () => {
     const answer = await handleAskRequest(post(body), deps);
     expect(answer.status).toBe(status);
     expect(await answer.text()).not.toContain("SECRET");
+  });
+
+  it("tells an open page of another version, before anything is reserved or sent", async () => {
+    const { backend, deps, provider, tester, confirmed } = await setup({ add_concepts: [requires("sleep")] });
+    for (const request of [message("sleep", { confirmation: confirmed }), run([topic(0, "sleep")]), optionsRequest()]) {
+      for (const version of [ASK_VERSION - 1, ASK_VERSION + 1]) {
+        const { status, body } = await send(deps, { ...request, version });
+        // That page reads the number first, and asks the user to reload it.
+        expect([status, body]).toEqual([400, expect.objectContaining({ version: ASK_VERSION, error: "invalid_request", charge: "none", issues: [{ path: "request.version", code: "unsupported_version" }] })]);
+      }
+    }
+    expect([backend.count("claim"), backend.searches.length, provider.sent.length, tester.used]).toEqual([0, 0, 0, 0]);
   });
 
   it("names the step that does not apply, and the revision that is not the current one", async () => {
