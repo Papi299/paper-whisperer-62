@@ -836,7 +836,7 @@ describe("a limit that is there", () => {
   it.each(["keep the A", "but keep the A", "don't change the A", "do not touch the A", "don't remove the A", "leave the A as they are", "the A should stay", "the A stay", "same A", "with the same A"])("stays when the message says so, whatever else it asks for: %s", (way) => {
     for (const [kind, names] of Object.entries(LIMITS)) for (const name of names) for (const ask of ["also papers on stroke", "include all papers on stroke", "add stroke"]) {
       const message = `${ask}, ${way.replace("A", name)}`;
-      // "The age group should stay" and "don't change the trials" can be read as one thing more that is asked for or left out.
+      // "The age group should stay" and "don't change the trials" can be read as one thing more that is asked for or left out. Then the right proposal is shown first as well.
       if (judge(message, before, stroke).kind !== "change") expect([message, missingIn(message, before, stroke)]).toEqual([message, [expect.stringMatching(/^(?:trials|(?:age )?group(?: should stay)?)$/)]]);
       expect([message, kindOf(message, before, all(stroke, gone(kind)))]).toEqual([message, "refused"]);
     }
@@ -1070,6 +1070,265 @@ describe("a clear request", () => {
     expect(await chat.say("only since 2026")).toMatchObject({ outcome: "answered", charge: "counted", answer: { total: 0, papers: [] } });
     expect([chat.spent(), chat.session().state.revision]).toEqual([[1, 1, 1], FIRST.steps.length + 1]);
   });
+});
+
+// ── A search that is there, and ordinary sentences about it ────────────────
+
+describe("a sentence about the search as it stands", () => {
+  type Told = [message: string, before: readonly Row[], right: readonly Row[], wrong: readonly Row[]];
+  const expectBoth = (...[message, before, right, wrong]: Told) => expectOnly(message, searchFrom(...before), right, wrong);
+  const gone = (...kinds: string[]): Row => ({ remove_limits: kinds });
+  const age = (rule: string): Row => ({ set_indexed_age: [{ rule }] });
+  const notes = (present: boolean): Row => ({ set_notes: [{ present }] });
+  const [sleep, later, back] = [add(R("sleep")), years(2018, null), { remove_concepts: ["c3"] } as Row];
+  const [trials, dated, both] = [[sleep, design(RCT)], [sleep, years(2010, 2020)], [sleep, all(years(2010, 2020), design(RCT))]];
+  /** What is left out is c3. */
+  const without = (out: string) => [sleep, add(X(out))];
+
+  it.each<Told>([
+    ["papers on how semaglutide can be used in type 1 diabetes", [], [add(R("semaglutide"), R("type 1 diabetes"))], [add(X("semaglutide"), R("type 1 diabetes"))]],
+    ["Which biomarkers can be used for early sepsis?", [], [add(R("biomarkers"), R("sepsis"))], [add(R("sepsis"), X("biomarkers"))]],
+    ["Find papers where semaglutide may be linked to pancreatitis", [], [add(R("semaglutide"), R("pancreatitis"))], [add(R("semaglutide"), X("pancreatitis"))]],
+    ["papers showing that physical activity can be protective against dementia", [], [add(R("physical activity"), R("dementia"))], []],
+    ["papers on how children can be affected by screen time", [], [add(R("children"), R("screen time")), all(add(R("screen time")), age("require_child"))], [add(R("screen time")), all(add(R("screen time")), age("require_adult"))]],
+    ["drug interactions that may appear in older adults on warfarin", [], [add(R("drug interactions"), R("older adults"), R("warfarin"))], [add(R("drug interactions"), R("warfarin"))]],
+    ["papers on how asthma can come back after puberty", [], [add(R("asthma"), R("puberty"))], []],
+    ["complications that can remain after stroke", [], [add(R("complications"), R("stroke"))], []],
+    ["is paracetamol fine in late pregnancy", [], [add(R("paracetamol"), R("pregnancy"))], []],
+    ["papers on whether coffee is ok in pregnancy", [], [add(R("coffee"), R("pregnancy"))], []],
+    ["papers on whether coffee is ok", [], [add(R("coffee"))], []],
+  ])("asks for what can be used, and is fine, somewhere: %s", expectBoth);
+
+  it.each<Told>([
+    ["surgery is fine, but no reviews", [sleep], [add(X("reviews"))], [add(R("surgery"), X("reviews"))]],
+    ["surgery can be included", without("surgery"), [back], [{ ...back, ...add(R("surgery")) }]],
+    ["surgery can be included again, since 2018", without("surgery"), [all(back, later)], [later, all(back, later, add(R("surgery")))]],
+    ["surgery may be in there, since 2018", without("surgery"), [all(back, later)], [later]],
+    ["surgery is ok with me, since 2018", without("surgery"), [all(back, later)], [later]],
+    ["surgery is fine too. Since 2018", without("surgery"), [all(back, later)], [later]],
+    ["surgery is no problem", without("surgery"), [back], [{ ...back, ...add(R("surgery")) }, { replace_concepts: [{ ref: "c3", ...R("surgery") }] }]],
+    ["surgery can stay, since 2018", [add(R("sleep"), R("surgery"))], [later], [all(back, later)]],
+    ["reviews can be included too", trials, [design(RCT, "review")], [design("review"), gone("study_design")]],
+    ["reviews are fine with me", trials, [design(RCT, "review"), design(RCT, "review", "systematic_review")], [design("review"), gone("study_design")]],
+    ["reviews are no problem", trials, [design(RCT, "review")], [design("review"), gone("study_design")]],
+    ["reviews are no problem, since 2018", [sleep], [later], [all(design("review"), later), all(add(R("reviews")), later)]],
+    ["reviews are fine with me, just nothing before 2015", [sleep], [years(2015, null)], [all(design("review"), years(2015, null)), all(add(X("reviews")), years(2015, null))]],
+    ["vaping only and cohort studies are fine", [sleep], [add(R("vaping"))], [all(add(R("vaping")), design("observational_study"))]],
+    ["only vaping and cohort studies are fine", [sleep], [add(R("vaping"))], [all(add(R("vaping")), design("observational_study"))]],
+    ["only ER+ and surgery is fine", [sleep], [add(R("ER+"))], [add(R("ER+"), R("surgery"))]],
+  ])("permits what may be there, if it says no more of it: %s", expectBoth);
+
+  it.each<Told>([
+    ["only RCTs can be included", [sleep], [design(RCT)], [add(R("insomnia"))]],
+    ["only RCTs are allowed, since 2015", [sleep], [all(design(RCT), years(2015, null))], [years(2015, null), design(RCT)]],
+    ["only adults can be included, since 2015", [sleep], [all(age("require_adult"), years(2015, null))], [years(2015, null), age("require_adult")]],
+    ["only RCTs and systematic reviews can be included", [sleep], [design(RCT, "systematic_review")], [design(RCT), design("systematic_review")]],
+    ["only systematic reviews can be included now", trials, [design("systematic_review")], [design(RCT, "systematic_review")]],
+    ["only papers on adults are allowed", [sleep], [age("require_adult")], [age("require_child")]],
+  ])("asks for the only thing that may be there: %s", expectBoth);
+
+  it.each<Told>([
+    ["For my review, only since 2018", without("reviews"), [later], [all(back, later)]],
+    ["For my review, only since 2018", [sleep], [later], [all(design("review"), later)]],
+    ["For my systematic review I only need RCTs", without("reviews"), [design(RCT)], [all(back, design(RCT))]],
+    ["For my systematic review I only need RCTs", [sleep], [design(RCT)], [design("systematic_review"), design(RCT, "systematic_review")]],
+    ["I'm writing a review, so only since 2018", without("reviews"), [later], [all(back, later)]],
+    ["also exclude letters, as I am writing a systematic review", without("reviews"), [add(X("letters"))], [{ ...back, ...add(X("letters")) }]],
+    ["this is for a scoping review. Since 2018", without("reviews"), [later], [all(back, later)]],
+    ["our review covers 2015 to 2022, so use those years", without("reviews"), [years(2015, 2022)], [all(back, years(2015, 2022))]],
+    ["There's a good review from 2018, so give me papers since 2018", without("reviews"), [later], []],
+  ])("may name a review of the user's own: %s", expectBoth);
+
+  it.each<Told>([
+    ["I have enough reviews, show me RCTs", without("reviews"), [design(RCT)], [all(back, design(RCT))]],
+    ["I have enough reviews, show me RCTs", [sleep], [design(RCT)], [design(RCT, "review")]],
+    ["we have plenty of reviews. Since 2018", without("reviews"), [later], [all(back, later)]],
+    ["I've read all the reviews already, only since 2018 please", without("reviews"), [later], [all(back, later)]],
+    ["There are too many reviews out there, just RCTs", without("reviews"), [design(RCT)], [all(back, design(RCT))]],
+    ["I already have the surgery papers, now only since 2018", without("surgery"), [later], [all(back, later)]],
+    ["too few RCTs, since 2005 please", both, [years(2005, 2020)], [all(years(2005, 2020), gone("study_design"))]],
+    ["too few RCTs, show me cohort studies instead", trials, [design("observational_study")], [design(RCT, "observational_study")]],
+    ["There are hardly any randomized trials on this. Take observational studies instead.", trials, [design("observational_study")], [design(RCT, "observational_study")]],
+    ["I've read the trials by now, show me systematic reviews instead", trials, [design("systematic_review")], [design(RCT, "systematic_review")]],
+    ["we have enough trials on sleep, show me trials on insomnia", trials, [add(R("insomnia"))], [all(add(R("insomnia")), gone("study_design"))]],
+  ])("may tell what the user has: %s", expectBoth);
+
+  it.each<Told>([
+    ["I work in surgery but I want papers since 2018", without("surgery"), [later], [years(null, 2018)]],
+    ["Now that the surgery papers are out, only since 2018", without("surgery"), [later], [all(back, years(null, 2018))]],
+    ["OK, surgery is out. Now only since 2018", without("surgery"), [later], [years(null, 2018)]],
+    ["surgery is covered in another paper. Only since 2018", without("surgery"), [later], [years(null, 2018)]],
+    ["my colleague does surgery, I need only papers since 2018", without("surgery"), [later], [years(null, 2018)]],
+    ["alternatives to surgery, since 2018", without("surgery"), [later], [years(null, 2018)]],
+  ])("leaves an exclusion as it is when it only mentions the thing: %s", expectBoth);
+
+  it.each<Told>([
+    ["include reviews again, since 2018", without("reviews"), [all(back, later)], [later]],
+    ["now show me the reviews", without("reviews"), [all(back, design("review", "systematic_review"))], [design("review", "systematic_review")]],
+    ["only systematic reviews, since 2018", without("reviews"), [all(back, design("systematic_review"), later)], [later, all(design("systematic_review"), later)]],
+    ["also papers on surgery, since 2018", without("surgery"), [all(back, later)], [later]],
+    ["I want the surgery papers back, since 2018", without("surgery"), [all(back, later)], [later]],
+    ["I need reviews for my talk", without("reviews"), [all(back, design("review", "systematic_review"))], [design("review", "systematic_review")]],
+    ["I'm interested in reviews, since 2018", without("reviews"), [all(back, design("review", "systematic_review"), later)], [later, all(design("review"), later)]],
+    ["papers on surgery in children", without("surgery"), [all(back, add(R("surgery"), R("children")))], [add(R("children")), age("require_child")]],
+  ])("takes an exclusion back when it asks for the thing: %s", expectBoth);
+
+  it.each<Told>([
+    ["it doesn't have to be an RCT", trials, [gone("study_design")], [design("clinical_trial")]],
+    ["need not be an RCT", trials, [gone("study_design")], []],
+    ["not necessarily an RCT", trials, [gone("study_design")], []],
+    ["they don't all have to be RCTs", trials, [gone("study_design")], []],
+    ["I don't need it to be an RCT", trials, [gone("study_design")], []],
+    ["no need for it to be a trial", trials, [gone("study_design")], []],
+    ["it doesn't have to be a systematic review", [sleep, design("systematic_review")], [gone("study_design")], []],
+    ["it doesn't have to be a trial, cohort studies are fine too", trials, [design(RCT, "observational_study")], [design("observational_study")]],
+    ["it doesn't have to be an RCT, show me cohort studies instead", trials, [design("observational_study")], [design(RCT)]],
+    ["it has to be an RCT", trials, [], [gone("study_design")]],
+    ["it doesn't have to be by Smith", [sleep, author("Smith")], [gone("authors")], [author("Jones")]],
+    ["papers by Smith, it doesn't have to be by Jones", [sleep, author("Jones")], [author("Smith"), author("Smith", "Jones")], [author("Jones", "Miller"), gone("authors")]],
+    ["don't limit it to Smith", [sleep, author("Smith")], [gone("authors")], []],
+    ["do not limit to Smith", [sleep, author("Smith")], [gone("authors")], []],
+    ["don't limit it to RCTs", trials, [gone("study_design")], []],
+    ["don't restrict the search to adults", [sleep, age("require_adult")], [gone("indexed_age")], [age("require_child")]],
+    ["don't limit it to 2010 to 2020", dated, [gone("years")], []],
+    ["limit it to Smith", [sleep, author("Smith", "Jones")], [author("Smith")], [gone("authors")]],
+    ["too few trials, show me everything", both, [gone("study_design")], [gone("years"), gone("years", "study_design")]],
+    ["too few RCTs, I want to see everything", trials, [gone("study_design")], []],
+    ["Only 3 RCTs? Show me everything.", trials, [gone("study_design")], []],
+    ["show me everything, but only trials", trials, [], [gone("study_design")]],
+    ["include everything, trials only", trials, [], [gone("study_design")]],
+    ["show me everything on insomnia, trials only", trials, [add(R("insomnia"))], [{ ...add(R("insomnia")), ...gone("study_design") }]],
+    ["the year is irrelevant", dated, [gone("years")], []],
+    ["publication date is irrelevant", dated, [gone("years")], []],
+    ["the year is not important", dated, [gone("years")], []],
+    ["the upper limit is irrelevant", dated, [years(2010, null)], [years(null, 2020), gone("years")]],
+    ["the study type is irrelevant", both, [gone("study_design")], [gone("years"), gone("years", "study_design")]],
+    ["no preference for the study type", trials, [gone("study_design")], []],
+  ])("lifts a limit when the message gives it up: %s", expectBoth);
+
+  it.each<Told>([
+    ["reviews can be left out", [sleep], [add(X("reviews"))], [design("review", "systematic_review"), add(R("reviews"))]],
+    ["reviews may be left out", [sleep], [add(X("reviews"))], [add(R("reviews"))]],
+    ["reviews can be taken out", [sleep], [add(X("reviews"))], [add(R("reviews"))]],
+    ["reviews can be thrown out", [sleep], [add(X("reviews"))], [add(R("reviews")), design("review")]],
+    ["case reports can be excluded", [sleep], [add(X("case reports"))], [design("case_report")]],
+    ["case reports and letters can be left out", [sleep], [add(X("case reports"), X("letters"))], [add(X("case reports")), add(X("letters"))]],
+    ["surgery can be left out. Since 2020 please", [add(R("sleep"), R("surgery")), years(2010, null)], [{ ...back, ...years(2020, null) }], [years(2020, null)]],
+    ["the years can be left out", dated, [gone("years")], []],
+    ["the RCT filter can be left out", both, [gone("study_design")], [gone("years")]],
+    ["insomnia too, and surgery can be left out", [sleep], [add(R("insomnia"), X("surgery"))], [add(X("insomnia"), X("surgery")), add(R("insomnia"))]],
+  ])("leaves out what can be left out: %s", expectBoth);
+
+  it.each<Told>([
+    ["find papers on stroke and leave children out", [], [add(R("stroke"), X("children"))], [add(X("stroke"), X("children")), add(R("children"), X("stroke")), add(R("stroke"))]],
+    ["papers on stroke and take children out", [], [add(R("stroke"), X("children"))], [add(X("stroke"), X("children"))]],
+    ["stroke since 2015 and leave children out", [], [all(add(R("stroke"), X("children")), years(2015, null))], [all(add(R("stroke")), years(2015, null))]],
+    ["find reviews and leave insomnia out", [sleep], [all(design("review"), add(X("insomnia")))], [add(X("insomnia")), design("review"), add(X("reviews"), X("insomnia"))]],
+    ["I want reviews and would like to leave insomnia out", [sleep], [all(design("review"), add(X("insomnia")))], [add(X("insomnia"))]],
+    ["include statins and take yoga out", [sleep], [add(R("statins"), X("yoga"))], [add(R("statins")), add(X("statins"), X("yoga"))]],
+    ["find reviews on stroke, take letters and editorials out", [], [all(add(R("stroke"), X("letters"), X("editorials")), design("review"))], [all(add(R("stroke"), X("letters")), design("review"))]],
+    ["exclude yoga and take surgery out", [sleep], [add(X("yoga"), X("surgery"))], [add(X("yoga")), add(X("yoga"), R("surgery"))]],
+    ["no reviews and leave children out", [sleep], [add(X("reviews"), X("children"))], [add(X("reviews")), add(X("children"))]],
+    ["take surgery and letters out", [sleep], [add(X("surgery"), X("letters"))], [add(X("surgery")), add(X("letters"))]],
+    ["take surgery out and show me reviews", [add(R("sleep"), R("surgery"))], [all(back, design("review"))], [back, design("review")]],
+    ["keep the trials and leave surgery out", trials, [add(X("surgery"))], [{ ...add(X("surgery")), ...gone("study_design") }]],
+    ["I would rather leave surgery out", [sleep], [add(X("surgery"))], [add(R("surgery"))]],
+    ["you can take the RCT restriction off", both, [gone("study_design")], [gone("years")]],
+    ["keep out statins", [sleep], [add(X("statins"))], [add(R("statins"))]],
+    ["only reviews, and keep out statins", [sleep], [all(design("review"), add(X("statins")))], [design("review")]],
+    ["maternity leave and surgery should be excluded", [sleep], [add(X("maternity leave"), X("surgery"))], [add(X("surgery")), add(X("maternity leave"))]],
+  ])("leaves out what stands between \"leave\" and \"out\", and nothing before it: %s", expectBoth);
+
+  it.each<Told>([
+    ["keep the year limit but drop the RCT filter", both, [gone("study_design")], [gone("years"), gone("years", "study_design")]],
+    ["keep the year limit, any study type", both, [gone("study_design")], [gone("years"), gone("years", "study_design")]],
+    ["drop the years, the other filters stay the same", both, [gone("years")], [gone("study_design"), gone("years", "study_design")]],
+    ["same filters, but any year", both, [gone("years")], [gone("study_design"), gone("years", "study_design")]],
+    ["same criteria, all years", both, [gone("years")], [gone("study_design"), gone("years", "study_design")]],
+    ["same filters, but since 2022", both, [years(2022, null)], [{ ...years(2022, null), ...gone("study_design") }, years(2022, 2026)]],
+    ["keep all filters, add insomnia", both, [add(R("insomnia"))], [{ ...add(R("insomnia")), ...gone("years") }, { ...add(R("insomnia")), ...gone("study_design") }]],
+    ["the other filters can stay, just lift the limit to trials", both, [gone("study_design")], [gone("years"), gone("years", "study_design")]],
+    ["same filters, no author though", [...both, author("Smith")], [gone("authors")], [gone("authors", "years"), gone("authors", "study_design"), gone("years")]],
+    ["keep the date limit and the RCT filter, drop Smith", [...both, author("Smith")], [gone("authors")], [gone("authors", "years"), gone("authors", "study_design"), gone("years")]],
+    ["drop the Smith filter", [...dated, author("Smith")], [gone("authors")], [gone("years"), gone("authors", "years")]],
+  ])("keeps the limits that are to stay, and only those: %s", expectBoth);
+
+  it.each<Told>([
+    ["papers on fetal growth restriction", trials, [add(R("fetal growth restriction"))], [{ ...add(R("fetal growth restriction")), ...gone("study_design") }]],
+    ["patients without dietary restriction", trials, [], [{ ...add(R("dietary restriction")), ...gone("study_design") }, { ...add(X("dietary restriction")), ...gone("study_design") }]],
+    ["what are the criteria for sepsis", trials, [], [{ ...add(R("sepsis")), ...gone("study_design") }]],
+    ["papers on any skin condition", trials, [], [{ ...add(R("skin disease")), ...gone("study_design") }]],
+    ["something more recent", dated, [], [gone("years")]],
+    ["without any restriction", trials, [gone("study_design")], []],
+    ["remove all filters", trials, [gone("study_design")], []],
+    ["no more limits please", trials, [gone("study_design")], []],
+    ["forget the old filters", trials, [gone("study_design")], []],
+    ["drop the criteria", trials, [gone("study_design")], []],
+  ])("lifts no limit for a word that belongs to a topic: %s", expectBoth);
+
+  it.each<Told>([
+    ["exclude mortality and length of stay", [sleep], [add(X("mortality"), X("length of stay"))], [add(X("mortality")), add(X("length of stay"))]],
+    ["exclude mortality and hospital stays", [sleep], [add(X("mortality"), X("hospital stays"))], [add(X("mortality"))]],
+    ["exclude mortality, surgery can stay", [add(R("sepsis"), R("surgery"))], [add(X("mortality"))], [{ ...back, ...add(X("mortality")) }]],
+    ["papers on ALS and PLS", [], [add(R("ALS"), R("PLS"))], [add(R("ALS"), X("PLS"))]],
+    ["ALS without PLS, since 2010", [add(R("ALS")), years(2005, null)], [{ ...add(X("PLS")), ...years(2010, null) }], [years(2010, null)]],
+    ["no reviews pls", [sleep], [add(X("reviews"))], [add(R("reviews"))]],
+    ["NO REVIEWS PLS", [sleep], [add(X("reviews"))], [add(R("reviews"))]],
+    ["exclude NO donors", [sleep], [add(X("NO donors"))], [add(R("NO donors"))]],
+  ])("does not mistake a part of a name for a small word: %s", expectBoth);
+
+  it.each<Told>([
+    ["Exclude case reports, though I may need them later", [sleep], [add(X("case reports"))], [design("case_report")]],
+    ["Exclude surgery, otherwise the same", trials, [add(X("surgery"))], [{ ...add(X("surgery")), ...gone("study_design") }]],
+    ["No surgery, that's for another paper", [sleep], [add(X("surgery"))], [add(R("surgery"))]],
+    ["please no children, as the dose is different", [sleep], [add(X("children")), age("exclude_child_only")], [age("require_child"), add(R("children"))]],
+    ["no reviews, my supervisor wants trials", [sleep], [all(design(RCT), add(X("reviews")))], [all(design("review"), add(X("trials")))]],
+    ["exclude letters, our librarian has those", [sleep], [add(X("letters"))], [add(R("letters"))]],
+    ["no yoga, our patients are children", [sleep], [all(add(X("yoga")), age("require_child"))], [add(X("yoga"))]],
+    ["no problem, only since 2018", [sleep], [later], [{ ...add(X("problem")), ...later }, years(null, 2017)]],
+    ["no worries, exclude reviews then", [sleep], [add(X("reviews"))], [design("review")]],
+    ["no rush, but no reviews", [sleep], [add(X("reviews"))], [design("review")]],
+  ])("is over where something else begins: %s", expectBoth);
+
+  it.each<Told>([
+    ["also include last year", dated, [years(2010, 2026)], [years(2026, 2026), years(2026, null)]],
+    ["last year's papers too please", dated, [years(2010, 2026)], [years(2026, 2026)]],
+    ["only last year", dated, [years(2026, 2026)], [years(2010, 2026), years(2026, null)]],
+    ["the last year should be 2018", dated, [years(2010, 2018)], [years(2018, 2018), years(2018, null)]],
+    ["until last year", dated, [years(2010, 2026)], [years(2026, 2026), years(2010, null), years(2010, 2025)]],
+    ["from 2015 to last year", dated, [years(2015, 2026)], [years(2015, null), years(2015, 2020), years(2015, 2025)]],
+    ["until today", dated, [years(2010, null), years(2010, 2027)], [years(null, 2020), years(2027, null), years(2010, 2025)]],
+    ["from 2015 to now", dated, [years(2015, null), years(2015, 2027)], [years(2015, 2020), years(2015, 2026)]],
+    ["the last ten years only", dated, [years(2017, null), years(2018, null), years(2018, 2027)], [years(2007, null), years(null, 2017), years(2010, 2017)]],
+    ["the range should run to 2023 and not stop at 2019", [sleep, years(2008, 2019)], [years(2008, 2023)], [years(2008, null), years(2023, null)]],
+    ["Please extend the end of the publication period to 2025.", dated, [years(2010, 2025)], [years(2025, null), years(2025, 2025)]],
+    ["That's a bit thin. Go back as far as 1995.", dated, [years(1995, 2020)], [years(1995, 1995), years(null, 1995)]],
+    ["Widen the years on both sides, 2000 to 2026 rather than 2010 to 2020", dated, [years(2000, 2026)], [years(2000, 2020)]],
+    ["2015 to 2020 instead of 2010 to 2020", dated, [years(2015, 2020)], [years(2015, null)]],
+    ["start in 2012, not in 2010", dated, [years(2012, 2020)], [years(2012, null), years(2010, 2012)]],
+    ["exclude 2012 to 2014", dated, [], [years(2012, 2014), years(2010, 2012), gone("years")]],
+    ["2015 to 2018 would be fine", [sleep], [years(2015, 2018)], [years(2015, null), years(2018, 2018)]],
+    ["tirzepatide 2022-2024 RCTs", [], [all(add(R("tirzepatide")), design(RCT), years(2022, 2024))], [all(add(R("tirzepatide")), design(RCT)), all(add(R("tirzepatide")), years(2022, 2024))]],
+    ["papers on the 2015-2020 guidelines", [], [], [all(add(R("guidelines")), years(2015, 2020))]],
+    ["up to date evidence on sleep apnea", [], [add(R("sleep apnea"))], [all(add(R("sleep apnea")), years(null, 2027))]],
+    ["how asthma can be treated but begin in 2015", [], [all(add(R("asthma")), years(2015, null))], [add(R("asthma"))]],
+    ["no end-stage renal disease", dated, [add(X("end-stage renal disease"))], [all(add(X("end-stage renal disease")), years(2010, null))]],
+    ["no first-year students", dated, [add(X("first-year students"))], [all(add(X("first-year students")), years(null, 2020))]],
+    ["no end date", dated, [years(2010, null)], [years(2010, 2026), gone("years")]],
+    ["no start year, please", dated, [years(null, 2020)], [gone("years")]],
+  ])("says which years in many ways: %s", expectBoth);
+
+  it.each<Told>([
+    ["drop the author and let it run up to 2026", [...dated, author("Smith")], [{ ...years(2010, 2026), ...gone("authors") }], [gone("authors"), years(2010, 2026)]],
+    ["drop the author and go back to 1995", [...dated, author("Smith")], [{ ...years(1995, 2020), ...gone("authors") }], [gone("authors"), years(1995, 2020)]],
+    ["drop the author and extend the years to 2026", [...dated, author("Smith")], [{ ...years(2010, 2026), ...gone("authors") }], [gone("authors")]],
+    ["drop the author and make it since 2016", [...trials, author("Smith")], [{ ...years(2016, null), ...gone("authors") }], [years(2016, null), gone("authors")]],
+    ["exclude reviews and make it since 2015", dated, [all(add(X("reviews")), years(2015, null)), all(add(X("reviews")), years(2015, 2020))], [add(X("reviews"))]],
+    ["no yoga and go back to 2005", dated, [all(add(X("yoga")), years(2005, 2020))], [add(X("yoga")), all(add(X("yoga")), years(2004, 2020))]],
+    ["remove the notes filter", [sleep, notes(true)], [gone("notes")], [notes(false)]],
+    ["the notes can go", [sleep, notes(true)], [gone("notes")], []],
+    ["only papers without notes", [sleep, notes(true)], [notes(false)], []],
+  ])("does both of two orders: %s", expectBoth);
 });
 
 // ── Beside a question, and what is not said twice ──────────────────────────

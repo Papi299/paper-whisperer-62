@@ -46,7 +46,7 @@ export const unclearTerms = (state: SearchState): string[] => state.plan.concept
 
 /** What the user works on. "For our elderly patients" is a condition. */
 const OWN_WORK = "(?:phd |doctoral |master'?s? |own |next )?(?:(?:(?:systematic|scoping|literature) )?review|paper|chapter|manuscript|report|thesis|dissertation|assignment|essay|talk|lecture|class|course|seminar|presentation|poster|meeting|journal club|grant|project|protocol|study)";
-/** What people say at the end of a phrase, and not of any paper. */
+/** What people say at the end of a phrase, and not of any paper. In capitals, PLS is a disease. */
 const SAYS_NOTHING =
   "pl[sz]|though|tho|(?:many )?thanks|thank you|thx|cheers|actually|(?:right|for) now|this time|at the moment|if you can|if (?:(?:that|it)(?:'s| is) |at all )?(?:possible|ok|okay)|(?<!(?<![\\p{L}\\p{Nd}])(?:is|are|was|were|be) )(?:ok|okay)|" +
   "anyway|btw|by the way|sorry|obviously|of course|for sure|ideally|preferably|maybe|perhaps|here|i (?:think|guess|suppose)|(?:as|like) i said|(?:and )?that(?:'s| is) (?:all|it)|" +
@@ -71,9 +71,9 @@ const LEAVES_OUT =
   "(?:aber|und) nicht|(?:mais|et) (?:pas|non)|\u05d0\u05d1\u05dc \u05dc\u05d0|\u05d5\u05dc\u05d0|ohne|ausser|au\u00dfer|kein\\p{L}{0,2}|sin|excepto|salvo|excluy\\p{L}+|excluir|sans|sauf|exclu(?:ez|re|ant)|\u05d5?(?:\u05d1\u05dc\u05d9|\u05dc\u05dc\u05d0|\u05dc\u05de\u05e2\u05d8|\u05dc\u05d4\u05d5\u05e6\u05d9\u05d0)";
 /** They take it out of the search as it stands, be it a topic or an exclusion. */
 const TAKES_AWAY =
-  "remove|delete|never mind|drop(?! (?:in(?! (?:vitro|vivo|silico|situ)(?!\\p{L}))|out)(?![\\p{L}\\p{Nd}]))|skip|ignore|disregard|hide|forget(?: about)?|discard|undo|cancel|lift|get rid of|(?<=(?:^|[,.;:!?\\n]|(?<![\\p{L}\\p{Nd}])(?:please|and|then|just|now)) ?)cut(?= (?:out|everything|anything|all|the|those|these)(?![\\p{L}\\p{Nd}]))|(?:leave|leaving|take|filter|throw|screen) out|stop (?:showing|giving|listing|including)(?: (?:me|us))?";
+  "remove|delete|never mind|drop(?! (?:in(?! (?:vitro|vivo|silico|situ)(?!\\p{L}))|out)(?![\\p{L}\\p{Nd}]))|skip|ignore|disregard|hide|forget(?: about)?|discard|undo|cancel|lift|get rid of|(?<=(?:^|[,.;:!?\\n]|(?<![\\p{L}\\p{Nd}])(?:please|and|then|just|now)) ?)cut(?= (?:out|everything|anything|all|the|those|these)(?![\\p{L}\\p{Nd}]))|(?:leave|leaving|keep|keeping|take|filter|throw|screen) out|stop (?:showing|giving|listing|including)(?: (?:me|us))?";
 /** Of these, none takes an exclusion away: "leave out yoga" leaves it out again. */
-const KEEPS_OUT = "hide|skip|ignore|disregard|(?:leave|leaving|filter|throw|screen) out|stop (?:showing|giving|listing|including)(?: (?:me|us))?";
+const KEEPS_OUT = "hide|skip|ignore|disregard|(?:leave|leaving|keep|keeping|filter|throw|screen) out|stop (?:showing|giving|listing|including)(?: (?:me|us))?";
 /** They may say something else than that it is left out: "statins do not work". */
 const NOT = "not|never|no longer|non|neither|nor|nicht|nie|pas|ni|\u05d5?(?:\u05dc\u05d0|\u05d0\u05d9\u05df|\u05d0\u05dc)";
 /** But not with one of these: "I do not want", "should not include". */
@@ -86,9 +86,15 @@ const MAY_LEAVE_OUT =
   "(?<!(?:^|[,.;:!?\\n]|(?<![\\p{L}\\p{Nd}])(?:and|but|please|should|must)) ?)avoid|avoid(?:s|ing)|(?:when|how|why|whether|if) not|rul(?:e|es|ed|ing) out|eliminat(?:e|es|ed|ing)|besides|(?:remov|delet|dropp|skipp|ignor|forgett|discard|cancel|lift)ing|(?:taking|filtering) out";
 /** They stand behind what they leave out: "ER+ should be excluded", "take ER+ out". A bare "out" does so only right behind it: "patients who drop out". */
 const IS_OUT =
-  "(?:(?:to )?be )?(?:excluded|omitted)|(?:to )?be (?:removed|dropped|ignored|skipped|avoided)|(?:left|taken|filtered) out|unwanted|(?<!(?:limit|bound|end|year|date) is )irrelevant|(?<!(?:may|might|could) )not (?:(?:to )?be )?(?:wanted|needed|necessary|required|included|relevant|interesting|of (?:any )?interest)|of no interest|can go(?! )|" +
+  "(?:(?:to )?be )?(?:excluded|omitted|(?:left|taken|filtered|thrown|screened|kept) out)|(?:to )?be (?:removed|dropped|ignored|skipped|avoided)|unwanted|(?<!(?:limit|bound|end|year|date) is )irrelevant|(?<!(?:may|might|could) )not (?:(?:to )?be )?(?:wanted|needed|necessary|required|included|relevant|interesting|of (?:any )?interest)|of no interest|can go(?! )|" +
   "(?:stays?|remains?) out|(?<=(?<![\\p{L}\\p{Nd}])(?:leave|leaving|keep|keeping|take|taking|filter|throw|screen) (?!out )[^,;.!?\\n\ue000-\ue009]{1,80} )(?:(?<!(?:drop|dropped|burn|burned|carry|carried|find|turn|work|rule|ruled|leave|leaving|take|taking|filter|throw|screen) )out|off (?:the|my|this|that) (?:\\p{L}+ ){0,2}(?:list|search|filters?|selection)|(?<=(?:filter|limit|restriction) )off(?= ?(?:$|[.,;!?]|please)))|ausschlie(?:\u00df|ss)en|ausgeschlossen|weglassen|raus|excluid[oa]s?|exclue?s?";
 
+/** So begins an order that leaves out what stands behind it: "papers on stroke, and please leave children out". "Maternity leave" is none. */
+const LEAVE_IT = /(?:^|[^\p{L}\p{Nd} ]|(?<![\p{L}\p{Nd}])(?:and|or|then|please|just|to|you|i|we|let's|can|could|would|should|rather)) ?(?:leave|leaving|keep|keeping|take|taking|filter|throw|screen) /gu;
+/** Whether it stands between a term and a word behind it. Right behind the term it is a noun: "the RCT filter can be left out". */
+const leavesAnother = (between: string) => `x${between}`.search(LEAVE_IT) >= 0;
+/** The end of a text behind its last comma or mark. */
+const lastClause = (text: string) => text.split(/[,\ue000-\ue008]/u).at(-1)!;
 /** The same, or what a study did: "women who had their ovaries removed". */
 const MAY_BE_OUT = "removed|dropped|ignored|skipped|avoided";
 
@@ -97,8 +103,8 @@ const PLAINLY_NOT =
   "(?<=(?:^|[,;.:(\\[\\n]| [-\u2013\u2014]|(?<![\\p{L}\\p{Nd}])(?:just|instead)) ?)(?:not|nor)(?= (?:the |any |those |these )?[\\p{L}\\p{Nd}])(?! (?:the |any )?(?:sure|certain|yet|too|very|really|so|that|this|it|what|much|many|all|every|both|enough|quite|even|if|when|because|as|like|possible|clear|available|necessarily|only|just|merely|" +
   "limited|restricted|interested|looking|now|here|there|today|again|once|always|often|usually|exactly|particularly|especially|specifically|important|urgent|bad|good|great|right|correct|is|are|was|were|do|does|did|has|have|had|can|could|will|would|should)(?![\\p{L}\\p{Nd}]))";
 
-/** "Not just ER+" and "it need not be ER+" leave nothing out, and give ER+ up. */
-const NOT_ONLY = `(?:${NOT})(?: (?:${WANTED})(?: me)?)? (?:only|just|necessarily|merely|(?:limited|restricted) to)|(?:(?:${NOT}) (?:have|need) to|(?<=need )not) be(?! (?:exclud|omit|left|taken|filter|remov|dropp|ignor|skipp|avoid|includ|mention|present|shown|listed|there|part))`;
+/** "Not just ER+", "do not limit it to ER+" and "it need not be ER+" leave nothing out, and give ER+ up. */
+const NOT_ONLY = `(?:${NOT})(?: (?:${WANTED})(?: me)?)? (?:only|just|necessarily|merely|(?:limit|restrict)(?:ed)?(?: (?:it|this|that|them|(?:the|my) (?:search|results?|list)))? to)|(?:(?:${NOT})(?: all)?(?: of (?:them|these|those))? (?:have|need)(?: (?:it|them|these|those))? to|no need for (?:it|them|these|those) to|(?<=need )not) be(?! (?:exclud|omit|left|taken|filter|thrown|kept|screen|remov|dropp|ignor|skipp|avoid|includ|mention|present|shown|listed|there|part))`;
 /** "Exclude papers that do not mention ER+" asks for ER+. */
 const TWICE =
   `(?:${TAKES_AWAY}|exclud(?:e|ing)|omit(?:ting)?|no|nothing|without|(?:${NOT}) (?:${WANTED}))` +
@@ -107,7 +113,7 @@ const TWICE =
 /** "Do not exclude reviews" permits them, and that is all: it does not ask for a paper to be one. */
 const PERMITS = `(?:${NOT}|${TAKES_AWAY}|stop|no|without)(?: (?:to|the|my|any|all|be|need|want|wish|mean|like|have|what|i|said|about|that|this|an)){0,5} (?:exclud(?:e|ing)|exclusions?(?: of)?|(?:leaving|taking|filtering) out|${TAKES_AWAY})`;
 /** The same behind them: "reviews should not be excluded", "reviews are fine, no need to leave them out". */
-const IS_NOT_OUT = `(?:${NOT}) (?:(?:(?:have|need) )?to )?be (?:excluded|omitted|(?:left|taken|filtered) out|removed|dropped|ignored|skipped)|(?:${NOT}|stop|no|without)(?: (?:to|be|need|want|wish|have)){0,3} (?:leav(?:e|ing)|tak(?:e|ing)|filter(?:ing)?|throw) (?:it|them|those|these|any|anything) out`;
+const IS_NOT_OUT = `(?:${NOT}) (?:(?:(?:have|need) )?to )?be (?:excluded|omitted|(?:left|taken|filtered|thrown|screened|kept) out|removed|dropped|ignored|skipped)|(?:${NOT}|stop|no|without)(?: (?:to|be|need|want|wish|have)){0,3} (?:leav(?:e|ing)|tak(?:e|ing)|filter(?:ing)?|throw) (?:it|them|those|these|any|anything) out`;
 /** A comparison, what stays when everything else goes, and a "no" that answers leave nothing out either. */
 const LEAVES_NOTHING_OUT = [
   TWICE,
@@ -115,14 +121,16 @@ const LEAVES_NOTHING_OUT = [
   `(?:${NOT})(?: \\p{L}+)? f(?:i|ou)nd|f(?:i|ou)nd nothing|(?:${NOT}) (?:without|both|all|every)`,
   "with(?: and| or| and/or|/) ?without|(?:vs\\.?|versus|or|compared (?:with|to)) (?:no(?= )|none)",
   `(?:${TAKES_AWAY}|clear|reset|exclud(?:e|ing)) (?:everything|anything|all(?: \\p{L}+)?) (?:but|except(?: for)?|other than|apart from)`,
-  "no matter|nothing (?:but|else|more)|no (?:other|further|more) (?:(?:study|publication) )?(?:types?|kinds?|designs?|ones)|no(?= ?[,.:;!]| (?:i|it|no|sorry|thanks|thank you|actually|ok|okay|(?:wait|hang on|hold on)(?= ?(?:$|[,.:;!])))(?![\\p{L}\\p{Nd}]))",
+  "no matter|no (?:problem|preference|worries|rush|hurry|idea|clue|doubt|luck)(?= ?(?:$|[.,;:!?)\\n]|(?:and|but|then|so|just|only|with|on|for|about|as|if|i|we|here|there|at all)(?![\\p{L}\\p{Nd}])))|nothing (?:but|else|more)|no (?:other|further|more) (?:(?:study|publication) )?(?:types?|kinds?|designs?|ones)|no(?= ?[,.:;!]| (?:i|it|no|sorry|thanks|thank you|actually|ok|okay|(?:wait|hang on|hold on)(?= ?(?:$|[,.:;!])))(?![\\p{L}\\p{Nd}]))",
 ].join("|");
 /** So begins a reason, which leaves out nothing more. "Since" and "as" can also be another word. */
-const REASON = "because|(?:since|as) (?:i|we|they|it|there|those|these)";
+const REASON =
+  "because|(?:since|as) (?:i|we|they|it|there|those|these)|" +
+  "(?:since|as)(?= (?:the|my|our|this|that)(?! (?:first|last|start|end|upper|lower|earliest|latest|final)(?!\\p{L}))(?: \\p{L}+){1,2} (?:is|are|was|were|has|have|will|would|can|says?)(?![\\p{L}\\p{Nd}]))";
 /** Here something begins that is asked for, whatever was left out before. */
 const BEGINS =
   `but|${REASON}|` +
-  "aber|sondern|pero|sino|mais|\u05d0\u05d1\u05dc|as long as|provided (?:that|they|it)|(?<=, ?)(?:i|we|they|it(?='s| (?:is|was|has|does|would|should|can|gives?|makes?|seems?)(?![\\p{L}\\p{Nd}]))|everybody|everyone|nobody|there|so|which)|(?<!(?<![\\p{L}\\p{Nd}])(?:to|until|till|through) )now|(?:i|we) (?:want|need|prefer|would like)|i'd like|" +
+  "aber|sondern|pero|sino|mais|\u05d0\u05d1\u05dc|as long as|provided (?:that|they|it)|(?<=, ?)(?:i|we|they|(?:it|this|that|these|those)(?='s| (?:is|are|was|were|has|have|does|do|would|should|can|gives?|makes?|seems?)(?![\\p{L}\\p{Nd}]))|everybody|everyone|nobody|there|so|which|(?:al)?though|otherwise)|(?<!(?<![\\p{L}\\p{Nd}])(?:to|until|till|through) )now|(?:i|we) (?:want|need|prefer|would like)|i'd like|" +
   "(?<=(?:^|,|\\b(?:and|then|please)) ?)(?:find|show|search|look|give|get|list|include|add|keep|focus|restrict|limit|try|with|what|which|who|how|where|is there|are there|do i|(?:can|could) (?:you|i))";
 /** The same. It also shows that "only 2020" means the year of publication. */
 const ONLY = "(?:only|just|solely)(?! ?(?:$|[.,;:!?)\\n\ue000-\ue009]|please))";
@@ -228,9 +236,11 @@ const FILTERS = "filters?|limits?|restrictions?|constraints?";
 /** "The upper limit" is one of the years. */
 const NOT_OF_AN_END = "(?<!(?:upper|lower|top|bottom) )";
 const filterOf = (kind: LimitKind) => `(?:${LIMIT_WORDS[kind]})(?: (?!(?:but|keep|leave|same|do|not) )[^ ,.;:!?\ue000-\ue009]+){0,5}? ${NOT_OF_AN_END}(?:${FILTERS}|ranges?)|(?:${FILTERS}) (?:on|for|of|to) (?:the )?(?:${LIMIT_WORDS[kind]})`;
-/** All of them, but only where a word takes them away: "without any restriction", but not "dietary restriction". */
-const LIMITS = `${FILTERS}|criteria|criterion|conditions?`;
-const ANY_LIMIT = `(?:${TAKES_AWAY}|no|without|clear|reset|change|any|all|these|those|the|other)(?: \\p{L}+){0,2} (?:${NOT_OF_AN_END}(?:${LIMITS}))|everything(?= ?(?:$|[.,;:!?)\\n]|again|please))`;
+const CRITERIA = "criteria|criterion|conditions?";
+const LIMITS = `${FILTERS}|${CRITERIA}`;
+/** All of them: "without any restriction", "the filters". Not "any dietary restriction", "the criteria for sepsis" or "drop the Smith filter". */
+const OF_ALL = "(?: (?:the|my|our|any|all|both|other|these|those|this|that|of|more|further|extra|additional|old|previous|existing|current|remaining|search)){0,3}";
+const ANY_LIMIT = `(?:${TAKES_AWAY}|no|without|clear|reset|change|other)${OF_ALL} (?:${NOT_OF_AN_END}(?:${LIMITS}))|(?:any|all|these|those|the)${OF_ALL} (?:${NOT_OF_AN_END}(?:${FILTERS}))|everything(?= ?(?:$|[.,;:!?)\\n]|again|please))`;
 
 // ── Reading a message ──────────────────────────────────────────────────────
 
@@ -265,8 +275,9 @@ const MARKED: typeof WORDS = [
   [new RegExp(`${BEHIND_OUT} ?\\( ?(?:${THAT_IS} ?|(?:such as|like) |(?=(?:and|or|plus|also|including) ))`, "gu"), ", "],
   // "Exclude only ER+", "no papers that are only on mice" and "exclude: ER+" go on. "No reviews only ER+" does not.
   [new RegExp(`${STILL} (?:only|just|solely)(?= )|${STILL} ?[:\\n]`, "gu"), ""],
-  // "Exclude ER+, since 2020" begins something new.
+  // "Exclude ER+, since 2020" begins something new, and so do "drop the author and let it run to 2026" and "no letters, our librarian has those".
   [new RegExp(`,(?= ${BEGINS_YEARS}(?![\\p{L}\\p{Nd}_]))`, "gu"), MARK.in],
+  [/(?<=, )(?=(?:my|our) )|(?<=(?:^|, |(?<![\p{L}\p{Nd}])(?:and|then|please) ))(?=(?:(?:let|make) (?:it|them|this|that)|go (?:back|up|down|on|from)|(?:set|extend|expand|widen|stretch|move|push|raise|lower|shift) (?:it|them|this|that|the|my)) )/gu, `${MARK.in} `],
   [whole(BEGINS), MARK.in],
   [whole(ONLY), MARK.only],
   [/[;!?()\n]|[.:](?= |$)/gu, MARK.in],
@@ -303,15 +314,20 @@ const SWITCHED = /(?<![\p{L}\p{Nd}])(?:chang(?:e|ing)|replac(?:e|ing)|swap(?:pin
 const REPLACED = /(?:^|[,\ue000-\ue009]|(?<![\p{L}\p{Nd}])(?:please|and|then|now|just|you|let's|(?:want|like) to)) ?(?:to )?(?:change|replace|swap|switch|exchange)(?: (?:the|from|topic|term|word))* $/u;
 /** What was left out may come back, and no paper has to have it: "stroke papers can stay", "you can include vaping again". */
 const FINE = "(?:also )?(?:fine|ok|okay|allowed|welcome|alright)";
-/** So something stays as it is: "the trials should stay", "leave the years as they are". */
-const AS_IT_IS = "(?:(?:can|may|should|must) )?(?:stays?|remains?)(?! (?:out|open))|unchanged|untouched|(?<=leave (?:[^ ,]+ ){1,5})alone|as (?:(?:it|they) (?:is|are|was|were)|is|before)(?= ?(?:$|[.,;:!?)\\n]|(?:and|but|please|because|since|as)(?![\\p{L}\\p{Nd}])))";
+const MAY_BE = "(?:can|may|could|might) (?:also )?(?:stay|remain|come|appear|be (?:included|in|there|here|back|kept|shown|listed))";
+/** And that is all: "semaglutide can be used in type 1 diabetes" and "coffee is ok in pregnancy" go on, and permit nothing. */
+const AND_NO_MORE = "(?: (?:in|there|here|back|too|also|again|as well|after all|then|now|really|(?:with|by|for) (?:me|us)|to (?:include|have|see|keep)))*(?= ?(?:$|[.,;:!?)\\n\ue000-\ue009]|(?:and|or|if|when|unless|as|since|because|please|while|alongside|besides?|next to)(?![\\p{L}\\p{Nd}])))";
+/** So something stays as it is: "the trials should stay", "leave the years as they are". A "length of stay" does not. */
+const AS_IT_IS = "(?:(?:can|may|should|must) )?(?<!(?<![\\p{L}\\p{Nd}])(?:of|an?|hospital|icu|inpatient|long|longer|short|shorter|prolonged|overnight) )(?:stays?|remains?)(?! (?:out|open))|unchanged|untouched|(?<=leave (?:[^ ,]+ ){1,5})alone|as (?:(?:it|they) (?:is|are|was|were)|is|before)(?= ?(?:$|[.,;:!?)\\n]|(?:and|but|please|because|since|as)(?![\\p{L}\\p{Nd}])))";
 const STAYS = `${AS_IT_IS}|(?:is|are) ${FINE}`;
 /** In "only ER+ and surgery is fine" that is said of the surgery. */
-const IS_FINE = `^(?! (?:exclusions?|filters?|limits?) )(?:(?: \\p{L}+){0,2} (?:(?:can|may|could|might) (?:stay|remain|be|come|appear)|are ${FINE})|(?: (?!(?:and|or|but|plus) )\\p{L}+){0,2} is ${FINE})(?![\\p{L}\\p{Nd}])`;
-const IS_PERMITTED = new RegExp(`${IS_FINE}|^(?: \\p{L}+){0,2} (?:again|back)(?![\\p{L}\\p{Nd}])`, "u");
+const IS_FINE = new RegExp(`^(?! (?:exclusions?|filters?|limits?) )(?:(?: (?!(?:that|which|who) )\\p{L}+){0,2} (?:${MAY_BE}|are ${FINE})|(?: (?!(?:that|which|who|and|or|but|plus) )\\p{L}+){0,2} is ${FINE})(?![\\p{L}\\p{Nd}])${AND_NO_MORE}`, "u");
+const COMES_BACK = /^(?: \p{L}+){0,2} (?:again|back)(?![\p{L}\p{Nd}])/u;
 const PERMITTED = /(?<![\p{L}\p{Nd}])(?:can|may|could|allow|permit|bring back|put back)(?: \p{L}+){0,3} $/u;
-/** A review or trial of the user's own: "I'm updating a systematic review". */
-const OF_THE_USER = /(?<![\p{L}\p{Nd}])(?:my|our|(?!(?:look|search|ask|hunt)ing )\p{L}+ing(?: \p{L}{2,3})? (?:an?|the|this))(?: \p{L}+)? $/u;
+/** A review or trial of the user's own: "I'm updating a systematic review", "this is for a review". */
+const OF_THE_USER = /(?<![\p{L}\p{Nd}])(?:my|our|(?<!(?:\ue004|(?:look|search|ask|hunt)(?:ing)?) )for (?:an?|the)|(?!(?:look|search|ask|hunt|br|add|includ)ing )\p{L}+ing(?: \p{L}{2,3})? (?:an?|the|this))(?: \p{L}+)? $/u;
+/** Papers that the user has, or how many there are: "I have enough reviews", "we already have the surgery papers", "too few trials". "Do I have any trials" and "what I have on surgery" ask for them. A mark may stand for the "I" behind a comma. */
+const IS_AT_HAND = /(?<![\p{L}\p{Nd}])(?:(?<!(?<!\p{L})(?:if|whether|do|did|what|which|that|all|(?:any|every)thing|papers|studies|articles|ones|those) )(?:i|we|\ue004)(?:'ve|(?: (?:already|also|now))* have)(?: (?:already|now|got|had|read|seen|all|most|many|lots|a lot|of|on|the|these|those|my|our))*|enough|plenty of|(?:too|\ue002|so|very) many|few|(?:hardly|barely|scarcely) any)(?: (?!any )\p{L}+)? $/u;
 /** "ER+ tumours should not appear" says nothing clear of ER+, and "ER+ tumours that do not respond" speaks of something else. */
 const IS_DENIED = new RegExp(`^((?: [^ ,\ue000-\ue009]+){0,2}) (?:${AUXILIARY}) ${MARK.not}`, "u");
 /** "We have already excluded surgery" tells what was done. */
@@ -323,12 +339,12 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A word in either number. */
 const inAnyNumber = (word: string) => (/\p{L}{3}(?:y|ies)$/u.test(word) ? `${escaped(word.replace(/(?:y|ies)$/, ""))}(?:y|ies)` : `${escaped(word.replace(/(?<=\p{L}{2}[^su])s$/u, ""))}s?`);
 /** "NO donors" are about nitric oxide, and "asthma NOT COPD" leaves out COPD, but not in a message that is all capitals. */
-const inCapitals = (text: string) => text.replace(/(?<![\p{L}\p{Nd}])NO(?![\p{L}\p{Nd}])/gu, "nitricoxide").replace(new RegExp(`(?<=[\\p{L}\\p{Nd})] )(?<!(?<![\\p{L}\\p{Nd}])(?:${AUXILIARY}|but|and|or|if|just|why) )NOT(?= (?!only|just))`, "giu"), (not) => (not === "NOT" ? "and not" : not));
-/** "Don't" is "do not", and the points of a list are parts of a sentence. */
+const inCapitals = (text: string) => text.replace(/(?<![\p{L}\p{Nd}])NO(?![\p{L}\p{Nd}])/gu, "nnoo").replace(new RegExp(`(?<=[\\p{L}\\p{Nd})] )(?<!(?<![\\p{L}\\p{Nd}])(?:${AUXILIARY}|but|and|or|if|just|why) )NOT(?= (?!only|just))`, "giu"), (not) => (not === "NOT" ? "and not" : not));
+/** "Don't" is "do not", what is "no problem" is fine, and the points of a list are parts of a sentence. */
 const comparable = (text: string, isTerm = false) =>
   asComparable((isTerm || /\p{Ll}/u.test(text) ? inCapitals(text) : text).replace(/(?<![\p{L}\p{Nd}])w\/o(?![\p{L}\p{Nd}])/giu, "without").replace(/ ?(?:->|\u2192) ?/g, " -> ").replace(/(?<=\d{4}) ?[-\u2013] ?(?=(?:now|today|present)(?![\p{L}]))/giu, " to "))
     .replace(/\bcan(?:not|'?t)\b/g, "can not").replace(/\bwon'?t\b/g, "will not").replace(/\b(do|does|did|is|are|was|were|has|have|had|could|should|would|must|need)n'?t\b/g, "$1 not")
-    .replace(/\b(?:as well as|along with|together with|in addition to)\b/g, "and").replace(/\s*\n\s*(?:[-*\u2022\u00b7]|\d{1,2}[.)]) +/g, ", ");
+    .replace(/\b(is|are) no problem\b/g, "$1 fine").replace(/\b(?:as well as|along with|together with|in addition to)\b/g, "and").replace(/\s*\n\s*(?:[-*\u2022\u00b7]|\d{1,2}[.)]) +/g, ", ");
 
 /** What several places say together. */
 function sideOfAll(sides: readonly Side[]): Side | null {
@@ -356,6 +372,8 @@ interface NamedDesign {
   readonly side: Side;
   /** The message asks for papers of this design, and does not only mention it. */
   readonly isAsked: boolean;
+  /** "Too few trials" and "I have enough reviews" ask for none. */
+  readonly isAtHand: boolean;
   /** "Not just trials" wants them and more, and "also reviews" wants them beside what is there. */
   readonly isKept: boolean;
   readonly isAdded: boolean;
@@ -386,7 +404,8 @@ class Message {
   constructor(message: string, terms: readonly string[]) {
     this.message = message;
     this.capitals = new Set((message.match(/(?<![\p{L}\p{Nd}])\p{Lu}[\p{Lu}\p{Nd}]+(?![\p{L}\p{Nd}])/gu) ?? []).map((word) => word.toLowerCase()));
-    let text = comparable(message.replace(/[\ue000-\ue009]/gu, " ")).replace(SMALL_TALK, "").replace(OPENERS, "");
+    const isDisease = this.capitals.has("pls") && /\p{Ll}/u.test(message);
+    let text = comparable(message.replace(/[\ue000-\ue009]/gu, " ")).replace(SMALL_TALK, (found) => (isDisease && found.includes("pls") ? found : "")).replace(OPENERS, "");
     const anyWord = new RegExp(WORDS.map(([{ source }]) => source).join("|"), "u");
     const known = [...new Set(terms.map((term) => comparable(term, true)))].filter((term) => !SMALL_WORDS.has(term)).sort((a, b) => b.length - a.length);
     for (const term of known) if (anyWord.test(term)) text = text.replace(this.pattern(term), (found) => found.replace(/ /g, "_"));
@@ -427,7 +446,7 @@ class Message {
     const [mark, part] = [before[last] ?? MARK.in, before.slice(last + 1)];
     if ((DENIES.includes(mark) || mark === MARK.permits) && !this.takesThePlace(part, behind)) {
       const object = this.objectOf(last, at);
-      const isOutBehind = /^[^,\ue000-\ue009]*\ue005/u.test(behind);
+      const isOutBehind = /^[^,\ue000-\ue009]*\ue005/u.test(behind) && !leavesAnother(/^[^\ue005]*/u.exec(behind)![0]);
       const said = this.sideBehind(mark, part, object && part.slice(object.end - last - 1), object?.isLimit ?? false, mark === MARK.not && ASKS.test(before.slice(0, last)));
       // "Nothing before 2018, and surgery should be excluded", "do not exclude reviews, and letters should be excluded".
       const isOver = isOutBehind && AND.test(part) && (said !== "out" || mark === MARK.permits);
@@ -479,18 +498,19 @@ class Message {
     if (/^(?: (?:papers?|articles?|stud(?:y|ies)|ones))? out(?= ?(?:$|[,\ue000-\ue009]|please))/u.test(behind)) return areSmall(part.split(AND).at(-1) ?? "") ? "out" : "unclear";
     if (/^[^,\ue000-\ue009]*\ue008\ue004/u.test(behind)) return "allowed";
     // "Surgery is fine and letters should be excluded", and "the surgery exclusion can stay".
-    if (new RegExp(IS_FINE, "u").test(behind)) return "in";
+    if (IS_FINE.test(behind)) return "in";
     if (/^ exclusions?(?![\p{L}\p{Nd}])/u.test(behind)) return "unclear";
     const [, until, mark] = /^([^\ue000-\ue009]*)([\ue005\ue006])/u.exec(behind) ?? [];
     if (until === undefined) {
       const between = IS_DENIED.exec(behind)?.[1];
       return between === undefined || between.split(" ").some((word) => SMALL_WORDS.has(word) || word === "which") ? "in" : "unclear";
     }
+    if (leavesAnother(until)) return "in";
     // "Breast cancer, ER+ excluded" leaves out the last part only, and "mice, rats and dogs excluded" the whole list.
     if (until.includes(",") && (!/ (?:and|or) [^,]*$/.test(until) || (!/\p{L}.*,/u.test(part) && IS_ANEW.test(until)))) return "in";
     const nearer = [...this.terms, ...this.limits].filter(([start, stop]) => start >= end && stop <= end + until.length && !areSmall(this.marked.slice(start, stop)));
     if (nearer.length > 0 && !AND.test(until)) return / with /.test(until) ? "in" : "unclear";
-    return mark === MARK.mayBeOut || LINKS.test(until) || !areSmall(part.split(AND).at(-1)?.split(" with ").at(-1) ?? "") ? "unclear" : "out";
+    return mark === MARK.mayBeOut || LINKS.test(until) || !areSmall(part.split(LEAVE_IT).at(-1)!.split(AND).at(-1)!.split(" with ").at(-1)!) ? "unclear" : "out";
   }
 
   /** "AN" or "WHO" would be found in any sentence, and "sleep" in "sleep apnea" is not its own. */
@@ -532,20 +552,49 @@ class Message {
   /** Whether it is no longer to be left out: "exclude surgery instead of stroke". */
   takesBack = (text: string): boolean => new RegExp(`(?:exclud(?:e|ing)|omit|leave out|leave|without|no) [^,.;]*(?:instead of|rather than) (?:the )?${this.pattern(comparable(text, true)).source}`, "u").test(this.text);
   /** Whether what was left out may come back, and need not be there: "reviews are fine", "include stroke again". */
-  onlyPermits = (text: string): boolean => this.spans(this.pattern(comparable(text, true))).some((at) => IS_PERMITTED.test(this.marked.slice(at[1])) || PERMITTED.test(this.marked.slice(0, at[0])) || this.adds(at));
+  onlyPermits = (text: string): boolean => this.spans(this.pattern(comparable(text, true))).some((at) => this.isFineAt(at) || COMES_BACK.test(this.marked.slice(at[1])) || PERMITTED.test(this.marked.slice(0, at[0])) || this.adds(at));
   /** Whether it says no more of something than that it is welcome. Then it may be there, and need not. */
   isFine(text: string): boolean {
     const places = this.spans(this.pattern(comparable(text, true)));
-    return places.length > 0 && places.every((at) => new RegExp(IS_FINE, "u").test(this.marked.slice(at[1])));
+    return places.length > 0 && places.every((at) => this.isFineAt(at));
+  }
+  /** "Only trials and reviews are allowed" asks for both, and "whether coffee is ok" permits nothing. In "only vaping and reviews are fine" the reviews are welcome. */
+  private isFineAt([start, end]: Span): boolean {
+    const [found] = IS_FINE.exec(this.marked.slice(end)) ?? [];
+    if (found === undefined) return false;
+    const clause = lastClause(this.marked.slice(0, start));
+    const own = found.includes(" is ") ? clause.split(AND).at(-1)! : clause;
+    const [, only] = /\ue009(?! (?:and|or) )([^\ue009]*)$/u.exec(own) ?? [];
+    const isDesign = (text: string) => whole(ANY_DESIGN).test(text);
+    const isOnly = only !== undefined && (!AND.test(only) || isDesign(only) === isDesign(this.marked.slice(start, end)));
+    return !isOnly && !/(?<!\p{L})(?:if|whether|how|when|where|why)(?!\p{L})/u.test(own);
+  }
+  /** Whether what was left out may be in the search again. "For my review" and "I have enough reviews" only name it. With `isToBe`, whether it has to: "I want the surgery papers", but not "I work in surgery" or "surgery is out now". */
+  bringsBack(text: string, isToBe = false): boolean {
+    const places = this.spans(this.pattern(comparable(text, true))).filter(([start, end]) => {
+      const [before, words] = [this.marked.slice(0, start), this.marked.slice(start, end)];
+      return !IS_AT_HAND.test(before) && !(OF_THE_USER.test(before) && whole(ANY_DESIGN).test(words) && !/s$/.test(words));
+    });
+    const isBack = ["in", "allowed"].includes(this.sideOf(text) ?? "") && (isToBe ? this.onlyPermits(text) || places.some((at) => this.isWish(at)) : places.length > 0);
+    return this.takesBack(text) || (isToBe && this.isFine(text)) || isBack;
+  }
+  /** Whether the words around a place ask for it: there is an order, or nothing but small words. */
+  private isWish([start, end]: Span): boolean {
+    const clause = `${lastClause(this.marked.slice(0, start)).split(AND).at(-1)} ${/^[^,\ue000-\ue009]*/u.exec(this.marked.slice(end))![0].split(AND)[0]}`;
+    return /\ue009|(?<!\p{L})(?:want|need|prefer|interested|show|see|find|give|include|add|again|back|instead)(?!\p{L})/u.test(clause) || (!whole(AUXILIARY).test(clause) && this.explains(Object.values(LIMIT_WORDS).join("|"), clause));
   }
   says = (pattern: string): boolean => whole(pattern).test(this.text);
   /** Whether it tells to leave something as it is. */
   keeps = (pattern: string): boolean => this.says(`(?:${KEEPS})(?: (?:${ITS}))* (?:${pattern})(?! (?:out|open|off|away)(?![\\p{L}\\p{Nd}]))|(?:${pattern})(?: (?:${FILTERS}|ranges?))? (?:${AS_IT_IS})`);
   /** The same for words that say nothing as a part of a term, as in "heart conditions" and "type 2 diabetes", or of other words. */
   saysApart = (pattern: string, others?: string, text = this.apart): boolean => whole(pattern).test(others === undefined ? text : text.replace(whole(others), " "));
-  /** Whether it says a word of this thing: beside it (or `near`) in the same part of a sentence, or in a part that has nothing else, as in "too few trials, include everything". In "also papers on stroke, same years" the "also" says nothing of the years. */
-  saysOf = (thing: string, word: string, others?: string, near = thing): boolean =>
-    this.saysApart(thing, others) && this.apart.split(/[,.;:!?\n]| (?:and|but|then) /).some((part) => this.saysApart(word, others, part) && (this.saysApart(near, others, part) || areSmall(part.replace(whole(`${word}|else|others?`), " "))));
+  /** Whether it says a word of this thing: beside it (or `near`) in the same part of a sentence, or in a part that has nothing else, as in "too few trials, show me everything". In "also papers on stroke, same years" the "also" says nothing of the years, and "everything, trials only" asks for trials. */
+  saysOf(thing: string, word: string, others?: string, near = thing): boolean {
+    const parts = this.apart.split(/[,.;:!?\n]| (?:and|but|then) /);
+    const isAsked = (part: string) => this.saysApart(thing, others, part) && !/(?<!\p{L})(?:few|enough|hardly|barely|not)(?!\p{L})/u.test(part);
+    const isAlone = (part: string, n: number) => areSmall(part.replace(whole(`${word}|else|others?|show|give|find|get|want|need|like|love|let`), " ")) && !parts.slice(n + 1).some(isAsked);
+    return this.saysApart(thing, others) && parts.some((part, n) => this.saysApart(word, others, part) && (this.saysApart(near, others, part) || isAlone(part, n)));
+  }
   /** And for words that say nothing in a wish for years: "extend the years to 2025". */
   saysBesideYears = (pattern: string): boolean => whole(pattern).test(this.withoutTerms(this.besideYears));
   private withoutTerms = (text: string) => this.known.reduce((rest, term) => rest.replace(this.pattern(term), " "), text);
@@ -614,8 +663,9 @@ class Message {
       // "My systematic review" and "a guideline update" ask for none.
       const isOther = !/s$/.test(words) && (OF_THE_USER.test(before) || (!SAYS_DESIGN.test(words) && !this.explains("", next)));
       const side = said !== "in" ? said : isReplaced ? "out" : isOther ? "unclear" : this.sideAt([index, index + words.length]);
-      const isKept = side === "allowed" && new RegExp(`${MARK.notOnly} (?:the |on )?$`, "u").test(before);
-      return { words, designs, needed, side, isKept, isPermitted: said === "allowed" || this.isFine(words), isAdded: side === "in" && this.adds([index, index + words.length]), isAsked: side === "in" && !isOfAnother && (SAYS_DESIGN.test(words) || isAlone) };
+      const isKept = side === "allowed" && new RegExp(`${MARK.notOnly} (?:the |on |an? )?$`, "u").test(before);
+      const isAtHand = IS_AT_HAND.test(before);
+      return { words, designs, needed, side, isAtHand, isKept, isPermitted: said === "allowed" || this.isFine(words), isAdded: side === "in" && this.adds([index, index + words.length]), isAsked: side === "in" && !isOfAnother && !isAtHand && (SAYS_DESIGN.test(words) || isAlone) };
     });
   }
 
@@ -624,7 +674,7 @@ class Message {
     const found = Array.from(this.message.matchAll(SOURCES), ([, by, where]) => (by ?? where).split(/,| and | or | & /).map((name) => ({ name: name.trim().replace(TITLES, "").replace(/['\u2019]s$/, ""), isJournal: by === undefined }))).flat();
     const byName = new Map(found.filter(({ name }) => name !== "").map((source) => [source.name, source]));
     // The last word that is no initial stands for the name.
-    const isAskedFor = ({ name }: { readonly name: string }) => sideOfAll(this.spans(this.pattern(comparable(name.match(/[^ ]*\p{Ll}[^ ]*/gu)?.at(-1) ?? name, true))).map((span) => this.read(span).side)) === "in";
+    const isAskedFor = ({ name }: { readonly name: string }) => sideOfAll(this.spans(this.pattern(comparable(name.match(/[^ ]*\p{Ll}[^ ]*/gu)?.at(-1) ?? name, true))).map((span) => this.sideAt(span))) === "in";
     return [...byName.values()].filter(isAskedFor);
   }
 
@@ -633,7 +683,7 @@ class Message {
     const text = this.known.reduce((rest, term) => rest.replace(this.pattern(term), (found) => found.replace(/ /g, "_")), this.besideYears);
     // "Sleep, reviews excluded" leaves out the last part only, and "reviews, letters and case reports excluded" all of them.
     const listed = (before: string) => (/,(?!.* (?:and|or) [^,]*$)/.test(before) || IS_ANEW.test(before) ? before.slice(before.lastIndexOf(",")) : before);
-    const found = Array.from(text.matchAll(new RegExp(`[${marks}]([^\ue000-\ue009]*)|([^\ue000-\ue009]*)${MARK.isOut}`, "gu")), ([, behind, before = ""]) => behind ?? listed(before));
+    const found = Array.from(text.matchAll(new RegExp(`[${marks}]([^\ue000-\ue009]*)|([^\ue000-\ue009]*)${MARK.isOut}`, "gu")), ([, behind, before = ""]) => behind ?? listed(before.split(LEAVE_IT).at(-1)!));
     return found.flatMap((part) => part.split(PARTS).filter((one, n) => !whole(n > 0 ? `${STAYS}|only|instead` : STAYS).test(one))).map(withoutSmall).filter((part) => part !== "");
   }
 
@@ -651,7 +701,7 @@ class Message {
 
   /** Words of `text` as the user wrote them. Words for years may have stood between them. */
   quoted(words: string): string {
-    const parts = words.replace(/\ue009 ?/gu, "only ").replace(/nitricoxide/g, "NO").split(/[^\p{L}\p{Nd}+-]+/u).filter((word) => word !== "");
+    const parts = words.replace(/\ue009 ?/gu, "only ").replace(/(?<![\p{L}\p{Nd}])nnoo(?![\p{L}\p{Nd}])/gu, "NO").split(/[^\p{L}\p{Nd}+-]+/u).filter((word) => word !== "");
     const typed = (word: string) => (word === "not" ? "(?:\\p{L}+n['\u2019]?t|not)" : word === "only" ? "(?:only|just|solely)" : escaped(word));
     const find = (pattern: string) => new RegExp(pattern, "iu").exec(this.message)?.[0];
     return find(parts.map(typed).join("[^\\p{L}\\p{Nd}]{1,3}")) ?? (parts.length > 1 ? find(`${typed(parts[0])}[^,;.!?\\n]{1,${words.length + 30}}?${typed(parts.at(-1)!)}`) : undefined) ?? parts.join(" ");
@@ -720,11 +770,11 @@ const INSTEAD =
   "instead|rather(?!(?: \\p{L}+){0,2} (?:in|for|with|since)(?![\\p{L}\\p{Nd}]))|i (?:meant|mean)(?! (?:only|just|in|for|with|since)(?![\\p{L}\\p{Nd}]))|(?:change|switch|swap|replace|turn|move|go)(?: (?:it|that|this|them))? (?:to|into|with|by|for)|" +
   "make (?:it|that|this)(?! (?:only|just|in|for|with|since|about)(?![\\p{L}\\p{Nd}]))";
 /** What is added takes no place. */
-const ADDS = "also|as well|add|both|too(?= ?(?:$|[.,;:!?)\\n]))";
+const ADDS = "also|as well|add|both|too(?= ?(?:$|[.,;:!?)\\n]|please))";
 const WIDENS = "also|too|as well|or|plus|add|include|including|both|more|synonyms?|similar|related|other (?:names?|words?|terms?|forms?)|spellings?|variants?";
 /** The same, but "extend it to 2025" widens the years only. */
 const STRETCHES = "wid(?:er|en)|broad(?:er|en)|expand|extend";
-const LIFTS = `${ADDS}|${NOT_ONLY}|any|all|every(?:thing)?|regardless|irrespective|whatever|no matter|further|older|earlier|more|again|instead|matters?|open|include|including|reset|clear`;
+const LIFTS = `${ADDS}|${NOT_ONLY}|any|all|every(?:thing)?|regardless|irrespective|whatever|no matter|no preference|irrelevant|unimportant|further|older|earlier|more(?! recent)|again|instead|matters?|open|include|including|reset|clear`;
 /** All exclusions are taken back. "The exclusion of insomnia" speaks of that one. */
 const NO_EXCLUSIONS = `${NOT_DENIED}(?:${TAKES_AWAY}|clear|reset|no|without)(?: (?:the|my|any|all|these|those|other|more)){0,3} exclusions?(?! of(?![\\p{L}\\p{Nd}]))`;
 /** "Forget the years", but not "skip the years before 2018". */
@@ -732,19 +782,27 @@ const NO_YEARS = `${NOT_DENIED}(?:${TAKES_AWAY}|clear|reset)(?: (?:the|my|any|al
 
 /** The reverse, and what may stand between: "keep the years", "for the same years", "don't change the limit to trials". */
 const KEEPS = `(?<!(?:${NOT}|no)(?: (?!(?:but|and) )\\p{L}+){0,3} )(?:keep(?:ing)?|retain|preserve)|same|(?:${NOT}|no need to) (?:change|touch|alter|modify|lose|${TAKES_AWAY})|(?:in|from|for|within|during) (?:these|those|that)`;
-const ITS = `the|my|our|these|those|this|that|same|current|old|previous|existing|original|publication|year|study|${FILTERS}|ranges?|to|on|for|of`;
-const THE_YEARS = `years?|dates?|periods?|time (?:periods?|frames?|spans?|ranges?)|${LIMITS}`;
+const ITS = `the|my|our|all|other|both|these|those|this|that|same|current|old|previous|existing|original|publication|year|study|${FILTERS}|ranges?|to|on|for|of`;
+const THE_YEARS = "years?|dates?|periods?|time (?:periods?|frames?|spans?|ranges?)";
 
 const limitsOf = ({ plan, local }: SearchState) => [...plan.limits, ...local];
 const namesOf = (limit: object | undefined): readonly string[] => (limit !== undefined && "names" in limit ? (limit.names as readonly string[]) : []);
+/** The designs of a limit in a message, and the words for any of them. */
+const ownDesigns = (message: Message, old: OpenLimit | LocalLimit) => (old.kind === "study_design" ? message.designs.filter(({ designs }) => designs.some((design) => old.designs.includes(design))) : []);
+const ANY_TYPE = "designs?|types?|kinds?";
+/** "Keep the year limit" keeps the years. "Same filters, but any year" keeps those of which the message says nothing else. */
+function isToStay(message: Message, old: OpenLimit | LocalLimit, words: string): boolean {
+  const isNamed = ownDesigns(message, old).length > 0 || message.saysApart(old.kind === "study_design" ? ANY_TYPE : LIMIT_WORDS[old.kind], old.kind === "years" ? AGES : undefined) || namesOf(old).some((name) => message.sharesAWordWith(name));
+  return message.keeps(words) || (message.keeps(LIMITS) && !isNamed);
+}
 /** A limit may be changed if the message speaks of it, or of limits without saying which. It may be lifted if the message does not only ask for it: "only trials on sleep" lifts no limit on designs. */
 function isLimitAsked(message: Message, old: OpenLimit | LocalLimit, now: object | undefined): boolean {
   const apart = old.kind === "years" ? AGES : undefined;
   const isNamed = message.saysApart(LIMIT_WORDS[old.kind], apart) || [old, now].some((limit) => namesOf(limit).some((name) => message.sharesAWordWith(name)));
   const words = [LIMIT_WORDS[old.kind], ...namesOf(old).flatMap((name) => wordsOf(name).map(escaped))].join("|");
   // "Also reviews" and "reviews are fine" do not lift a limit to trials, nor does "exclude reviews". "Any design is fine", "not only trials" and "no trials" do.
-  const general = old.kind === "study_design" ? "designs?|types?|kinds?" : LIMIT_WORDS[old.kind];
-  const own = old.kind === "study_design" ? message.designs.filter(({ designs }) => designs.some((design) => old.designs.includes(design))) : [];
+  const general = old.kind === "study_design" ? ANY_TYPE : LIMIT_WORDS[old.kind];
+  const own = ownDesigns(message, old);
   // "The years are fine, but no trials" keeps the years, and "only Smith, no reviews" the author.
   const isLeftOut = own.some(({ side }) => isNotAskedFor(side)) || [old.kind === "study_design" ? `${general}|${NOT_OF_AN_END}(?:${LIMITS})` : words, filterOf(old.kind)].some((pattern) => message.sidesOf(pattern).some((side) => side !== "in"));
   const isNotOnly = own.some(({ isKept }) => isKept) || (old.kind !== "study_design" && message.saysOf(words, NOT_ONLY, apart));
@@ -756,7 +814,7 @@ function isLimitAsked(message: Message, old: OpenLimit | LocalLimit, now: object
 function isLost(message: Message, old: OpenLimit | LocalLimit, now: object | undefined): boolean {
   const words = (names: readonly string[]) => names.flatMap((name) => wordsOf(name).map(escaped)).join("|");
   const without = (some: readonly string[], others: readonly string[]) => some.filter((name) => !others.some((other) => sharesAName(name, other)));
-  if (now === undefined && message.keeps(`${LIMIT_WORDS[old.kind]}|${LIMITS}`)) return true;
+  if (now === undefined && isToStay(message, old, LIMIT_WORDS[old.kind])) return true;
   const [gone, fresh] = [without(namesOf(old), namesOf(now)), without(namesOf(now), namesOf(old))];
   const isAdded = fresh.length > 0 && message.saysOf(words(fresh), ADDS);
   return gone.some((name) => message.keeps(words([name])) || (isAdded && message.sideOf(name) !== "out"));
@@ -810,7 +868,12 @@ function compareYears(said: Message, before: SearchState, after: SearchState, th
   // "Also 2015 to 2018" and "2023 as well" add them to the years that were there. "Also nothing before 2015" does not.
   const isOneEnd = ({ at }: AskedYears) => IS_ONE_END.test(said.marked.slice(...at));
   const isAdded = (some: AskedYears) => limit !== undefined && !some.isLeftOut && !isOneEnd(some) && (some.isAdded || said.adds(some.at));
-  const asked = [...years.asked, ...years.bare.filter(isAdded)];
+  // "2015 to 2020 instead of 2010 to 2020" and "not stop at 2019" give up what was there.
+  const isGivenUp = (some: AskedYears) => {
+    const ends = ENDS.filter((end) => !some.said[end].includes("same"));
+    return some.isLeftOut && (ends.length > 1 || isOneEnd(some)) && ends.every((end) => some.said[end].includes(old[end])) && ends.some((end) => !some.said[end].includes(now[end]));
+  };
+  const asked = [...years.asked.filter((some) => !isGivenUp(some)), ...years.bare.filter(isAdded)];
   const wider = (end: (typeof ENDS)[number], year: number | null) => (year === null || old[end] === null ? null : Math[end === "from" ? "min" : "max"](year, old[end]));
   const isOneOf = (some: AskedYears, end: (typeof ENDS)[number]) => some[end].some((year) => now[end] === (isAdded(some) ? wider(end, year === "same" ? null : year) : year));
   // "Make it 2015" changes the only end there is, and nothing shows which of two it means.
@@ -819,13 +882,13 @@ function compareYears(said: Message, before: SearchState, after: SearchState, th
   // "Drop the upper limit" leaves the first year as it is, and so does "end in 2020 instead".
   const opened = ENDS.filter((end) => said.says(OPENS[end]));
   const isOfOneEnd = asked.some(isOneEnd);
-  const isToStay = said.keeps(THE_YEARS);
+  const isKept = limit !== undefined && isToStay(said, limit, THE_YEARS);
   const goesWithTheOther = { from: now.to === null || old.from === null || old.from <= now.to, to: now.from === null || old.to === null || old.to >= now.from };
   const isExplained = (end: (typeof ENDS)[number]) =>
     now[end] === old[end] ||
     asked.some((years) => isOneOf(years, end)) ||
     (now[end] === null && opened.includes(end)) ||
-    (!isToStay && now[end] === null ? !goesWithTheOther[end] || said.says(STARTS_OVER) || (!isOfOneEnd && said.saysOf(LIMIT_WORDS.years, `${INSTEAD}|make (?:it|that|this)`, AGES)) || (isGone && opened.length !== 1 && limit !== undefined && isLimitAsked(said, limit, undefined)) : isOnlyEnd(end) && said.isAboutYears && years.bare.some((some) => some[end].includes(now[end])));
+    (!isKept && now[end] === null ? !goesWithTheOther[end] || said.says(STARTS_OVER) || (!isOfOneEnd && said.saysOf(LIMIT_WORDS.years, `${INSTEAD}|make (?:it|that|this)`, AGES)) || (isGone && opened.length !== 1 && limit !== undefined && isLimitAsked(said, limit, undefined)) : isOnlyEnd(end) && said.isAboutYears && years.bare.some((some) => some[end].includes(now[end])));
   // "No trials before 2018" can be done in a search for trials, and in no other.
   const isSaidOfAll = (some: AskedYears) => hasOnly(said, after, said.partOf(some)!);
   return {
@@ -854,9 +917,10 @@ function turnedRound(said: Message, limit: OpenLimit | LocalLimit, before: Searc
           return isNotAskedFor(side) || (isPermitted && limitIn(before, "study_design") === undefined);
         });
       case "notes": {
-        // "Papers I have not annotated" have none, though the same words could begin something else.
+        // "Papers I have not annotated" have none, though the same words could begin something else. "Remove the notes filter" asks for none without a note.
         const side = said.sideOfAny(LIMIT_WORDS.notes);
-        return limit.present ? isNotAskedFor(side) : side === "in";
+        const isDenied = new RegExp(`[${MARK.out}${MARK.not}${MARK.may}][^\ue000-\ue009]*(?:${LIMIT_WORDS.notes})`, "u").test(said.marked);
+        return limit.present ? isNotAskedFor(side) : side === "in" || (limitIn(before, "notes") !== undefined && !isDenied);
       }
       case "indexed_age": {
         const inNumbers = said.placesIn(AGE_OF_PEOPLE).map(ageGroup);
@@ -878,7 +942,7 @@ function inventedBy(said: Message, limit: OpenLimit | LocalLimit, old: OpenLimit
   switch (limit.kind) {
     case "study_design": {
       const was = old?.kind === "study_design" ? old : undefined;
-      const named = said.designs.flatMap(({ side, designs }) => (side === "in" || side === "allowed" ? designs : []));
+      const named = said.designs.flatMap(({ side, isAtHand, designs }) => ((side === "in" && !isAtHand) || side === "allowed" ? designs : []));
       // "Only reviews" and "reviews instead" keep no other design either.
       const isOnly = (said.says("only|just|solely|exclusively|(?:limit|restrict|narrow)(?:ed)?(?: (?:it|this|that|them|down))* to|nothing (?:else|more)|no other") || said.saysBesideYears(INSTEAD)) && !said.says(ADDS);
       const isWider = isOnly && limit.include_unconfirmed && !was?.include_unconfirmed;
@@ -927,7 +991,7 @@ export function againstTheMessage(message: string, before: SearchState, after: S
       return side === null ? !said.denies : side !== "out";
     }),
     // What is asked for, or may come back, is no longer left out.
-    ...termsOf(after.plan.concepts, "exclude").filter((term) => wasExcluded.has(termKey(term)) && (said.takesBack(term.text) || ["in", "allowed"].includes(said.sideOf(term.text) ?? "") || said.isFine(term.text))),
+    ...termsOf(after.plan.concepts, "exclude").filter((term) => wasExcluded.has(termKey(term)) && said.bringsBack(term.text, true)),
   ];
   const limits = newLimits(before, after)
     .map((limit) => (limit.kind === "years" ? (compareYears(said, before, after, thisYear).unfulfilled.length > 0 ? [] : null) : turnedRound(said, limit, before)))
@@ -1009,7 +1073,7 @@ export function unasked(message: string, before: SearchState, after: SearchState
     const gone = without(old.alternatives, now);
     if (gone.length === 0) continue;
     // The words of the user have to be named one by one. Other names for them go with them.
-    const isLetGo = ({ text }: SearchTerm) => (old.role === "require" ? said.leavesOutAll(text) || (said.sideOf(text) === null && isDenied(text, true)) : ["in", "allowed"].includes(said.sideOf(text) ?? "") || said.takesBack(text)) || (said.givesUp(text) && !(old.role === "exclude" && said.keepsOut(text)));
+    const isLetGo = ({ text }: SearchTerm) => (old.role === "require" ? said.leavesOutAll(text) || (said.sideOf(text) === null && isDenied(text, true)) : said.bringsBack(text)) || (said.givesUp(text) && !(old.role === "exclude" && said.keepsOut(text)));
     if (gone.some(isLetGo) && gone.every((term) => term.relation !== "literal" || isLetGo(term))) continue;
     if (!isAdded) {
       // "Only oral semaglutide" says more of the same.
@@ -1049,7 +1113,7 @@ export function unfulfilled(message: string, before: SearchState, after: SearchS
   const isTakenBack = ({ needed }: NamedDesign) => needed.some((design) => wasLeftOut(before, design) && !wasLeftOut(after, design));
   const isBack = (named: NamedDesign) => designs.length === 0 && said.onlyPermits(named.words) && isTakenBack(named);
   const missing = said.designs.filter(
-    (named) => (named.isPermitted || named.isKept ? designs.length > 0 && !(named.isPermitted && isTakenBack(named)) : named.isAsked && !isForAll && !isBack(named)) && !named.needed.some((design) => designs.includes(design)) && !inTerms.some((some) => some.every((design) => named.designs.includes(design))),
+    (named) => (named.isPermitted || (named.isKept && !said.says("instead")) ? designs.length > 0 && !(named.isPermitted && isTakenBack(named)) : named.isAsked && !isForAll && !isBack(named)) && !named.needed.some((design) => designs.includes(design)) && !inTerms.some((some) => some.every((design) => named.designs.includes(design))),
   );
 
   // Something is left out by an exclusion, by taking it out of the search, by a limit, or by the other sign of a name.
@@ -1058,8 +1122,9 @@ export function unfulfilled(message: string, before: SearchState, after: SearchS
   const changed = changedLimits(before, after).map(({ old }) => old);
   const done = [...textsOf(excluded), ...turned, ...changed.flatMap(namesOf)];
   const fresh = new Set(without(required, termsOf(before.plan.concepts, "require")));
-  // "Forget the trials" is done when the limit to them is gone. "No trials" is not: the search still finds them.
+  // "Forget the trials" is done when the limit to them is gone. "No trials" is not: the search still finds them. And "drop the author" is not while the limit is as it was.
   const taken = said.leftOut(MARK.away);
+  const unchanged = limitsOf(before).filter((old) => isSameLimit(old, limitIn(after, old.kind)));
   const isFound = (design: StudyDesign) => [design, FOUND_WITH[design]].some((some) => some !== undefined && designs.includes(some));
   const isDone = (part: string) =>
     done.some((text) => said.isIn(part, text)) ||
@@ -1071,7 +1136,7 @@ export function unfulfilled(message: string, before: SearchState, after: SearchS
     // "Drop the lower bound."
     ENDS.some((end) => yearsIn(after)[end] === null && said.find(OPENS[end]).some((order) => order.includes(part))) ||
     (Object.keys(LIMIT_WORDS) as LimitKind[]).some((kind) => {
-      if (!whole(LIMIT_WORDS[kind]).test(part)) return false;
+      if (!whole(LIMIT_WORDS[kind]).test(part) || (taken.includes(part) && unchanged.some((old) => old.kind === kind && namesOf(old).length > 0))) return false;
       const isLifted = changed.some((old) => old.kind === kind) && (taken.includes(part) || !["study_design", "indexed_age"].includes(kind));
       return (limitIn(after, kind) !== undefined || isLifted) && !(kind === "study_design" && designsIn(part).some((named) => named.designs.some(isFound)));
     });
@@ -1093,7 +1158,6 @@ export function unfulfilled(message: string, before: SearchState, after: SearchS
     const now = termsOf(after.plan.concepts, role);
     return before.plan.concepts.some((old) => old.role === role && without(old.alternatives, now).length < old.alternatives.length && !old.alternatives.some(({ text }) => said.names(text)));
   };
-  const unchanged = limitsOf(before).filter((old) => isSameLimit(old, limitIn(after, old.kind)));
   // The filters of PaperLume were set by hand, and the user sees them.
   const isOldLimitLeft = unchanged.some((old) => before.plan.limits.some(({ kind }) => kind === old.kind) && !said.says(LIMIT_WORDS[old.kind]));
   const orders = [
