@@ -108,7 +108,7 @@ The model is an untrusted proposer. Its answer is read as strict JSON with fixed
 - sets a limit the other way round: only trials for "no trials", Larsen's papers for "not by Larsen", papers with notes for "without my notes";
 - brings in a term, and the message does not show on which side it belongs. "No benefit of vitamin D", "how to avoid surgery" and "D-dimer to exclude pulmonary embolism" can ask for their last words or leave them out. Neither is searched by itself.
 
-The check looks where the message names a term, at the small words around it, such as "without", "minus", "but not" and "should be excluded", and at what each of them belongs to. "Exclude sleep apnea" leaves out no other paper on sleep, "with and without diabetes" leaves out nothing, and "exclude papers that do not mention diabetes" asks for it. A plain "not" leaves something out behind a comma ("sleep, not insomnia"), in capitals ("asthma NOT COPD"), and where it says what papers should not be or do ("papers that are not reviews", "papers that do not involve CPAP"). In "statins that do not work" it leaves out nothing. "Do not exclude reviews", "reviews should not be excluded", "reviews are fine too" and "stroke papers can stay" only permit something: an exclusion of it has to go, but no paper has to be a review or about stroke. The check reads English, German, Spanish, French and Hebrew. It knows no topic and no marker, so it works the same for every term.
+The check looks where the message names a term, at the small words around it, such as "without", "minus", "but not" and "should be excluded", and at what each of them belongs to. "Exclude sleep apnea" leaves out no other paper on sleep, "with and without diabetes" leaves out nothing, and "exclude papers that do not mention diabetes" asks for it. "Papers on stroke, and leave children out" leaves out the children only. A plain "not" leaves something out behind a comma ("sleep, not insomnia"), in capitals ("asthma NOT COPD"), and where it says what papers should not be or do ("papers that are not reviews", "papers that do not involve CPAP"). In "statins that do not work" it leaves out nothing. "Do not exclude reviews", "reviews should not be excluded", "reviews are fine too" and "stroke papers can stay" only permit something: an exclusion of it has to go, but no paper has to be a review or about stroke. That holds if nothing more is said of it. "Semaglutide can be used in type 1 diabetes" permits nothing and asks for both, and "only reviews can be included" asks for the reviews. The check reads English, German, Spanish, French and Hebrew. It knows no topic and no marker, so it works the same for every term.
 
 **No more than was asked.** "Only since 2020" changes the years and nothing else. Nothing is searched (`scope_unclear`) if the message says nothing of it, and the proposal
 
@@ -119,9 +119,9 @@ The check looks where the message names a term, at the small words around it, su
 - leaves out something that the message does not name, as adults beside the reviews for "exclude reviews";
 - sets years, a study design, an age, notes, an author or a journal that the message does not have. An end of the years is one of them: "since 2020" brings no last year.
 
-A topic goes only if the message names it: each name that came from the user has to be named, and other names for it go along. Starting again ("new search", "clear everything except semaglutide") takes out all but what is asked for in the same breath.
+A topic goes only if the message names it: each name that came from the user has to be named, and other names for it go along. An exclusion has to go if the message asks for the thing or permits it, and may go if the message names it otherwise. It stays if the message speaks only of the user's own work ("for my review, since 2018") or of papers that the user has ("I have enough reviews"). Starting again ("new search", "clear everything except semaglutide") takes out all but what is asked for in the same breath.
 
-A limit goes only if the message says so, of this one or of all of them: "forget the years", "any study type is fine", "remove all filters". It stays if the message keeps it ("keep the years", "the same authors", "don't drop the upper limit"), whatever else changes. It also stays if the message only adds to it: "also reviews" and "reviews are fine" add the reviews to a limit to trials and do not lift it, and "also papers by Jones" keeps Smith.
+A limit goes only if the message says so, of this one or of all of them: "forget the years", "any study type is fine", "remove all filters". It stays if the message keeps it ("keep the years", "the same authors", "don't drop the upper limit"), whatever else changes. "Same filters, but any year" keeps all of them except the years. It also stays if the message only adds to it: "also reviews" and "reviews are fine" add the reviews to a limit to trials and do not lift it, and "also papers by Jones" keeps Smith.
 
 What the message does ask for runs at once: "remove the exclusion of mice", "I meant ER-", "liraglutide instead", "papers before 2020 as well", "new search: papers about insomnia".
 
@@ -131,7 +131,7 @@ What the message does ask for runs at once: "remove the exclusion of mice", "I m
   - An end that the message does not speak of stays as it was: "since 2020" keeps a last year of 2022, and "start in 2010 instead" one of 2018. It goes if it no longer fits, as a last year of 2018 does beside "since 2020", or if the message replaces the years ("since 2020 instead").
   - One end can also go alone: "drop the upper limit", "no end date", "the start year doesn't matter".
   - "Also 2023" and "extend it to 2024" add to the years that are there. A year alone ("make it 2015") replaces the only end there is.
-  - Where the words allow two years, both are accepted: "from 2020" may be that year alone or everything since, and "published by 2018" may include 2018 or not. "Last year", "the last five years" and "older than ten years" are counted from the current year.
+  - Where the words allow two years, both are accepted: "from 2020" may be that year alone or everything since, and "published by 2018" may include 2018 or not. "Last year", "the last five years" and "older than ten years" are counted from the current year, and "until today" may end in it or nowhere.
   - Years can belong to what is left out. "Exclude reviews and anything before 2018" leaves out all old papers as well. "No reviews before 2018" leaves out only the old reviews, and a search can do that only if it has no other papers. In any other search, every proposal for it is shown first.
   - A search knows whole years only. "Since March 2020" is named as missing, unless the model has reported it as not applicable.
 - **Study designs** of which the message asks for papers: "only randomized trials", "systematic reviews and meta-analyses". A topic with the same words will do. In the database, a limit to clinical trials finds the randomized ones too, and a limit to reviews the systematic ones. So "clinical trials" may come with or without `randomized_controlled_trial`, "reviews" needs the design `review`, and "reviews, but no systematic reviews" needs an exclusion as well. For "trials" one of the two trial designs is enough.
@@ -139,7 +139,7 @@ What the message does ask for runs at once: "remove the exclusion of mice", "I m
 - **Ages, notes and names.** "In adults", "patients over 65", "with my notes", "by Dr Larsen" and "published in Gut", if nothing in the search stands for them. A name has to begin with a capital.
 - **Orders about the search itself:** "new search" while an old topic stays, "remove all exclusions", "without the year limit", "swap warfarin for apixaban" while warfarin stays.
 
-*Small talk is no condition.* "Ok, no reviews", "no reviews, thank you very much" and "nothing before 2018 for my thesis" leave out the reviews or the old papers, and nothing else. These words are a closed list as well. Any others behind a comma are taken for one more thing that is left out, and shown as missing (§13).
+*Small talk is no condition.* "Ok, no reviews", "no reviews, thank you very much" and "nothing before 2018 for my thesis" leave out the reviews or the old papers, and nothing else. These words are a closed list as well. Behind a comma, a part that begins with "I", "they", "there", "my", "that's", "though" or another word of a second list is a new thought, and leaves out nothing: "exclude reviews, my supervisor insists". Any other words there are taken for one more thing that is left out, and shown as missing: "exclude reviews, as per protocol" (§13).
 
 What is left out, and a year behind a word such as "seit" or "avant", are read in all five languages. The rest is read in English. A study design or an age that the message names in another language is therefore shown first.
 
@@ -236,10 +236,10 @@ One unit is taken right before the provider call, by `consume_ai_quota()` in the
 | The database gives no answer to the reservation | none | a reservation is free, and one that arrives late is refused |
 | It gives none to the start | returned or none | nothing was sent. The unit goes back if it was taken |
 | The function cannot learn how the request ended | unknown | the same request, sent again, tells (§7) |
-| **The proposal is handed back without a search:** the search failed or took too long, or a sign, the direction or the scope of the change is in doubt | returned | **new case.** The user got no answer yet, and running the proposal is free |
+| **The proposal is handed back without a search:** the search failed or took too long, or the change is in doubt: a sign, the direction, the scope, or a condition that is missing | returned | **new case.** The user got no answer yet, and running the proposal is free |
 | **The function died after the message was sent** | stays counted | **new only in that it is visible:** nobody knows whether the provider worked. It is the same today for Analyze and Suggest |
 
-The two rows in bold are cautious defaults and need the owner's decision before the pilot starts. `001C1` changed neither. A term with an unclear sign counts as an answer that cannot be used.
+The two rows in bold are cautious defaults and need the owner's decision before the pilot starts. `001C1` and `001C2` changed neither. A term with an unclear sign counts as an answer that cannot be used.
 
 A provider error or a timeout returns the unit while the function is still running, as for Analyze and Suggest, although the provider may have worked. The unit stays used only if the function itself is gone. That is the second row in bold.
 
@@ -357,7 +357,7 @@ In a mixed library of 10,000 papers, where one abstract in twenty is that one, 8
 
 So 8 names keep even the bad library inside the 8 seconds. That is no guarantee for a larger one: 40 terms on 15,000 of these papers were ended, and the service answered `search_timed_out` after 8.05 seconds, without a charge and without a change to the search. When the caller hangs up first, PostgreSQL still works on the statement until its own limit: a search given up after 2 seconds was running after 5 and gone after 9.
 
-**How long the checks of §6 take.** For an ordinary message about 0.2 seconds on the same computer, and 1 second in the worst message found: 1,000 characters full of signs, answered with 40 terms. That is the first message of a worker, which has to prepare the word patterns. Later ones take a few milliseconds, and about 0.1 seconds. Supabase gives a worker 2 seconds of computing time in all, without the time it waits.
+**How long the checks of §6 take.** For an ordinary message about 0.3 seconds on the same computer, and 1.1 seconds in the worst message found: 1,000 characters full of signs, answered with 40 terms. That is the first message of a worker, which has to prepare the word patterns. Later ones take a few milliseconds, and up to 0.3 seconds if one word fills the whole message. Supabase gives a worker 2 seconds of computing time in all, without the time it waits.
 
 These limits protect the service. An approved account can also call `search_library_structured` directly, and there only PostgreSQL's 8 seconds hold.
 
@@ -384,17 +384,20 @@ What the hosting platform itself records about a request was not checked.
   - what is left out has an abbreviation in brackets or a semicolon: "exclude obstructive sleep apnea (OSA)", "exclude editorials; letters";
   - what is left out has only another name in the proposal: "myocardial infarction" for "no heart attacks", "vegan diet" for "a diet without animal products". Nobody here can tell a good name from a wrong one;
   - the model answers "no reviews" with a list of all other study designs;
-  - years are written in another way ("since '17", "year > 2010", "at most 5 years old"), stand alone ("sleep in 2020") or have no number ("recent papers", "the last few years");
+  - years are written in another way ("since '17", "year > 2010", "at most 5 years old"), stand alone ("sleep in 2020") or have no number ("recent papers", "the last few years", "also newer papers", "older papers can be included");
+  - "since 2010" is meant to take away a last year that is there. It does not say so, and the last year stays (§6);
   - a study design has only its letters ("SRs and MAs"), or a design, an age, an order or a span is named in another language than English ("letzte fünf Jahre");
-  - a word points back: "exercise is already covered, so please leave that out", "published after that year", "the papers on surgery and those on cancer", "in 2022, that year only";
-  - something is said around the request that no list here knows, or a small word has a typing error: "exclude reviews, my supervisor insists", "leave out teh case reports";
+  - a word points back: "exercise is already covered, so please leave that out", "published after that year", "exclude the papers on surgery and those on cancer", "in 2022, that year only";
+  - the message tells what the search does already: "Reviews are out already. Now only adults.";
+  - a year or a study design is only mentioned on the way: "our ward guideline is from 2019, so show me papers on early mobilisation", "we are planning a trial for 2028";
+  - something is said around the request that no list here knows, or a small word has a typing error: "exclude reviews, as per protocol", "leave out teh case reports";
   - a year is corrected without a word for what it is ("sorry, meant 2018 not 2008"), or a restriction is denied before there is one ("no restriction on the study type: everything about varenicline");
   - "liraglutide instead" while the search has two topics, "now papers about sleep" or "the same search for tirzepatide", if the model takes out the old topics;
   - something is asked for right behind what goes: "obesity without diabetes and semaglutide", "no stroke, papers by Smith", "stroke instead of obesity, all ages";
   - a limit is lifted or widened in words that no list here knows: "with or without my notes", "papers by anyone", "also children" beside a limit to adults, "clear the filters but keep the years";
   - a "not" or a "no" that leaves nothing out: "no difference between ER+ and ER- tumours", "statins do not prevent strokes";
   - a name with a sign is only permitted, and the search does without it: "papers on lymphoma, CD30+ is fine too";
-  - a sentence can be read in two ways: "until 2012 and statins should be excluded" may leave out both.
+  - a sentence can be read in two ways. "Until 2012 and statins should be excluded" may leave out both, so a search that ends in 2012 and leaves out statins is shown first.
 
   "The last five years" are counted from the current year, but nobody tells the model which year that is. If it takes another one, its years are shown first.
 
@@ -417,13 +420,15 @@ What the hosting platform itself records about a request was not checked.
 - **Changes that are wrong and run at once.** Only `change` shows them:
   - a topic that is missing, another one in its place, or one too many, if the message has a word that it could stand for: hip fracture alone for "hip fracture rehabilitation since 2011", inflammatory bowel disease for "probiotics in IBS". In the tests this was the largest group;
   - the same for a term beside others: "adults" as another name inside the exclusion of reviews, for "exclude reviews";
-  - half of a switch or of an order: for "replace ibuprofen with naproxen" only ibuprofen goes, for "insulin should be required, not excluded" only the exclusion, and for "remove all filters" only one of two;
+  - half of a switch or of an order: for "replace ibuprofen with naproxen" only ibuprofen goes, for "insulin should be required, not excluded" only the exclusion, for "remove all filters" only one of two, and for "only reviews, the year is irrelevant" the years stay;
   - something is left out in words that no list here knows: for "I already have enough on ER+", "can we lose the yoga papers?", "sleep apnea beyond CPAP" or "sleep apnea -CPAP", a search that asks for it runs;
-  - an exclusion that the proposal drops, if the message has only a plain "not" without a comma for it ("sleep not insomnia"), says it of people ("who are not obese"), or has it behind a semicolon ("exclude editorials; letters");
+  - an exclusion that the proposal drops, if the message has only a plain "not" without a comma for it ("sleep not insomnia"), says it of people ("who are not obese"), or has it behind a semicolon ("exclude editorials; letters"). And one that goes although the message only tells of it ("surgery is out, now only since 2018");
   - an exclusion that is wider than the message: sleep for "exclude sleep apnea". In "exclude insomnia patients" the second word says nothing more, and no list here can tell the two apart;
-  - a study design that is dropped, if its name could also be a word on the way: "we may only cite meta-analyses or guidelines here", "as an introduction to the gut-brain axis I'd like to read review articles". And the reverse, a limit to guidelines for "papers that apply the 2017 ACC/AHA guideline";
+  - a study design that is dropped, if its name could also be a word on the way: "as an introduction to the gut-brain axis I'd like to read review articles". And the reverse, a limit to guidelines for "papers that apply the 2017 ACC/AHA guideline";
   - something in the search that the message still wants, but names right behind what goes: Smith is dropped for "no stroke, papers by Smith", or obesity for "liraglutide instead of semaglutide, leave obesity as it is";
-  - an author who is dropped, in small letters behind "by" or named without it ("Jones instead of Smith"), and a journal behind a plain "in" ("by Smith in Diabetes Care");
+  - something that the message only mentions, made a condition: the author Nadia for "Nadia from pharmacy here", papers since 2019 for "our ward guideline is from 2019", children for "our clinic sees everyone from toddlers to grandparents";
+  - two things that both have to be there where either is enough: "it can be either of the two drugs";
+  - an author who is dropped, in small letters behind "by" or named without it ("Jones instead of Smith"), who stays ("change the author from Lindqvist to Okafor") or who is searched as a topic ("anything by Moreau on home parenteral nutrition"), and a journal behind a plain "in" ("by Smith in Diabetes Care"), also one of two ("in JAMA or the BMJ");
   - a name that has a word for leaving out in it, taken apart: "migraine without aura" as migraine without the word aura.
 - **Short names that a model calls words.** The instruction asks it to leave out "Mg" for magnesium, but if it writes the name as a word, every paper with a dose in mg is found. Only words that are too common to look for, such as "as", are refused by the database.
 - **Only common animals are known:** mice, rats, other rodents, hamsters, ferrets, pigs, sheep, dogs, rabbits, monkeys and other primates, and zebrafish. Cats, horses or cattle can be left out by their names, with the loss of human studies that §6 describes. And "children growing up without dogs" is taken for a wish to leave out dogs.
