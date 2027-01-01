@@ -11107,29 +11107,30 @@ async function runLibrarySearchUpgradeLane(atSearch) {
 // assistant, added to a database in use
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// Suite 042 tests the two functions on a clean replay. This lane takes the path a
+// Suite 042 tests the three functions on a clean replay. This lane takes the path a
 // database in use takes. It stops at 20261228162447, the newest migration before
 // this one, stores accounts, papers, an enrolled tester, used quota and usage
 // events there, and pushes the new file through the real CLI. It proves that
 //   - the push lists and applies that file alone;
-//   - it adds one empty table and two functions and replaces two constraints, and
+//   - it adds one empty table and three functions and replaces two constraints, and
 //     changes nothing else that LS_STATE_SQL reads, the stored events included;
-//   - the tester can then claim a request and the server can end it, on the quota
-//     that was already in use, and an ordinary account can do neither;
+//   - the tester can then claim and start a request and the server can end it, on
+//     the quota that was already in use, and an ordinary account can do none of it;
 //   - both constraints accept the new value beside the old ones, and nothing else;
 //   - the catalog is the one a clean replay to the same version leaves.
 const AR_MIGRATION = "supabase/migrations/20261231193500_add_assistant_requests.sql";
 const AR_VERSION = AR_MIGRATION.split("/").pop().split("_")[0];
 const AR_UID = (n) => `a55c6600-0000-4000-8000-00000000000${n}`;
 const AR_REQUEST = (n) => `a55c6600-0000-4000-8000-0000000000b${n}`;
+const AR_ATTEMPT = (n) => `a55c6600-0000-4000-8000-0000000000c${n}`;
 
 /** The state lines the migration may add, by kind and object. */
 const AR_ADDED = [
-  ...["claimed_at", "expires_at", "fingerprint", "lease_until", "request_id", "settled_at", "status", "unit_returned", "user_id"]
+  ...["attempt_id", "claimed_at", "expires_at", "fingerprint", "lease_until", "request_id", "settled_at", "status", "unit_returned", "user_id"]
     .map((name) => `col|assistant_requests.${name}`),
   ...["fingerprint", "pkey", "returned_only_unanswered", "settled", "status", "times", "user_id_fkey"]
     .map((name) => `con|assistant_requests_${name}`),
-  "fn|claim_assistant_request(uuid,text)", "fn|settle_assistant_request(uuid,uuid,text)",
+  "fn|claim_assistant_request(uuid,uuid,text)", "fn|settle_assistant_request(uuid,uuid,uuid,text,text)", "fn|start_assistant_request(uuid,uuid)",
   ...["expires_at", "one_pending", "pkey"].flatMap((name) => [`idx|assistant_requests_${name}`, `rel|assistant_requests_${name}`]),
   "rel|assistant_requests", "rows|assistant_requests",
 ];
@@ -11212,34 +11213,42 @@ async function runAssistantRequestsUpgradeLane(atRequests) {
     throw new Error(`${tag}: the push changed something else than it may.\n  gone:  ${gone.join(" ; ") || "none"}\n  added: ${came.join(" ; ") || "none"}`);
   }
   if (!added.some((line) => line.startsWith("rows|assistant_requests|0:"))) throw new Error(`${tag}: the migration stored a request.`);
-  log(`${tag}: from ${LS_VERSION} \`db push\` listed and applied ${file} alone — one empty table and two functions added, two constraints widened; ` +
+  log(`${tag}: from ${LS_VERSION} \`db push\` listed and applied ${file} alone — one empty table and three functions added, two constraints widened; ` +
     `the other ${before.length - gone.length} lines of state (rows, the stored usage events included, relations, columns, constraints, indexes, triggers, ` +
     "types and functions in public, every policy, publication and default grant, and the accounts) unchanged.");
 
   // ── 3. A request, paid from the quota that was already in use ─────────────
-  const claim = (request, letter = "a") =>
-    "SELECT concat_ws(':', outcome, used, quota, remaining) FROM " +
-    `public.claim_assistant_request('${AR_REQUEST(request)}', '${letter.repeat(64)}')`;
-  const settle = (n, request, outcome) =>
-    `SELECT 'SETTLED=' || status || ':' || unit_returned FROM public.settle_assistant_request('${AR_UID(n)}', '${AR_REQUEST(request)}', '${outcome}')`;
+  const claim = (request, attempt, letter = "a") =>
+    `SELECT outcome FROM public.claim_assistant_request('${AR_REQUEST(request)}', '${AR_ATTEMPT(attempt)}', '${letter.repeat(64)}')`;
+  const start = (request, attempt) =>
+    `SELECT concat_ws(':', outcome, used, quota, remaining) FROM public.start_assistant_request('${AR_REQUEST(request)}', '${AR_ATTEMPT(attempt)}')`;
+  const settle = (n, request, attempt, outcome) =>
+    "SELECT 'SETTLED=' || concat_ws(':', outcome, CASE WHEN owned THEN 'own' ELSE 'theirs' END, CASE WHEN unit_returned THEN 'back' END) FROM " +
+    `public.settle_assistant_request('${AR_UID(n)}', '${AR_REQUEST(request)}', '${AR_ATTEMPT(attempt)}', '${"a".repeat(64)}', '${outcome}')`;
   const expect = (what, got, want) => {
     if (got !== want) throw new Error(`${tag}: ${what}: got "${got}", expected "${want}".`);
   };
   const settled = async (...args) => plOutcome((await must("a settlement", arServer(container, `${settle(...args)};`))).out, "SETTLED");
 
-  expect("the tester's claims", await solCalls(container, AR_UID(tester), [claim(1), claim(1), claim(1, "b"), claim(2)]),
-    "claimed:4:15:11,in_progress,conflict,busy");
-  expect("the first settlement", await settled(tester, 1, "unanswered"), "unanswered:true");
-  expect("the same settlement again", await settled(tester, 1, "unanswered"), "unanswered:true");
+  expect("the tester's claims", await solCalls(container, AR_UID(tester), [claim(1, 1), claim(1, 2), claim(1, 2, "b"), claim(2, 3)]),
+    "claimed,in_progress,conflict,busy");
+  expect("a reservation", await arState(container, tester), "3 1:reserved:false");
+  expect("the starts", await solCalls(container, AR_UID(tester), [start(1, 2), start(1, 1), start(1, 1)]), "not_reserved,started:4:15:11,not_reserved");
+  expect("the settlement of another attempt", await settled(tester, 1, 2, "unanswered"), "in_progress:theirs");
+  expect("the first settlement", await settled(tester, 1, 1, "unanswered"), "unanswered:own:back");
+  expect("the same settlement again", await settled(tester, 1, 1, "unanswered"), "unanswered:own:back");
   expect("the tester after the settlement", await arState(container, tester), "3 1:unanswered:true");
-  expect("the tester's next claims", await solCalls(container, AR_UID(tester), [claim(1), claim(2)]), "unanswered,claimed:4:15:11");
-  expect("the tester as its own server", await solCalls(container, AR_UID(tester), [settle(tester, 2, "unanswered")]), "ERR:42501");
-  expect("the second settlement", await settled(tester, 2, "answered"), "answered:false");
-  expect("the tester at the end", await arState(container, tester), "4 1:unanswered:true 2:answered:false");
-  expect("an ordinary account's claim and settlement", await solCalls(container, AR_UID(ordinary), [claim(3), settle(tester, 2, "unanswered")]),
-    "ERR:42501,ERR:42501");
+  expect("the tester's next request", await solCalls(container, AR_UID(tester), [claim(1, 2), claim(2, 3), start(2, 3)]), "unanswered,claimed,started:4:15:11");
+  expect("the tester as its own server", await solCalls(container, AR_UID(tester), [settle(tester, 2, 3, "unanswered")]), "ERR:42501");
+  expect("the second settlement", await settled(tester, 2, 3, "answered"), "answered:own");
+  expect("the settlement of a claim that is still on its way", await settled(tester, 3, 4, "unanswered"), "cancelled:own");
+  expect("that claim", await solCalls(container, AR_UID(tester), [claim(3, 4), start(3, 4)]), "cancelled,not_reserved");
+  expect("the tester at the end", await arState(container, tester), "4 1:unanswered:true 2:answered:false 3:cancelled:false");
+  expect("an ordinary account's claim, start and settlement", await solCalls(container, AR_UID(ordinary), [claim(4, 5), start(2, 3), settle(tester, 2, 3, "unanswered")]),
+    "ERR:42501,ERR:42501,ERR:42501");
   expect("the ordinary account at the end", await arState(container, ordinary), "5");
-  log(`${tag}: the enrolled tester claimed two requests and the server ended them, one unit given back once; an ordinary account was refused both and lost nothing.`);
+  log(`${tag}: the enrolled tester reserved and started two requests and the server ended them, one unit given back once; another attempt could neither ` +
+    "start nor end them, and a claim that came after its settlement was refused; an ordinary account was refused everything and lost nothing.");
 
   // ── 4. The usage log accepts the new values, and only those ───────────────
   for (const [operation, source] of [["ask", "request"], ["ask", "system_default"], ["suggest", "request"], ["analyze", "user_preference"]]) {

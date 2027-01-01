@@ -279,8 +279,9 @@ export const ACCOUNT_EXPORT_EXCLUDED_TABLES = [
   "ai_provider_usage_events",
   // PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). `assistant_requests` is what lets
   // the server run a paid request of Ask PaperLume once and not twice: an id the
-  // browser made up, a keyed hash of the request, how it ended, whether its unit
-  // of the AI quota went back, and when. Excluded under reason (1): it is an
+  // browser made up, one the server made up for the attempt to answer it, a keyed
+  // hash of the request, how it ended, whether its unit of the AI quota went back,
+  // and when. Excluded under reason (1): it is an
   // operational record, it holds no words of the user, the hash cannot be turned
   // back into them, and a row expires after 24 hours. No role has any privilege
   // on it, so the export (which reads through the user's own session) could not

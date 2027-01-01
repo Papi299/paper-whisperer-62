@@ -10,7 +10,8 @@
  *     `src/lib/askPaperLume/__fixtures__/examples.json`; `--write` writes that file.
  *  2. Who may use the service, and that a refused account costs nothing.
  *  3. Several processes at once: one model call and one unit for one request.
- *  4. A process that dies after its message was sent.
+ *  4. A process that dies after its message was sent, and calls to the database that arrive
+ *     late or whose answer is lost (001C1). Their order is controlled, not left to chance.
  *  5. What the database keeps, and what it does not.
  *
  * Needs a running local Supabase stack with every migration, and Node 22.18 or later.
@@ -25,7 +26,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { begin, createSession, messageRequest, receive, runRequest } from "../../src/lib/askPaperLume/session.ts";
 import { jsonLiteral, literal, localDatabase } from "../library-search/local-database.mjs";
-import { askInstance, localFetch } from "./instance.mjs";
+import { envelope } from "../../supabase/functions/ask-paperlume/__tests__/support.ts";
+import { answerLost, askInstance, cutOff, localFetch, onItsWay } from "./instance.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXAMPLES = path.resolve(HERE, "../../src/lib/askPaperLume/__fixtures__/examples.json");
@@ -98,6 +100,7 @@ const used = ({ userId }) => Number(value(`SELECT coalesce(sum(used), 0) FROM pu
 
 const term = (text, relation = "literal", match = "words") => ({ text, match, relation });
 const topic = (...terms) => ({ role: "require", terms });
+const [CLAIM, START, SETTLE] = ["claim_assistant_request", "start_assistant_request", "settle_assistant_request"];
 const DEFAULT = { model: null, reasoning: null };
 
 async function makeExamples({ owner, tester, second, manager }) {
@@ -172,6 +175,9 @@ async function makeExamples({ owner, tester, second, manager }) {
   psql(`UPDATE public.usage_counters SET used = 0 WHERE user_id = ${literal(second.userId)};`);
   const repeated = examples.find(({ name }) => name === "first-search").request;
   await example("request-ended", "The same request again. Its answer was not kept, and no model is called.", repeated);
+  const cut = ask(fresh, "Sleep and appetite");
+  await example("charge-unknown", "The database could not be heard, neither when the unit was used nor afterwards. No model was called. The panel keeps the request and sends the very same one again later, which tells how it ended.", cut, { by: "second", databaseFetch: answerLost(START), settlementFetch: cutOff(SETTLE) });
+  psql(`DELETE FROM public.assistant_requests WHERE request_id = ${literal(cut.request_id)}; UPDATE public.usage_counters SET used = 0 WHERE user_id = ${literal(second.userId)};`);
   await example("not-enabled", "An account that is not in the pilot, a manager for example.", options(), { by: "manager" });
   await example("options-owner", "An account that may choose a model.", options(), { by: "owner" });
   await example("options-chosen", "The disclosure for a chosen model and level.", options({ model: "anthropic/claude-opus-5-6", reasoning: "high" }), { by: "owner" });
@@ -179,7 +185,7 @@ async function makeExamples({ owner, tester, second, manager }) {
   return examples;
 }
 
-// ── 3. and 4. Several processes ────────────────────────────────────────────
+// ── 3. and 4. Several processes, and calls that fail ───────────────────────
 
 /** One request in a process of its own. */
 function inProcess(job) {
@@ -226,16 +232,150 @@ async function checkProcesses(tester, second, confirmation) {
   const blocked = await inProcess({ token: tester.token, request: message("semaglutide") });
   assert.equal(blocked.body.error, "another_request_running");
   assert.ok(blocked.body.retry_after_seconds > 0 && blocked.body.retry_after_seconds <= 180);
-  psql(`UPDATE public.assistant_requests SET claimed_at = claimed_at - interval '5 minutes', lease_until = lease_until - interval '5 minutes' WHERE status = 'pending' AND user_id = ${literal(tester.userId)};`);
+  psql(`UPDATE public.assistant_requests SET claimed_at = claimed_at - interval '5 minutes', lease_until = lease_until - interval '5 minutes' WHERE status = 'started' AND user_id = ${literal(tester.userId)};`);
   const after = await inProcess({ token: tester.token, request: message("semaglutide") });
   const repeated = await inProcess({ token: tester.token, request: lost });
   assert.deepEqual([after.body.outcome, repeated.body.error, repeated.body.ended, repeated.sent, used(tester) - before], ["answered", "request_ended", "interrupted", 0, 3 + answered]);
   say("a process that died after sending its message kept its unit, held the account for the lease and was not repeated.");
 
   psql(`UPDATE public.user_entitlements SET ai_lifetime_quota = ${used(second)} WHERE user_id = ${literal(second.userId)};`);
-  const empty = await inProcess({ token: second.token, request: message("semaglutide") });
+  const waiting = message("semaglutide");
+  const empty = await inProcess({ token: second.token, request: waiting });
   assert.deepEqual([empty.status, empty.body.error, empty.body.details?.remaining, empty.sent, used(second)], [402, "quota_exceeded", 0, 0, 1]);
-  say("an account without units left was refused before a model was called.");
+  // The refusal leaves nothing behind: the same request can be sent again once there is a unit.
+  psql(`UPDATE public.user_entitlements SET ai_lifetime_quota = ai_lifetime_quota + 1 WHERE user_id = ${literal(second.userId)};`);
+  const allowed = await inProcess({ token: second.token, request: waiting });
+  assert.deepEqual([allowed.body.outcome, allowed.sent, used(second)], ["answered", 1, 2]);
+  say("an account without units left was refused before a model was called, and its request could be sent again once it had one.");
+}
+
+/**
+ * Calls that are lost or late. Each case says what the user is told, how many models were
+ * called, what the request came to and what it cost in the end. After each of them the
+ * account must be able to send its next message.
+ */
+async function checkLostCalls(tester, confirmation) {
+  const reply = { add_concepts: [topic(term("semaglutide"))] };
+  const owner = `user_id = ${literal(tester.userId)}`;
+  psql(`UPDATE public.user_entitlements SET ai_lifetime_quota = 100 WHERE ${owner};`);
+  const message = (text = "semaglutide", requestId = crypto.randomUUID()) => messageRequest(createSession(), { requestId, text, selection: DEFAULT, confirmation });
+  const send = (request, options = {}) => askInstance(local, { token: tester.token, request, ...options });
+  const told = ({ body, sent }) => [body.outcome ?? body.error, body.charge, sent.length];
+  const stateOf = ({ request_id }) => value(`SELECT concat(status, CASE WHEN unit_returned THEN ', unit returned' END) FROM public.assistant_requests WHERE ${owner} AND request_id = ${literal(request_id)};`) ?? "none";
+  const afterTheLease = () => psql(`UPDATE public.assistant_requests SET claimed_at = claimed_at - interval '5 minutes', lease_until = lease_until - interval '5 minutes' WHERE ${owner} AND status IN ('reserved', 'started');`);
+
+  /** A message whose model answers when it is told to. */
+  const slowly = (request) => {
+    const [arrived, released] = [Promise.withResolvers(), Promise.withResolvers()];
+    const fetchImpl = async (url) => {
+      arrived.resolve();
+      await released.promise;
+      return envelope(url, JSON.stringify(reply));
+    };
+    let calls = 0;
+    const counted = (...args) => ((calls += 1), fetchImpl(...args));
+    const answer = send(request, { changes: { fetchImpl: counted } });
+    // If it ends before it gets to its model, the case must fail and not wait for ever.
+    return { atItsModel: Promise.race([arrived.promise, answer.then(() => Promise.reject(new Error("no model was called")))]), release: async () => (released.resolve(), { ...(await answer), sent: Array(calls) }) };
+  };
+
+  let count = 0;
+  const check = async (name, { state, units }, work) => {
+    const before = used(tester);
+    const request = message();
+    await work(request);
+    const next = await send(message("semaglutide and sleep"), { reply });
+    assert.deepEqual([name, ...told(next)], [name, "answered", "counted", 1]);
+    assert.deepEqual([name, stateOf(request), used(tester) - before - 1], [name, state, units]);
+    count += 1;
+  };
+  const expect = (answer, ...expected) => assert.deepEqual(told(answer), expected);
+
+  // Another instance has the request, and the answer to the second one's claim is lost.
+  for (const [what, second, error] of [
+    ["the same request", (request) => request, "request_in_progress"],
+    ["another message under the same id", ({ request_id }) => message("sleep", request_id), "request_conflict"],
+  ]) {
+    await check(`${what} beside one at its model`, { state: "answered", units: 1 }, async (request) => {
+      const first = slowly(request);
+      await first.atItsModel;
+      expect(await send(second(request), { databaseFetch: answerLost(CLAIM) }), error, "none", 0);
+      assert.equal(stateOf(request), "started");
+      expect(await send(message()), "another_request_running", "none", 0);
+      expect(await first.release(), "answered", "counted", 1);
+    });
+  }
+
+  await check("a claim that arrives after it was given up", { state: "cancelled", units: 0 }, async (request) => {
+    const late = onItsWay(CLAIM);
+    expect(await send(request, { databaseFetch: late.fetch }), "temporarily_unavailable", "none", 0);
+    assert.equal(stateOf(request), "cancelled");
+    assert.deepEqual((await late.deliver()).map(([{ outcome }]) => outcome), ["cancelled"]);
+  });
+  await check("a claim whose answer is lost", { state: "cancelled", units: 0 }, async (request) => {
+    expect(await send(request, { databaseFetch: answerLost(CLAIM) }), "temporarily_unavailable", "none", 0);
+    assert.equal(stateOf(request), "cancelled");
+    // It never went to a model, and its id is used up.
+    const again = await send(request);
+    assert.deepEqual([...told(again), again.body.ended, again.body.ended_charge], ["request_ended", "none", 0, "cancelled", "none"]);
+  });
+  await check("a claim whose answer is lost, when it cannot be taken back either", { state: "cancelled", units: 0 }, async (request) => {
+    expect(await send(request, { databaseFetch: answerLost(CLAIM), settlementFetch: cutOff(SETTLE) }), "temporarily_unavailable", "none", 0);
+    assert.equal(stateOf(request), "reserved");
+    const held = await send(message());
+    expect(held, "another_request_running", "none", 0);
+    assert.ok(held.body.retry_after_seconds > 0 && held.body.retry_after_seconds <= 30);
+    afterTheLease();
+  });
+
+  await check("a start that arrives after it was given up", { state: "cancelled", units: 0 }, async (request) => {
+    const late = onItsWay(START);
+    expect(await send(request, { databaseFetch: late.fetch }), "temporarily_unavailable", "none", 0);
+    assert.deepEqual((await late.deliver()).map(([{ outcome }]) => outcome), ["not_reserved"]);
+  });
+  await check("a start whose answer is lost", { state: "unanswered, unit returned", units: 0 }, async (request) => {
+    expect(await send(request, { databaseFetch: answerLost(START) }), "temporarily_unavailable", "returned", 0);
+  });
+  await check("a start whose answer is lost, when it cannot be taken back either", { state: "interrupted", units: 1 }, async (request) => {
+    expect(await send(request, { databaseFetch: answerLost(START), settlementFetch: cutOff(SETTLE) }), "temporarily_unavailable", "unknown", 0);
+    // The same request tells how it stands, and in the end how it ended.
+    const soon = await send(request);
+    expect(soon, "request_in_progress", "none", 0);
+    assert.ok(soon.body.retry_after_seconds > 0 && soon.body.retry_after_seconds <= 180);
+    expect(await send(message()), "another_request_running", "none", 0);
+    afterTheLease();
+    const later = await send(request);
+    assert.deepEqual([...told(later), later.body.ended, later.body.ended_charge], ["request_ended", "none", 0, "interrupted", "counted"]);
+  });
+
+  // Behind the model call.
+  await check("an end whose answer is lost is sent again and changes nothing twice", { state: "unanswered, unit returned", units: 0 }, async (request) => {
+    expect(await send(request, { reply: "Here is your search.", settlementFetch: answerLost(SETTLE) }), "model_failed", "returned", 1);
+  });
+  await check("the same for an answer", { state: "answered", units: 1 }, async (request) => {
+    expect(await send(request, { reply, settlementFetch: answerLost(SETTLE) }), "answered", "counted", 1);
+  });
+  await check("an answer that cannot be recorded", { state: "interrupted", units: 1 }, async (request) => {
+    expect(await send(request, { reply, settlementFetch: cutOff(SETTLE) }), "answered", "counted", 1);
+    afterTheLease();
+  });
+  await check("a failure of the model that cannot be recorded", { state: "interrupted", units: 1 }, async (request) => {
+    expect(await send(request, { reply: "Here is your search.", settlementFetch: cutOff(SETTLE) }), "model_failed", "unknown", 1);
+    afterTheLease();
+    const later = await send(request);
+    assert.deepEqual([later.body.error, later.body.ended, later.body.ended_charge, later.sent.length], ["request_ended", "interrupted", "counted", 0]);
+  });
+  await check("a lease that runs out while the model still works", { state: "answered", units: 2 }, async (request) => {
+    const first = slowly(request);
+    await first.atItsModel;
+    afterTheLease();
+    expect(await send(message(), { reply }), "answered", "counted", 1);
+    assert.equal(stateOf(request), "interrupted");
+    expect(await send(request), "request_ended", "none", 0);
+    // It was not dead after all. Only its own attempt may say so, and nobody pays twice.
+    expect(await first.release(), "answered", "counted", 1);
+  });
+  say(`${count} cases of lost and late calls: no second model call, no unit for a message that was not sent unless its end could not be recorded either, and the next message always got through.`);
 }
 
 // ── 2. and 5. Access, and what is kept ─────────────────────────────────────
@@ -264,15 +404,16 @@ async function checkAccess({ owner, tester, manager, stranger }, confirmation) {
 function checkRecords({ owner, tester, second }) {
   const accounts = [owner, tester, second].map(({ userId }) => literal(userId)).join(", ");
   const columns = value("SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'assistant_requests';");
-  assert.equal(columns, "user_id,request_id,fingerprint,status,unit_returned,claimed_at,lease_until,settled_at,expires_at");
+  assert.equal(columns, "user_id,request_id,attempt_id,fingerprint,status,unit_returned,claimed_at,lease_until,settled_at,expires_at");
   const rows = psql(`SELECT to_jsonb(r)::text FROM public.assistant_requests r WHERE user_id IN (${accounts});`).lines;
   const events = psql(`SELECT to_jsonb(e)::text FROM public.ai_provider_usage_events e WHERE user_id IN (${accounts});`).lines;
   assert.ok(rows.length > 0 && events.length > 0);
   for (const line of [...rows, ...events]) assert.doesNotMatch(line, /semaglutide|appetite|breast|Okafor|Smith|Obesity/i);
   assert.ok(events.every((line) => JSON.parse(line).operation === "ask"));
-  // Every unit belongs to a request that was answered or interrupted.
-  const counted = Number(value(`SELECT count(*) FROM public.assistant_requests WHERE user_id = ${literal(tester.userId)} AND NOT unit_returned;`));
-  assert.equal(counted, used(tester));
+  // Every unit belongs to a request that was answered or interrupted, and nothing is left open.
+  const counted = Number(value(`SELECT count(*) FROM public.assistant_requests WHERE user_id = ${literal(tester.userId)} AND status IN ('answered', 'interrupted');`));
+  const open = Number(value(`SELECT count(*) FROM public.assistant_requests WHERE user_id IN (${accounts}) AND status IN ('reserved', 'started');`));
+  assert.deepEqual([counted, open], [used(tester), 0]);
   say(`${rows.length} request rows and ${events.length} usage rows hold no word of a message, a proposal or a paper, and the units match the requests.`);
 }
 
@@ -297,6 +438,7 @@ try {
   const { confirmation } = examples[0].response;
   await checkAccess(accounts, confirmation);
   await checkProcesses(accounts.tester, accounts.second, confirmation);
+  await checkLostCalls(accounts.tester, confirmation);
   checkRecords(accounts);
   say("all checks passed.");
 } finally {

@@ -4173,7 +4173,36 @@
         "charge": "none",
         "request_id": "a5c00000-0000-4000-8000-00000000c001",
         "base_revision": 0,
-        "ended": "answered"
+        "ended": "answered",
+        "ended_charge": "counted"
+      }
+    },
+    {
+      "name": "charge-unknown",
+      "about": "The database could not be heard, neither when the unit was used nor afterwards. No model was called. The panel keeps the request and sends the very same one again later, which tells how it ended.",
+      "account": "second",
+      "model_answer": null,
+      "request": {
+        "version": 1,
+        "action": "ask",
+        "request_id": "a5c00000-0000-4000-8000-00000000c020",
+        "message": "Sleep and appetite",
+        "base_revision": 0,
+        "steps": [],
+        "selection": {
+          "model": null,
+          "reasoning": null
+        },
+        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+      },
+      "status": 503,
+      "response": {
+        "version": 1,
+        "error": "temporarily_unavailable",
+        "message": "Ask PaperLume is temporarily unavailable. Please try again later.",
+        "charge": "unknown",
+        "request_id": "a5c00000-0000-4000-8000-00000000c020",
+        "base_revision": 0
       }
     },
     {

@@ -18,9 +18,10 @@
  *      3. the model and level can be used, and the user has confirmed exactly this
  *         disclosure;
  *      4. the filters picked in PaperLume still exist;
- *      5. the database lets this one instance have the request and takes one unit of
- *         the AI quota for it, in one transaction, after checking the pilot again;
- *      6. the model and level are read again. If anything changed, nothing is sent.
+ *      5. the database lets this one instance have the request, for nothing, and the model
+ *         and level are read again. If anything changed, nothing is sent;
+ *      6. the database checks the pilot again and takes one unit of the AI quota, in one
+ *         transaction. That is the permission to call the model (`attempt.ts`).
  *
  *    One provider call follows, without a retry and without another model in its place.
  *    Its answer is judged (`judge.ts`), and only a complete, checked change that goes the
@@ -56,7 +57,8 @@ import {
   type AskSelectionProblem,
   type AskStep,
 } from "../_shared/askPaperLume/contract.ts";
-import { callDatabase, DATABASE_TIMEOUT_MS, firstRow, LOOKUP_TIMEOUT_MS, type CallerClient, type SettlementClient } from "./database.ts";
+import { createAttempt, type Stopped } from "./attempt.ts";
+import { callDatabase, DATABASE_TIMEOUT_MS, LOOKUP_TIMEOUT_MS, type CallerClient, type SettlementClient } from "./database.ts";
 import { buildGenerationRequest } from "./instruction.ts";
 import { judgeAnswer, type Judgement } from "./judge.ts";
 import { modelOptions, readCatalog, resolveRoute, type Route } from "./routing.ts";
@@ -291,64 +293,26 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
     logger.error(`${LABEL} no_server_key=1`);
     return fail("temporarily_unavailable", about);
   }
-  /** End the request in the database, and learn what became of the unit. Repeating it changes nothing there. */
-  const settle = async (outcome: "answered" | "unanswered"): Promise<AskCharge> => {
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      const settled = await callDatabase(settlement.rpc("settle_assistant_request", { p_user_id: userId, p_request_id: request_id, p_outcome: outcome }), timeout, LOOKUP_TIMEOUT_MS);
-      const row = settled.ok ? firstRow(settled.data) : null;
-      if (row?.status === "unknown") return "none";
-      if (row) return row.unit_returned === true ? "returned" : row.status === "unanswered" ? "return_failed" : "counted";
-    }
-    logger.error(`${LABEL} settle_failed outcome=${outcome}`);
-    return outcome === "answered" ? "counted" : "return_failed";
-  };
+  const attempt = createAttempt({ client, settlement, userId, requestId: request_id, fingerprint: print, timeout, log: (line) => logger.error(`${LABEL} ${line}`) });
+  const stop = ({ error, ...extra }: Stopped) => fail(error, { ...about, ...extra });
 
-  const claimed = await callDatabase(client.rpc("claim_assistant_request", { p_request_id: request_id, p_fingerprint: print }), timeout, LOOKUP_TIMEOUT_MS);
-  if (!claimed.ok) {
-    if (claimed.code === "42501") return fail("not_enabled", about);
-    // Without a code nobody knows whether the claim was carried out.
-    return fail("temporarily_unavailable", { ...about, charge: claimed.code === null ? await settle("unanswered") : "none" });
-  }
-  const claim = firstRow(claimed.data);
-  const wait = typeof claim?.retry_after_seconds === "number" ? { retry_after_seconds: claim.retry_after_seconds } : {};
-  switch (claim?.outcome) {
-    case "claimed":
-      break;
-    case "in_progress":
-      return fail("request_in_progress", { ...about, ...wait });
-    case "busy":
-      return fail("another_request_running", { ...about, ...wait });
-    case "conflict":
-      return fail("request_conflict", about);
-    case "answered":
-    case "unanswered":
-    case "interrupted":
-      return fail("request_ended", { ...about, ended: claim.outcome });
-    case "quota_denied": {
-      const number = (value: unknown) => (typeof value === "number" ? value : 0);
-      const text = (value: unknown) => (typeof value === "string" ? value : null);
-      const { plan, period_type, used, quota, remaining, reset_at } = claim;
-      return fail("quota_exceeded", {
-        ...about,
-        code: text(claim.reason) ?? "quota_exceeded",
-        details: { plan: text(plan), period_type: text(period_type), used: number(used), quota: number(quota), remaining: number(remaining), reset_at: text(reset_at) },
-      });
-    }
-    default:
-      return fail("temporarily_unavailable", { ...about, charge: await settle("unanswered") });
-  }
-
-  // From here on the unit is used, and every way out goes through `settle`.
   let charge: AskCharge | null = null;
-  const end = async (outcome: "answered" | "unanswered") => (charge = await settle(outcome));
+  const end = async (outcome: "answered" | "unanswered") => (charge = await attempt.end(outcome));
   try {
-    // 6. — still the same model, level and terms?
-    const latest = await catalogOf(visit);
+    const [taken, latest] = await Promise.all([attempt.reserve(), catalogOf(visit)]);
+    if (taken) return stop(taken);
+    // Still the same model, level and terms? Until the attempt is started, giving up is free.
     const routed = latest ? await resolveRoute(latest, request.selection) : null;
-    if (!routed) return fail("temporarily_unavailable", { ...about, charge: await end("unanswered") });
-    if (!routed.ok) return refuseSelection(routed.problem, { ...about, charge: await end("unanswered") });
+    if (!routed?.ok || routed.route.confirmation !== request.confirmation) {
+      const free = await end("unanswered");
+      if (!routed) return fail("temporarily_unavailable", { ...about, charge: free });
+      return routed.ok ? confirm(routed.route, free) : refuseSelection(routed.problem, { ...about, charge: free });
+    }
     const { route } = routed;
-    if (route.confirmation !== request.confirmation) return confirm(route, await end("unanswered"));
+
+    // 6. — from here on the unit is used, and every way out goes through `end`.
+    const stopped = await attempt.start();
+    if (stopped) return stop(stopped);
 
     const call = await generateWithRegisteredAiProvider(route.model, buildGenerationRequest(message, state), route.policy, {
       apiKey: route.apiKey,

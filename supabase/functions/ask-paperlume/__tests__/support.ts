@@ -1,6 +1,6 @@
 /**
  * Doubles for the tests of ask-paperlume: the database as the service sees it, and
- * three providers. The rules of the claim are those of
+ * three providers. The rules for a paid request are those of
  * `20261231193500_add_assistant_requests.sql`. That the real database follows them is
  * proven elsewhere: pgTAP suite 042, and the service lane of `scripts/e2e-local.mjs`,
  * which runs the same handler against it.
@@ -47,9 +47,22 @@ export const CATALOG = (): Row[] =>
     auto_suggest_reasoning_level: "medium",
   }));
 
-/** How a call to the database fails. `lost` is an answer that never came, although the call was carried out. */
-export type Fault = { readonly code: string } | "unreachable" | "lost" | "too_late";
-export type Call = "auth" | "gate" | "access" | "catalog" | "claim" | "search" | "settle" | "usage";
+/**
+ * How a call to the database fails. `lost` is an answer that never came, although the call was carried out. A `late` call is
+ * carried out when the test says so (`deliver`), long after its caller has given up. `too_late` is a time bound that ran out.
+ */
+export type Fault = { readonly code: string } | "unreachable" | "lost" | "late" | "too_late";
+export type Call = "auth" | "gate" | "access" | "catalog" | "claim" | "start" | "search" | "settle" | "usage";
+
+/** A row of `assistant_requests`, with its lease in seconds of `Backend.now`. */
+export interface Held {
+  status: "reserved" | "started" | "answered" | "unanswered" | "cancelled" | "interrupted";
+  readonly attempt: string;
+  readonly fingerprint: string;
+  returned: boolean;
+  lease: number;
+}
+const OPEN = (row: Held) => row.status === "reserved" || row.status === "started";
 
 /** A paper as a page shows it. */
 export const paper = (n: number, changes: Row = {}): Row => ({ id: id(n), title: `Paper ${n}`, year: 2024, journal: null, authors: { names: [], total: 0 }, assigned_study_type: null, recorded_types: [], ...changes });
@@ -87,7 +100,11 @@ export class Backend {
   /** Every call, in order. */
   readonly calls: Call[] = [];
   readonly searches: LibrarySearchRequest[] = [];
-  readonly requests = new Map<string, { status: string; fingerprint: string; returned: boolean; lease: number }>();
+  readonly requests = new Map<string, Held>();
+  /** Calls that are still on their way. */
+  private readonly underway: (() => unknown)[] = [];
+  /** What happens elsewhere as soon as a call of this kind was carried out. */
+  readonly after = new Map<Call, () => unknown>();
   readonly usage: Row[] = [];
   readonly logs: string[] = [];
   readonly faults = new Map<Call, Fault[]>();
@@ -104,6 +121,8 @@ export class Backend {
     this.faults.set(call, faults);
   }
   count = (call: Call) => this.calls.filter((name) => name === call).length;
+  /** Let every `late` call arrive, and see what the database would have answered. */
+  deliver = () => this.underway.splice(0).map((work) => (work() as Row[])[0]);
   /** The request of an account as it stands: its status, and whether its unit went back. */
   held = (who: Account, requestId: string) => this.requests.get(`${who.userId}/${requestId}`);
 
@@ -112,12 +131,15 @@ export class Backend {
       this.calls.push(call);
       const fault = this.faults.get(call)?.shift();
       if (fault === "lost") work();
+      if (fault === "late") this.underway.push(work);
       if (fault === "too_late") (signal as (AbortSignal & { end?: () => void }) | undefined)?.end?.();
       // What postgrest-js returns when its fetch fails: a message and no code.
       if (typeof fault === "string") return { data: null, error: { message: "SECRET-ERROR-TEXT", code: "" } };
       if (fault) return { data: null, error: { message: "SECRET-ERROR-TEXT", details: "SECRET-ERROR-TEXT", ...fault } };
       try {
-        return { data: work(), error: null };
+        const data = work();
+        this.after.get(call)?.();
+        return { data, error: null };
       } catch (error) {
         return { data: null, error: { message: "SECRET-ERROR-TEXT", code: (error as Error).message } };
       }
@@ -125,32 +147,49 @@ export class Backend {
     return { abortSignal: (signal) => run(signal), then: (done, failed) => run().then(done, failed) };
   }
 
-  private claim(who: Account, requestId: string, fingerprint: string): Row[] {
+  private claim(who: Account, { p_request_id, p_attempt_id, p_fingerprint }: Row): Row[] {
     if (!who.pilot) throw new Error("42501");
-    const key = (request: string) => `${who.userId}/${request}`;
-    const none = { retry_after_seconds: null, reason: null, plan: null, period_type: null, used: null, quota: null, remaining: null, reset_at: null };
-    for (const [name, row] of this.requests) if (name.startsWith(who.userId) && row.status === "pending" && row.lease <= this.now) row.status = "interrupted";
-    const known = this.requests.get(key(requestId));
-    if (known && known.fingerprint !== fingerprint) return [{ ...none, outcome: "conflict" }];
-    if (known) return [{ ...none, outcome: known.status === "pending" ? "in_progress" : known.status, retry_after_seconds: known.status === "pending" ? known.lease - this.now : null }];
-    const pending = [...this.requests].find(([name, row]) => name.startsWith(who.userId) && row.status === "pending");
-    if (pending) return [{ ...none, outcome: "busy", retry_after_seconds: pending[1].lease - this.now }];
-    const quota = { plan: "free", period_type: "lifetime", quota: who.quota, reset_at: null };
-    if (!who.exempt && who.used >= who.quota) return [{ ...none, ...quota, outcome: "quota_denied", reason: "quota_exceeded", used: who.used, remaining: 0 }];
-    who.used += 1;
-    this.requests.set(key(requestId), { status: "pending", fingerprint, returned: false, lease: this.now + 180 });
-    return [{ ...none, ...quota, outcome: "claimed", reason: "ok", used: who.used, remaining: who.quota - who.used }];
+    const own = [...this.requests].filter(([name]) => name.startsWith(who.userId)).map(([, row]) => row);
+    for (const row of own) if (OPEN(row) && row.lease <= this.now) row.status = row.status === "reserved" ? "cancelled" : "interrupted";
+    const known = this.held(who, String(p_request_id));
+    const open = known ?? own.find(OPEN);
+    const wait = open && OPEN(open) ? open.lease - this.now : null;
+    if (known) return [{ outcome: this.seen(known, p_fingerprint), retry_after_seconds: known.fingerprint === p_fingerprint ? wait : null, unit_returned: known.returned }];
+    if (open) return [{ outcome: "busy", retry_after_seconds: wait, unit_returned: null }];
+    this.requests.set(`${who.userId}/${String(p_request_id)}`, { status: "reserved", attempt: String(p_attempt_id), fingerprint: String(p_fingerprint), returned: false, lease: this.now + 30 });
+    return [{ outcome: "claimed", retry_after_seconds: null, unit_returned: null }];
   }
 
-  private settle(userId: string, requestId: string, outcome: string): Row[] {
-    const row = this.requests.get(`${userId}/${requestId}`);
-    if (!row) return [{ status: "unknown", unit_returned: false }];
-    if (row.status === "pending" || row.status === "interrupted") {
-      row.status = outcome;
-      row.returned = outcome === "unanswered";
-      if (row.returned) for (const who of this.accounts.values()) if (who.userId === userId) who.used -= 1;
+  /** How a request looks to whoever does not hold it. */
+  private seen = (row: Held, fingerprint: unknown) => (row.fingerprint !== fingerprint ? "conflict" : OPEN(row) ? "in_progress" : row.status);
+
+  private start(who: Account, { p_request_id, p_attempt_id }: Row): Row[] {
+    if (!who.pilot) throw new Error("42501");
+    const row = this.held(who, String(p_request_id));
+    const quota = { plan: "free", period_type: "lifetime", quota: who.quota, reset_at: null };
+    if (row?.attempt !== p_attempt_id || row?.status !== "reserved" || row.lease <= this.now) return [{ outcome: "not_reserved", reason: null, plan: null, period_type: null, used: null, quota: null, remaining: null, reset_at: null }];
+    if (!who.exempt && who.used >= who.quota) {
+      this.requests.delete(`${who.userId}/${String(p_request_id)}`);
+      return [{ ...quota, outcome: "quota_denied", reason: "quota_exceeded", used: who.used, remaining: 0 }];
     }
-    return [{ status: row.status, unit_returned: row.returned }];
+    who.used += 1;
+    Object.assign(row, { status: "started", lease: this.now + 180 });
+    return [{ ...quota, outcome: "started", reason: "ok", used: who.used, remaining: who.quota - who.used }];
+  }
+
+  private settle({ p_user_id, p_request_id, p_attempt_id, p_fingerprint, p_outcome }: Row): Row[] {
+    const key = `${String(p_user_id)}/${String(p_request_id)}`;
+    if (!this.requests.has(key) && p_outcome === "unanswered") this.requests.set(key, { status: "cancelled", attempt: String(p_attempt_id), fingerprint: String(p_fingerprint), returned: false, lease: this.now });
+    const row = this.requests.get(key);
+    if (!row) return [{ owned: false, outcome: "unknown", unit_returned: false }];
+    const owned = row.attempt === p_attempt_id;
+    if (owned && row.status === "reserved") row.status = "cancelled";
+    else if (owned && (row.status === "started" || row.status === "interrupted")) {
+      row.status = p_outcome as Held["status"];
+      row.returned = p_outcome === "unanswered";
+      if (row.returned) for (const who of this.accounts.values()) if (who.userId === p_user_id) who.used -= 1;
+    }
+    return [{ owned, outcome: owned ? row.status : this.seen(row, p_fingerprint), unit_returned: row.returned }];
   }
 
   caller(authorization: string): CallerClient {
@@ -159,7 +198,8 @@ export class Backend {
     const rpc = (fn: string, args?: Row) => {
       if (fn === "can_use_assistant_pilot") return this.query("gate", () => who?.pilot ?? false);
       if (fn === "get_current_user_access") return this.query("access", access);
-      if (fn === "claim_assistant_request") return this.query("claim", () => this.claim(who as Account, String(args?.p_request_id), String(args?.p_fingerprint)));
+      if (fn === "claim_assistant_request") return this.query("claim", () => this.claim(who as Account, args as Row));
+      if (fn === "start_assistant_request") return this.query("start", () => this.start(who as Account, args as Row));
       if (fn !== "search_library_structured") throw new Error(`the caller's client may not call ${fn}`);
       return this.query("search", () => {
         if (!who?.pilot) throw new Error("42501");
@@ -191,9 +231,9 @@ export class Backend {
   settlement(): SettlementClient | null {
     if (this.serverKey === null) return null;
     return {
-      rpc: (fn: string, args: { p_user_id: string; p_request_id: string; p_outcome: string }) => {
+      rpc: (fn: string, args: Row) => {
         if (fn !== "settle_assistant_request") throw new Error(`the server's client may not call ${fn}`);
-        return this.query("settle", () => this.settle(args.p_user_id, args.p_request_id, args.p_outcome));
+        return this.query("settle", () => this.settle(args));
       },
     } as unknown as SettlementClient;
   }

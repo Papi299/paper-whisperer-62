@@ -80,6 +80,13 @@ describe("who may use it", () => {
     expect((await send(early.deps, message("semaglutide", { confirmation: early.confirmed }))).body).toMatchObject({ error: "not_enabled", charge: "none" });
     expect(early.provider.sent).toEqual([]);
 
+    // After the claim, before the unit is used.
+    const between = await setup(FIND);
+    between.backend.after.set("claim", () => (between.tester.pilot = false));
+    const request = message("semaglutide", { confirmation: between.confirmed });
+    expect((await send(between.deps, request)).body).toMatchObject({ error: "not_enabled", charge: "none" });
+    expect([between.provider.sent, between.tester.used, between.backend.held(between.tester, request.request_id)?.status]).toEqual([[], 0, "cancelled"]);
+
     const late = await setup(FIND);
     late.provider.meanwhile = () => (late.tester.pilot = false);
     const { status, body } = await send(late.deps, message("semaglutide", { confirmation: late.confirmed }));
@@ -215,14 +222,16 @@ describe("what a message costs", () => {
   });
 
   const EMPTY = { version: 1, status: "unsearchable_terms", terms: ["a2"] };
-  it.each<[name: string, text: string, reply: Reply, prepare: (backend: Backend) => void, expected: Row]>([
+  const GONE = { version: 1, status: "unavailable_reference", unavailable: { papers: [id(5)], tags: [id(6)] } };
+  const PICKED = [filter({ kind: "tags", include: [id(6)], match: "any", exclude: [] }), filter({ kind: "selection", paper_ids: [id(5)], complete: true })];
+  it.each<[name: string, text: string, reply: Reply, prepare: (backend: Backend) => void, expected: Row, steps?: AskStep[]]>([
     ["a proposal that lost a sign", "ER+ breast cancer", { add_concepts: [requires("ER"), requires("breast cancer")] }, () => undefined, { reason: "sign_changed", names: ["ER+"], proposal: { kind: "edit", without_unsupported: false, edit: { base_revision: 0, operations: [{ op: "add_concept" }, { op: "add_concept" }] } } }],
     ["a name that cannot be searched", "papers by Smith A", { set_authors: [{ names: ["Smith A -"] }] }, () => undefined, { reason: "cannot_be_searched", names: ["Smith A -"], proposal: null }],
     ["a term the database cannot search", "of the", { add_concepts: [requires("of the")] }, (backend) => (backend.answer = () => EMPTY), { reason: "cannot_be_searched", names: ["of the"], proposal: null }],
     ["more than a search may have", "everything", { add_concepts: Array.from({ length: 9 }, (_, n) => requires(`topic ${n}`)) }, () => undefined, { reason: "too_large", proposal: null }],
-    ["a filter that broke in the meantime", "semaglutide", FIND, (backend) => (backend.answer = () => ({ version: 1, status: "unavailable_reference", unavailable: { papers: [id(5)], tags: [id(6)] } })), { reason: "filter_unavailable", filters: ["tags", "selection"], proposal: null }],
-  ])("is nothing for %s", async (_, text, reply, prepare, expected) => {
-    const { status, body, tester, backend } = await paid(reply, {}, prepare, text);
+    ["a filter that broke in the meantime", "semaglutide", FIND, (backend) => backend.after.set("start", () => (backend.answer = () => GONE)), { reason: "filter_unavailable", filters: ["tags", "selection"], proposal: null }, PICKED],
+  ])("is nothing for %s", async (_, text, reply, prepare, expected, steps = []) => {
+    const { status, body, tester, backend } = await paid(reply, { steps }, prepare, text);
     expect(status).toBe(200);
     expect(body).toMatchObject({ outcome: "not_searched", charge: "returned", ...expected });
     expect([tester.used, backend.usage[0].operation_outcome]).toEqual([0, "failed"]);
@@ -403,7 +412,8 @@ describe("one model call for one request", () => {
     const request = message("semaglutide", { confirmation: confirmed });
     const answers = await atOnce(providers, 5, (provider) => send(backend.deps(provider), request));
     expect(answers.map(({ body }) => body.outcome ?? body.error).sort()).toEqual(["answered", ...Array(5).fill("request_in_progress")]);
-    expect(answers.filter(({ body }) => body.error).every(({ status, body }) => status === 409 && body.retry_after_seconds === 180 && body.charge === "none")).toBe(true);
+    // The first one has only reserved the request, or it has started it.
+    expect(answers.filter(({ body }) => body.error).every(({ status, body }) => status === 409 && [30, 180].includes(body.retry_after_seconds) && body.charge === "none")).toBe(true);
     expect([providers.reduce((sum, { sent }) => sum + sent.length, 0), tester.used]).toEqual([1, 1]);
   });
 
@@ -427,7 +437,7 @@ describe("one model call for one request", () => {
     backend.requests.set(`${tester.userId}/${id(8)}`, { ...backend.requests.get(`${tester.userId}/${good.request_id}`), status: "interrupted" } as never);
     const again = [good, bad, { ...good, request_id: id(8) }];
     const answers = await Promise.all(again.map((request) => send(deps, request)));
-    expect(answers.map(({ status, body }) => [status, body.error, body.ended])).toEqual([[409, "request_ended", "answered"], [409, "request_ended", "unanswered"], [409, "request_ended", "interrupted"]]);
+    expect(answers.map(({ status, body }) => [status, body.error, body.ended, body.ended_charge, body.charge])).toEqual([[409, "request_ended", "answered", "counted", "none"], [409, "request_ended", "unanswered", "returned", "none"], [409, "request_ended", "interrupted", "counted", "none"]]);
     expect([provider.sent.length, tester.used]).toEqual([2, 1]);
   });
 
@@ -441,63 +451,12 @@ describe("one model call for one request", () => {
     expect([provider.sent.length, backend.count("claim")]).toEqual([1, 4]);
   });
 
-  it("gives back the unit of a claim whose answer was lost, and calls no model", async () => {
-    for (const [fault, charge] of [["lost", "returned"], ["unreachable", "none"], ["too_late", "none"], [{ code: "55P03" }, "none"]] as const) {
-      const { backend, deps, provider, tester, confirmed } = await setup();
-      backend.fail("claim", fault);
-      expect([fault, (await send(deps, message("sleep", { confirmation: confirmed }))).body]).toMatchObject([fault, { error: "temporarily_unavailable", charge }]);
-      expect([provider.sent.length, tester.used]).toEqual([0, 0]);
-    }
-  });
-
-  it("ends a request a second time if the first try fails, and says when a unit could not be given back", async () => {
-    for (const [reply, faults, charge, used] of [["no JSON", 1, "returned", 0], ["no JSON", 2, "return_failed", 1], [FIND, 2, "counted", 1]] as const) {
-      const { backend, deps, tester, confirmed } = await setup(reply);
-      backend.fail("settle", ...Array.from({ length: faults }, () => "unreachable" as const));
-      const { body } = await send(deps, message("semaglutide", { confirmation: confirmed }));
-      expect([body.charge, tester.used, backend.count("settle")]).toEqual([charge, used, 2]);
-      expect(backend.logs.some((line) => line.includes("settle_failed"))).toBe(faults === 2);
-    }
-  });
-
-  it("never gives a unit back twice", async () => {
-    const { backend, deps, tester, confirmed } = await setup("no JSON", FIND);
-    await send(deps, message("sleep", { confirmation: confirmed }));
-    const settlement = backend.settlement();
-    const [request] = [...backend.requests.keys()].map((key) => key.split("/")[1]);
-    for (const outcome of ["unanswered", "answered", "unanswered"] as const) await settlement?.rpc("settle_assistant_request", { p_user_id: tester.userId, p_request_id: request, p_outcome: outcome });
-    await send(deps, message("semaglutide", { confirmation: confirmed }));
-    expect(tester.used).toBe(1);
-  });
-
-  it("keeps the unit of an instance that died, and lets the account go on after the lease", async () => {
-    const { backend, tester, confirmed } = await setup();
-    const dead = new Provider(FIND);
-    let revive = () => undefined as void;
-    dead.meanwhile = () => new Promise<void>((resolve) => (revive = resolve));
-    const lost = message("semaglutide", { confirmation: confirmed });
-    const first = send(backend.deps(dead), lost);
-    await expect.poll(() => dead.sent.length).toBe(1);
-
-    const other = backend.deps(new Provider(FIND, FIND));
-    expect((await send(other, message("sleep", { confirmation: confirmed }))).body.error).toBe("another_request_running");
-    backend.now = 180;
-    expect((await send(other, message("sleep", { confirmation: confirmed }))).body.outcome).toBe("answered");
-    expect((await send(other, lost)).body).toMatchObject({ error: "request_ended", ended: "interrupted" });
-    expect(tester.used).toBe(2);
-
-    // It was only slow: its own ending still counts.
-    revive();
-    expect((await first).body).toMatchObject({ outcome: "answered", charge: "counted", base_revision: 0 });
-    expect(tester.used).toBe(2);
-  });
-
   it("stops at the quota, but not for an exempt account", async () => {
     const { backend, deps, provider, tester, confirmed } = await setup(FIND);
     Object.assign(tester, { quota: 3, used: 3 });
     const { status, body } = await send(deps, message("sleep", { confirmation: confirmed }));
     expect([status, body.error, body.code, body.details]).toEqual([402, "quota_exceeded", "quota_exceeded", { plan: "free", period_type: "lifetime", used: 3, quota: 3, remaining: 0, reset_at: null }]);
-    expect([provider.sent.length, tester.used, backend.requests.size]).toEqual([0, 3, 0]);
+    expect([provider.sent.length, tester.used, backend.requests.size, backend.count("settle")]).toEqual([0, 3, 0, 0]);
     tester.exempt = true;
     expect((await send(deps, message("sleep", { confirmation: confirmed }))).body.charge).toBe("counted");
   });
@@ -510,13 +469,14 @@ describe("the time a message can take", () => {
     const deps = backend.deps(provider, { createTimeoutSignal: (ms) => (bounds.push(ms), new AbortController().signal) });
     const { body } = await send(deps, message("sleep", { steps: [PROJECTS], confirmation: confirmed }));
     expect(body.outcome).toBe("answered");
-    // Access; the catalog twice at once; the filters; the claim. Then the catalog again, Google, the search and the settlement.
-    expect(bounds).toEqual([5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 90_000, 10_000, 5_000]);
-    // The question who the user is has 10 seconds (database.test.ts), and a settlement may be repeated once.
+    // Access; the catalog, two calls at once; the filters; the claim beside the catalog again. Then the start, Google, the search and the end.
+    expect(bounds).toEqual([5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 90_000, 10_000, 5_000]);
+    // The question who the user is has 10 seconds (database.test.ts), and ending may be tried twice.
     const before = 10_000 + 4 * LOOKUP_TIMEOUT_MS;
     const after = LOOKUP_TIMEOUT_MS + 90_000 + DATABASE_TIMEOUT_MS + 2 * LOOKUP_TIMEOUT_MS;
     expect(before + after).toBe(145_000);
-    // The claim is held for 180 seconds, so it cannot end under a working function.
+    // A reservation is held for 30 seconds and a started request for 180, so neither ends under a working function.
+    expect(2 * LOOKUP_TIMEOUT_MS).toBeLessThan(30_000);
     expect(after).toBeLessThan(180_000);
   });
 });
@@ -539,12 +499,14 @@ describe("the model the user confirmed, and no other", () => {
     ["another model behind the name", (backend) => (backend.catalog[1].provider_model = "gemini-helium"), "selection_refused"],
     ["a model that is switched off", (backend) => (backend.catalog[1].enabled = false), "selection_refused"],
     ["a catalog that can no longer be read", (backend) => backend.fail("catalog", "unreachable"), "temporarily_unavailable"],
-  ])("sends nothing when, after the claim, there is %s", async (_, change, error) => {
+  ])("sends nothing and uses nothing when, by the time of the claim, there is %s", async (_, change, error) => {
     const { backend, deps, provider, tester, confirmed } = await setup();
     const { createSettlementClient } = deps;
     deps.createSettlementClient = () => (change(backend), createSettlementClient());
-    const { body } = await send(deps, message("sleep", { confirmation: confirmed }));
-    expect([body.error, body.charge, provider.sent.length, tester.used]).toEqual([error, "returned", 0, 0]);
+    const request = message("sleep", { confirmation: confirmed });
+    const { body } = await send(deps, request);
+    expect([body.error, body.charge, provider.sent.length, tester.used]).toEqual([error, "none", 0, 0]);
+    expect([backend.count("start"), backend.held(tester, request.request_id)?.status]).toEqual([0, "cancelled"]);
   });
 
   it("does not go to another provider when the chosen one fails", async () => {
@@ -666,7 +628,7 @@ describe("what leaves the service", () => {
 
   it("is no message of a database error to the browser", async () => {
     const { backend, deps, confirmed } = await setup(FIND, FIND, FIND, FIND, FIND, FIND, FIND, FIND);
-    for (const call of ["gate", "access", "catalog", "claim", "search", "settle"] as const) {
+    for (const call of ["gate", "access", "catalog", "claim", "start", "search", "settle"] as const) {
       backend.fail(call, { code: "XX000" }, { code: "XX000" });
       const { body } = await send(deps, message("sleep", { confirmation: confirmed }));
       expect([call, JSON.stringify(body).includes("SECRET")]).toEqual([call, false]);

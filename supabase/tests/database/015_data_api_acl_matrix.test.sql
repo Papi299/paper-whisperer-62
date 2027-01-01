@@ -63,7 +63,7 @@
 --     (EVIDENCE-RECORDS-001A3) added — the only write path to the evidence
 --     tables, which section C keeps SELECT-only. Section J also pins the two
 --     functions of the assistant pilot (C65); suite 040 owns their behaviour.
---     Section L also pins the two functions that take and end a paid request of
+--     Section L also pins the three functions that take, start and end a paid request of
 --     the assistant (C66), the only way to a table that section C keeps from
 --     every role; suite 042 owns their behaviour.
 
@@ -190,7 +190,7 @@ CREATE TEMP TABLE acl_relation_allowlist (relname text PRIMARY KEY, why text NOT
 -- deliberately — section K fails on it until it is.
 CREATE TEMP TABLE acl_invoker_public_exec_allowlist (sig text PRIMARY KEY, why text NOT NULL);
 
-SELECT plan(155);
+SELECT plan(156);
 
 -- ══ A. Inventory and classification guards ══════════════════════════════════
 SELECT is(
@@ -719,7 +719,7 @@ DROP FUNCTION public.zz_acl_probe_fn();
 -- search_path, stored ACL, and which of the four grantees that matter can
 -- execute it — so a failure names the attribute that moved. Behaviour is owned
 -- by 031 and 033; the definer inventory by 003 and 021.
--- The two functions of PAPERLUME-AI-RESEARCH-ASSISTANT-001C are pinned the same
+-- The three functions of PAPERLUME-AI-RESEARCH-ASSISTANT-001C are pinned the same
 -- way: a signed-in user takes a request, and only the server ends one, because
 -- ending it can give a unit of the AI quota back.
 SELECT is(
@@ -761,9 +761,11 @@ FROM (VALUES
    'postgres | SECURITY INVOKER | search_path=pg_catalog, pg_temp | acl {postgres=X/postgres} | exec <nobody>'),
   ('public.evidence_value_digest(uuid,uuid)',
    'postgres | SECURITY INVOKER | search_path=public, pg_temp | acl {postgres=X/postgres} | exec <nobody>'),
-  ('public.claim_assistant_request(uuid,text)',
+  ('public.claim_assistant_request(uuid,uuid,text)',
    'postgres | SECURITY DEFINER | search_path=public, pg_temp | acl {postgres=X/postgres,authenticated=X/postgres} | exec authenticated'),
-  ('public.settle_assistant_request(uuid,uuid,text)',
+  ('public.start_assistant_request(uuid,uuid)',
+   'postgres | SECURITY DEFINER | search_path=public, pg_temp | acl {postgres=X/postgres,authenticated=X/postgres} | exec authenticated'),
+  ('public.settle_assistant_request(uuid,uuid,uuid,text,text)',
    'postgres | SECURITY DEFINER | search_path=public, pg_temp | acl {postgres=X/postgres,service_role=X/postgres} | exec service_role')
 ) AS e(sig, expected)
 ORDER BY e.sig;

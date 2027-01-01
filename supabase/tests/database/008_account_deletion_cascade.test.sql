@@ -548,9 +548,9 @@ INSERT INTO public.assistant_pilot_members (user_id) VALUES
   ('c4000000-0000-0000-0000-0000000000d1'),
   ('c4000000-0000-0000-0000-0000000000d2');
 
--- One pending assistant request for each user, both with the same request id.
-INSERT INTO public.assistant_requests (user_id, request_id, fingerprint, claimed_at, lease_until, expires_at)
-SELECT u, 'c4000000-0000-0000-0000-0000000000f7', repeat('0a', 32), now(), now() + interval '180 seconds', now() + interval '24 hours'
+-- One started assistant request for each user, both with the same request id.
+INSERT INTO public.assistant_requests (user_id, request_id, attempt_id, fingerprint, status, claimed_at, lease_until, expires_at)
+SELECT u, 'c4000000-0000-0000-0000-0000000000f7', 'c4000000-0000-0000-0000-0000000000f8', repeat('0a', 32), 'started', now(), now() + interval '180 seconds', now() + interval '24 hours'
   FROM unnest(ARRAY['c4000000-0000-0000-0000-0000000000d1',
                     'c4000000-0000-0000-0000-0000000000d2']::uuid[]) AS u;
 

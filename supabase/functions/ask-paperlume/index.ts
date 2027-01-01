@@ -7,6 +7,7 @@
 // This file is only the Deno shell. Every decision is in the pure modules beside it,
 // which the tests run as they are:
 //   handler.ts     the order of the checks, the single model call, the charge
+//   attempt.ts     one attempt to answer a paid message: reserve, start, end
 //   database.ts    the two clients and the time bound of every call
 //   routing.ts     which model, which level, and the disclosure the user confirms
 //   instruction.ts everything a provider is sent

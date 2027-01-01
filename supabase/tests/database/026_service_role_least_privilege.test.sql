@@ -88,17 +88,18 @@ END;
 $hlp$;
 
 -- End a request the way the ask-paperlume function does since C66: as
--- service_role, with no caller claims. The pending request is planted here, and
+-- service_role, with no caller claims. The started request is planted here, and
 -- the user's counter is read back afterwards.
 CREATE FUNCTION pg_temp.settle_as_server(p_user uuid)
 RETURNS text LANGUAGE plpgsql AS $hlp$
 DECLARE v text;
 BEGIN
   PERFORM set_config('request.jwt.claims', '', true);
-  EXECUTE $q$INSERT INTO public.assistant_requests (user_id, request_id, fingerprint, claimed_at, lease_until, expires_at)
-             VALUES ($1, '02600000-0000-0000-0000-0000000000b1', repeat('0a', 32), now(), now() + interval '180 seconds', now() + interval '24 hours')$q$ USING p_user;
+  EXECUTE $q$INSERT INTO public.assistant_requests (user_id, request_id, attempt_id, fingerprint, status, claimed_at, lease_until, expires_at)
+             VALUES ($1, '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'started', now(), now() + interval '180 seconds', now() + interval '24 hours')$q$ USING p_user;
   SET LOCAL ROLE service_role;
-  EXECUTE $q$SELECT status || '|' || unit_returned::text FROM public.settle_assistant_request($1, '02600000-0000-0000-0000-0000000000b1', 'unanswered')$q$ INTO v USING p_user;
+  EXECUTE $q$SELECT outcome || '|' || unit_returned::text
+               FROM public.settle_assistant_request($1, '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'unanswered')$q$ INTO v USING p_user;
   RESET ROLE;
   RETURN v || '|' || (SELECT used FROM public.usage_counters WHERE user_id = p_user AND feature = 'ai_analysis' AND period_type = 'lifetime');
 EXCEPTION WHEN undefined_table THEN
@@ -213,8 +214,8 @@ SELECT is(
   (SELECT coalesce(string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text COLLATE "C"), '')
      FROM pg_proc p
     WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege('service_role', p.oid, 'EXECUTE')),
-  'refund_ai_quota(uuid), settle_assistant_request(uuid,uuid,text)',
-  'A5 the only public routines service_role can EXECUTE are refund_ai_quota(uuid) and settle_assistant_request(uuid,uuid,text)');
+  'refund_ai_quota(uuid), settle_assistant_request(uuid,uuid,uuid,text,text)',
+  'A5 the only public routines service_role can EXECUTE are refund_ai_quota(uuid) and settle_assistant_request(uuid,uuid,uuid,text,text)');
 
 SELECT is(
   (SELECT coalesce(p.proacl::text, '<default>') FROM pg_proc p WHERE p.oid = to_regprocedure('public.refund_ai_quota(uuid)')),
@@ -266,9 +267,9 @@ SELECT is(
   'A12 no public type carries an explicit service_role grant');
 
 SELECT is(
-  (SELECT coalesce(p.proacl::text, '<default>') FROM pg_proc p WHERE p.oid = to_regprocedure('public.settle_assistant_request(uuid,uuid,text)')),
+  (SELECT coalesce(p.proacl::text, '<default>') FROM pg_proc p WHERE p.oid = to_regprocedure('public.settle_assistant_request(uuid,uuid,uuid,text,text)')),
   '{postgres=X/postgres,service_role=X/postgres}',
-  'A13 settle_assistant_request(uuid,uuid,text) is executable by its owner and service_role, and stored exactly so');
+  'A13 settle_assistant_request(uuid,uuid,uuid,text,text) is executable by its owner and service_role, and stored exactly so');
 
 -- ══ B. The defaults, proved on objects created now ══════════════════════════
 -- What the next migration's objects actually inherit. Dropped by the ROLLBACK.
@@ -385,14 +386,14 @@ UPDATE public.usage_counters SET used = 1
 SELECT is(pg_temp.settle_as_server('02600000-0000-0000-0000-000000000001'), 'unanswered|true|0',
   'D6 request: service_role ends a request that brought no answer, and its unit goes back (used 1 -> 0)');
 SELECT is(
-  pg_temp.errcode_as('anon', NULL, $q$SELECT * FROM public.settle_assistant_request('02600000-0000-0000-0000-000000000001', '02600000-0000-0000-0000-0000000000b1', 'unanswered')$q$) || ' '
+  pg_temp.errcode_as('anon', NULL, $q$SELECT * FROM public.settle_assistant_request('02600000-0000-0000-0000-000000000001', '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'unanswered')$q$) || ' '
   || pg_temp.errcode_as('authenticated', pg_temp.claims('02600000-0000-0000-0000-000000000001'),
-                        $q$SELECT * FROM public.settle_assistant_request('02600000-0000-0000-0000-000000000001', '02600000-0000-0000-0000-0000000000b1', 'unanswered')$q$),
+                        $q$SELECT * FROM public.settle_assistant_request('02600000-0000-0000-0000-000000000001', '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'unanswered')$q$),
   '42501 42501',
   'D7 request: anon and authenticated (even for their own request) are refused at the ACL');
 SELECT is(
   (SELECT count(*)::int FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f'::"char", p.proowner))) a
-    WHERE p.oid = to_regprocedure('public.settle_assistant_request(uuid,uuid,text)') AND a.grantee = 0),
+    WHERE p.oid = to_regprocedure('public.settle_assistant_request(uuid,uuid,uuid,text,text)') AND a.grantee = 0),
   0,
   'D8 request: PUBLIC holds no EXECUTE');
 

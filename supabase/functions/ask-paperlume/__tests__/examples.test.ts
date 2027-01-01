@@ -32,7 +32,7 @@ describe("the recorded examples", () => {
   const backend = new Backend();
   backend.catalog = catalog();
   backend.add("tester", account(1, { quota: 100 }));
-  backend.add("second", account(2, { quota: 40, used: 40 }));
+  const second = backend.add("second", account(2, { quota: 40, used: 40 }));
   backend.add("owner", account(3, { role: "owner", canChoose: true, exempt: true }));
   backend.add("manager", account(4, { role: "manager", pilot: false, canChoose: true }));
 
@@ -44,6 +44,11 @@ describe("the recorded examples", () => {
       return response.answer ?? nothingFound(search);
     };
     if (name === "search-timed-out") backend.fail("search", { code: "57014" });
+    if (name === "charge-unknown") {
+      second.used = 0;
+      backend.fail("start", "lost");
+      backend.fail("settle", "unreachable", "unreachable");
+    }
     expect(await send(backend.deps(provider), request, who)).toEqual({ status, body: response });
     expect(provider.sent).toHaveLength(reply === null ? 0 : 1);
   });

@@ -178,14 +178,19 @@ export type AskSelectionProblem =
 
 // ── Answers ────────────────────────────────────────────────────────────────
 
-/** What became of the unit of the AI quota. */
+/** What became of the unit of the AI quota that this very request could use. */
 export type AskCharge =
   /** No model was called, and no unit was used. */
   | "none"
   | "counted"
   | "returned"
   /** The unit should have gone back, and that failed. */
-  | "return_failed";
+  | "return_failed"
+  /**
+   * The database could not be asked what became of it. The same request, sent again with its `request_id` once the service is back, tells:
+   * `request_in_progress` while it is not decided, which takes 3 minutes at most, and then `request_ended`. It is never paid for twice.
+   */
+  | "unknown";
 
 /** The search as applied. The values of the PaperLume filters are not repeated: the browser has them. */
 export type AppliedSearch = ModelContext;
@@ -395,7 +400,7 @@ export type AskErrorCode =
   | "quota_exceeded"
   /** 409. This very request is being worked on. Its answer goes to the first caller. */
   | "request_in_progress"
-  /** 409. This request has ended (`ended`). Its answer was not kept. A new attempt needs a new `request_id`. */
+  /** 409. This request has ended (`ended`, `ended_charge`). Its answer was not kept. A new attempt needs a new `request_id`. */
   | "request_ended"
   /** 409. The `request_id` was used for something else. */
   | "request_conflict"
@@ -430,7 +435,10 @@ export interface AskFailure {
     readonly remaining: number;
     readonly reset_at: string | null;
   };
-  readonly ended?: "answered" | "unanswered" | "interrupted";
+  /** With `request_ended`. `cancelled`: it was never sent to a model. `interrupted`: nothing was heard of it any more. */
+  readonly ended?: "answered" | "unanswered" | "interrupted" | "cancelled";
+  /** With `request_ended`: what became of the unit of that request. `charge` is about this one, which used none. */
+  readonly ended_charge?: AskCharge;
   readonly retry_after_seconds?: number;
   readonly code?: string;
   /** After a failed search: append this and `run` to try the search again. No model is called. */
