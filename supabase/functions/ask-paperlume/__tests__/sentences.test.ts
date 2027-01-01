@@ -45,6 +45,7 @@ const WAYS: readonly (readonly [words: string, side: "out" | "in" | "may", isLoo
 ];
 const FIRST_YEAR = ["since Y", "nothing before Y", "not before Y", "start in Y", "start in Y instead", "the lower limit is Y", "make Y the first year", "from Y onwards"];
 const LAST_YEAR = ["until Y", "nothing after Y", "no later than Y", "stop at Y", "end in Y instead", "cap it at Y", "upper limit of Y", "Y as the last year"];
+const BOTH_YEARS = ["Y to Z", "from Y to Z", "between Y and Z", "Y-Z only", "Y to Z instead", "Y-Z instead", "from Y to Z instead", "the years Y to Z"];
 /** Only where there are years. */
 const OPEN = [
   ...["drop the upper limit", "no end date", "the end year does not matter", "don't cap the end"].map((way) => [way, { to: null }] as const),
@@ -63,6 +64,7 @@ const OLD: readonly Search[] = [
   { years: [2005, 2018], designs: [], things: {} },
   { years: [null, null], designs: [], things: { yoga: "exclude" } },
   { years: [null, null], designs: ["randomized_controlled_trial"], things: {} },
+  { years: [2005, 2018], designs: ["randomized_controlled_trial", "systematic_review"], things: {} },
 ];
 
 const concept = (role: "require" | "exclude", text: string) => ({ role, terms: words(text) });
@@ -113,13 +115,15 @@ function meant(old: Search, parts: readonly Part[]): Search {
 /** The same with one mistake. */
 function mistakes(old: Search, right: Search, parts: readonly Part[]): readonly Search[] {
   const [from, to] = right.years;
-  const years = ([[to, from], [null, to], [from, null], [from && from + 1, to], [from, to && to - 1], old.years] as const).filter(([first, last]) => first === null || last === null || first <= last).map((ends) => ({ ...right, years: ends }));
+  const years = ([[to, from], [null, to], [from, null], [null, null], [from && from + 1, to], [from, to && to - 1], old.years] as const).filter(([first, last]) => first === null || last === null || first <= last).map((ends) => ({ ...right, years: ends }));
   const without = (thing: string) => Object.fromEntries(Object.entries(right.things).filter(([name]) => name !== thing));
-  const things = parts.flatMap(({ thing, side }): readonly Search[] => {
+  const things = parts.flatMap(({ words, thing, side }): readonly Search[] => {
     if (thing === undefined) return [];
     const design = DESIGNS[thing] as StudyDesign | undefined;
     const withSide = (role: "require" | "exclude") => ({ ...right, things: { ...right.things, [thing]: role } });
-    if (side === "in") return design === undefined ? [withSide("exclude")] : [{ ...right, designs: old.designs }, { ...withSide("exclude"), designs: old.designs }];
+    // "I want RCTs" does not say that no systematic reviews may stay. "Only RCTs" does.
+    const isThere = design !== undefined && old.designs.includes(design) && !/only|just/.test(words);
+    if (side === "in") return design === undefined ? [withSide("exclude")] : [...(isThere ? [] : [{ ...right, designs: old.designs }]), { ...withSide("exclude"), designs: old.designs }];
     if (side === "may") return [withSide("exclude"), withSide("require"), ...(design === undefined ? [] : [{ ...right, designs: [design] }, { ...right, designs: old.designs }])];
     // A limit to trials leaves out the reviews by itself.
     const isNeedless = design !== undefined && right.designs.length > 0 && !right.designs.includes(design);
@@ -153,7 +157,11 @@ function sentenceFrom(old: Search, random: () => number): { readonly message: st
         return { words: way, years };
       }
       const year = 2006 + Math.floor(random() * 11);
-      return random() < 0.5 ? { words: pick(FIRST_YEAR).replace("Y", String(year)), years: { from: year } } : { words: pick(LAST_YEAR).replace("Y", String(year)), years: { to: year } };
+      const end = random();
+      if (end < 0.4) return { words: pick(FIRST_YEAR).replace("Y", String(year)), years: { from: year } };
+      if (end < 0.8) return { words: pick(LAST_YEAR).replace("Y", String(year)), years: { to: year } };
+      const to = year + 1 + (year % 5);
+      return { words: pick(BOTH_YEARS).replace("Y", String(year)).replace("Z", String(to)), years: { from: year, to } };
     }
     const thing = random() < 0.5 ? pick(TOPICS) : pick(Object.keys(DESIGNS));
     const [way, side, isLoose] = pick(WAYS);
@@ -168,8 +176,9 @@ function sentenceFrom(old: Search, random: () => number): { readonly message: st
     const [wanted, welcome] = (["in", "may"] as const).map((side) => parts.find((some) => some.side === side));
     if (wanted && welcome && isOfDesign(welcome)) return null;
   }
-  // Without trials, a limit to trials finds nothing.
-  if (parts.some(({ thing = "", side }) => side === "out" && old.designs.includes(DESIGNS[thing]))) return null;
+  // Without trials, a limit to trials finds nothing. "Reviews" may be the systematic ones too.
+  const isLimitTo = (design: StudyDesign) => old.designs.includes(design) || (design === "review" && old.designs.includes("systematic_review"));
+  if (parts.some(({ thing = "", side }) => side === "out" && thing in DESIGNS && isLimitTo(DESIGNS[thing]))) return null;
   // Whoever only permits ER+ still names it, and the signs are checked first (`signs.test.ts`).
   if (parts.some(({ thing, side }) => thing === "ER+" && side === "may")) return null;
   const isListed = two?.isLoose && (one.side === "out" || one.side === "may" || /^(?:no|not|nothing|drop|forget|remove|don't|do not) /.test(one.words));

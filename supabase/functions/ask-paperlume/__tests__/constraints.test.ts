@@ -35,13 +35,14 @@ function stateOf(steps: readonly AskStep[]): SearchState {
   if (!replay.ok) throw new Error(JSON.stringify(replay));
   return replay.current;
 }
-/** One accepted step for each answer. */
-const stepsFrom = (...answers: readonly Row[]) =>
+/** One more accepted step for each answer. */
+const stepsAfter = (start: readonly AskStep[], ...answers: readonly Row[]) =>
   answers.reduce<readonly AskStep[]>((steps, answer) => {
     const read = readProposal(JSON.stringify(answer), stateOf(steps));
     if (!read.ok) throw new Error(JSON.stringify([answer, read]));
     return [...steps, { kind: "edit", edit: read.edit, without_unsupported: false }];
-  }, []);
+  }, start);
+const stepsFrom = (...answers: readonly Row[]) => stepsAfter([], ...answers);
 const searchFrom = (...answers: readonly Row[]) => stateOf(stepsFrom(...answers));
 const judge = (message: string, state: SearchState, answer: Row) => judgeAnswer(message, state, JSON.stringify(answer), THIS_YEAR);
 /** "change" is run by itself. */
@@ -121,6 +122,11 @@ const EXAMPLES: readonly { readonly message: string; readonly steps: readonly As
       ["with the years only", years(2020, null), "direction_unclear", [], ["randomized trials"], ["years"]],
       ["with the trials of 2015 to 2018", { ...years(2015, 2018), ...design(RCT) }, "direction_unclear", [], ["since 2020"], ["years", "study_design"]],
     ],
+  },
+  // The same message, where the search is limited to two designs already. One of them would stay.
+  {
+    message: named("refinement").request.message, steps: stepsAfter(FIRST.steps, design(RCT, "systematic_review")), right: named("refinement").model_answer,
+    held: [["with the years only, beside systematic reviews", years(2020, null), "direction_unclear", [], ["Only randomized trials"], ["years"]]],
   },
   { message: "breast cancer minus ER+", steps: [], right: add(R("breast cancer"), X("ER+")), held: [["with both", add(R("breast cancer"), R("ER+")), "direction_unclear", ["ER+"], [], ["+breast cancer", "+ER+"]]] },
   { message: "exclude reviews", steps: TWO, right: add(X("reviews")), held: [["without adults as well", add(X("reviews"), X("adults")), "scope_unclear", ["adults"], [], ["-reviews", "-adults"]]] },
@@ -502,6 +508,19 @@ describe("the study design of a message", () => {
     expect([right, ...wrong].map((designs) => [designs, kindOf(message, state, design(...designs))])).toEqual([[right, "change"], ...wrong.map((designs) => [designs, "refused"])]);
   });
 
+  it("stands alone behind an \"only\", whatever was there before", () => {
+    const [both, now] = [searchFrom(add(R("sleep")), all(design(RCT, "systematic_review"), years(2005, null))), years(2019, null)];
+    const ONLY = ["RCTs only, since 2019", "only RCTs since 2019", "just RCTs, and since 2019", "I only want RCTs since 2019", "only sleep RCTs since 2019", "limit it to RCTs since 2019", "please restrict the search to RCTs, since 2019", "exclusively RCTs, since 2019", "Two changes: RCTs only, and the years should begin with 2019.", "only show me RCTs, nothing before 2019"];
+    for (const message of ONLY) expectOnly(message, both, [all(design(RCT), now)], [now, design(RCT), all(design("systematic_review"), now)]);
+    expectOnly("RCTs only, no children", both, [all(design(RCT), add(X("children")))], [add(X("children"))]);
+    expect(["RCTs only, since 2019", "Please limit it to RCTs, since 2019", "since 2019, just the RCTs"].map((message) => missingIn(message, both, now))).toEqual([["RCTs only"], ["limit it to RCTs"], ["just the RCTs"]]);
+    // Nothing else is left beside it, or nobody says that nothing else may be there.
+    for (const message of ["only RCTs and systematic reviews, since 2019", "RCTs and systematic reviews only, since 2019", "only since 2019", "RCTs since 2019", "just add RCTs, since 2019", "only since 2019, and the RCTs can stay", "keep the RCTs, only since 2019", "only since 2019 and RCTs are fine", "not only RCTs, but since 2019", "that gave only three RCTs, so since 2019"]) expectOnly(message, both, [now], [all(design("review"), now)]);
+    expectOnly("trials only, since 2019", searchFrom(add(R("sleep")), design(RCT, "clinical_trial")), [now], []);
+    expectOnly("RCTs only, since 2019", searchFrom(add(R("sleep")), design(RCT)), [now], []);
+    expectOnly("RCTs only, since 2019", searchFrom(add(R("sleep")), design(RCT, "clinical_trial")), [all(design(RCT), now)], [now]);
+  });
+
   it("can be a part of another one, and is still found with that", () => {
     // In the database, a clinical trial may be randomized, and a review systematic.
     const S = searchFrom(add(R("sleep")));
@@ -870,6 +889,39 @@ describe("a limit that is there", () => {
     expectOnly("also papers in Lancet", searchFrom(add(R("sleep")), { set_journals: [{ names: ["Gut"] }] }), [{ set_journals: [{ names: ["Gut", "Lancet"] }] }], [{ set_journals: [{ names: ["Lancet"] }] }]);
   });
 
+  it("stays as a whole, unless the message names a part of it", () => {
+    const journals = (...names: string[]): Row => ({ set_journals: [{ names }] });
+    const two = searchFrom(add(R("sleep")), all(design(RCT, "systematic_review"), author("Smith", "Jones"), journals("Gut", "Thorax"), ADULTS));
+    const now = years(2018, null);
+    for (const way of ["keep the A", "same A", "don't change the A", "the A should stay", "leave the A as they are"]) {
+      for (const [name, same, ...others] of [
+        ["authors", author("Jones", "Smith"), author("Smith"), author("Jones")],
+        ["journals", journals("Thorax", "Gut"), journals("Gut"), journals("Thorax")],
+        ["study types", design("systematic_review", RCT), design(RCT), { set_study_design: [{ designs: [RCT, "systematic_review"], include_unconfirmed: true }] }],
+        ["age limit", ADULTS, { set_indexed_age: [{ rule: "require_child" }] }, { set_indexed_age: [{ rule: "exclude_any_child" }] }],
+      ] as const) expectOnly(`${way.replace("A", name)}, since 2018`, two, [now, all(now, same)], others.map((other) => all(now, other)));
+    }
+    expectOnly("The authors can stay. What I'd like to get rid of is the journal filter.", two, [gone("journals")], [all(gone("journals"), author("Smith"))]);
+    for (const message of ["keep the authors, but not Jones", "keep the authors but drop Jones", "same authors, but only Smith"]) expectOnly(message, two, [author("Smith")], [author("Jones")]);
+    expectOnly("keep the authors and add Brown", two, [author("Smith", "Jones", "Brown")], [author("Brown")]);
+    expectOnly("same study types, but no systematic reviews", two, [design(RCT)], [design("systematic_review")]);
+  });
+
+  it("has no other names beside those behind an \"only\"", () => {
+    const journals = (...names: string[]): Row => ({ set_journals: [{ names }] });
+    const [two, now] = [searchFrom(add(R("sleep")), all(author("Smith", "Jones"), journals("Gut", "Thorax"))), years(2018, null)];
+    for (const [message, told] of [["only Smith, since 2018", "only Smith"], ["Smith only, since 2018", "Smith only"], ["just the papers by Smith since 2018", "just the papers by Smith"], ["limit it to Smith, since 2018", "limit it to Smith"]]) {
+      expectOnly(message, two, [all(author("Smith"), now)], [now, author("Smith"), all(author("Jones"), now), all(gone("authors"), now)]);
+      expect([message, missingIn(message, two, now)]).toEqual([message, [told]]);
+    }
+    expectOnly("only Gut, since 2018", two, [all(journals("Gut"), now)], [now, all(journals("Thorax"), now), all(gone("journals"), now)]);
+    expectOnly("only papers by Brown", two, [author("Brown")], [author("Smith", "Brown"), author("Smith", "Jones", "Brown")]);
+    // Here others may stay, or nothing is said of them.
+    for (const message of ["only Smith and Jones, since 2018", "only since 2018", "Smith and Jones, only since 2018", "only papers on the gut microbiome since 2018"]) expect([message, kindOf(message, two, message.includes("gut") ? all(add(R("gut microbiome")), now) : now)]).toEqual([message, "change"]);
+    expectOnly("just add Brown", two, [author("Smith", "Jones", "Brown")], [author("Brown")]);
+    for (const message of ["not only Smith", "do not limit it to Smith", "I don't want to limit it to Smith", "no need to limit it to Smith"]) expectOnly(message, two, [gone("authors")], []);
+  });
+
   it("does not go because something else is left out, permitted or added", () => {
     for (const message of ["only Smith, no stroke", "the Smith papers without stroke", "Smith's papers on obesity, exclude stroke"]) expectOnly(message, before, [add(X("stroke"))], [all(add(X("stroke")), gone("authors"))]);
     expectOnly("the first year is 2005 but no stroke", before, [all(years(2005, 2010), add(X("stroke")))], [all(years(2005, 2010), add(X("stroke")), gone("study_design"))]);
@@ -878,6 +930,13 @@ describe("a limit that is there", () => {
     expectOnly("exclude reviews and upper limit of 2008", before, [all(add(X("reviews")), years(2000, 2008))], [all(add(X("reviews")), years(2000, 2008), gone("study_design"))]);
     // Whoever permits or adds one design does not ask for all of them.
     for (const message of ["case reports are fine", "also case reports", "include case reports too"]) expectOnly(message, before, [design(RCT, "case_report")], [gone("study_design"), design("case_report")]);
+    expectOnly("case reports are fine too and only since 2005", before, [all(design(RCT, "case_report"), years(2005, 2010))], [all(gone("study_design"), years(2005, 2010)), all(design("case_report"), years(2005, 2010))]);
+    // Nor does whoever leaves out one of two.
+    const two = searchFrom(add(R("sleep")), all(design(RCT, "systematic_review"), years(2000, 2010)));
+    for (const message of ["no systematic reviews", "leave out the systematic reviews, the limits should stay"]) expectOnly(message, two, [design(RCT)], [gone("study_design"), all(add(X("systematic reviews")), gone("study_design"))]);
+    for (const message of ["forget the trials and the systematic reviews", "any study type", "drop the limit to trials", "not only trials"]) expectOnly(message, two, [gone("study_design")], []);
+    // A "since" that says why speaks of no year.
+    expectOnly("children are also welcome since I have those", searchFrom(add(R("sleep"), X("children")), years(2000, 2010)), [{ remove_concepts: ["c3"] }], [all(gone("years"), { remove_concepts: ["c3"] })]);
     expect(["trials are fine", "do not exclude trials"].map((message) => kindOf(`${message}, add stroke`, before, all(stroke, gone("study_design"))))).toEqual(["refused", "refused"]);
     for (const message of ["exclude reviews, but keep the limits", "exclude reviews but leave the limits as they are", "exclude reviews and leave the limits as they are", "exclude reviews. Don't change the limits"]) expectOnly(message, before, [add(X("reviews"))], [all(add(X("reviews")), gone("study_design")), all(add(X("reviews")), gone("years"))]);
   });
@@ -1309,6 +1368,11 @@ describe("a sentence about the search as it stands", () => {
     ["exclude 2012 to 2014", dated, [], [years(2012, 2014), years(2010, 2012), gone("years")]],
     ["2015 to 2018 would be fine", [sleep], [years(2015, 2018)], [years(2015, null), years(2018, 2018)]],
     ["tirzepatide 2022-2024 RCTs", [], [all(add(R("tirzepatide")), design(RCT), years(2022, 2024))], [all(add(R("tirzepatide")), design(RCT)), all(add(R("tirzepatide")), years(2022, 2024))]],
+    ["2017 to 2025 instead", dated, [years(2017, 2025)], [years(2010, 2014), years(2017, null), years(2017, 2020)]],
+    ["ok can we do 2017-2025 instead, those protocols are a bit dated", [sleep, design(RCT), years(2010, 2020)], [years(2017, 2025)], [{ ...years(2017, 2025), ...gone("study_design") }, years(2010, 2025)]],
+    ["between 2017 and 2025 instead, no reviews", dated, [all(add(X("reviews")), years(2017, 2025))], [years(2017, 2025), add(X("reviews"))]],
+    ["2017 to 2025 again", dated, [years(2017, 2025)], [years(2017, 2020)]],
+    ["2017 to 2025 inclusive", dated, [years(2017, 2025)], [years(2018, 2024), years(2018, 2025)]],
     ["papers on the 2015-2020 guidelines", [], [], [all(add(R("guidelines")), years(2015, 2020))]],
     ["up to date evidence on sleep apnea", [], [add(R("sleep apnea"))], [all(add(R("sleep apnea")), years(null, 2027))]],
     ["how asthma can be treated but begin in 2015", [], [all(add(R("asthma")), years(2015, null))], [add(R("asthma"))]],

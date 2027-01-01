@@ -80,7 +80,7 @@ const PAPERS = "papers?|articles?|stud(?:y|ies)|publications?|trials?|rcts?|revi
 /** "The last two years of life" are not those of the papers. */
 const OF_PAPERS = `(?! of (?!(?:${PAPERS}|research|evidence)(?![\\p{L}\\p{Nd}])))`;
 const COUNTS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-const COUNT = `(\\d{1,2}|${COUNTS.slice(1).join("|")})`;
+export const COUNT = `(\\d{1,2}|${COUNTS.slice(1).join("|")})`;
 const UNITS = "years?|yrs?|decades?";
 const OLDER_THAN = `(?:older than|more than|over) ${COUNT}`;
 
@@ -157,8 +157,8 @@ function openEnd(end: string): string {
   const isAll = "(?= ?(?:$|[.,;:!?)\\n]|(?:and|but|or|please|for|to|on|of the|then|now|at all|any ?more|since|from|after|so|because|as)(?![\\p{L}\\p{Nd}])))";
   return `${NOT_DENIED}(?:(?:remove|delete|drop|skip|ignore|disregard|forget(?: about)?|lift|take away|get rid of|clear|reset|open|not (?:cap|limit|set)) (?:the|my|any|an?)|(?:no|without)(?: an?| any)?) (?:${end})${isAll}|the (?:${end}) (?:open|(?:is|does|can be|stays?) (?:not (?:matter|important)|open|irrelevant|unimportant))`;
 }
-/** They may follow a year that is asked for, and begin no title: "tirzepatide 2022-2024 RCTs". */
-const AFTER_YEARS = /^(?:rcts?|reviews?|would|should|will|could|is|are)$/;
+/** They may follow a year that is asked for, and begin no title: "tirzepatide 2022-2024 RCTs", "2017 to 2025 instead". */
+const AFTER_YEARS = /^(?:rcts?|reviews?|instead|again|inclusive|would|should|will|could|is|are)$/;
 /** The year is of something else: of a diagnosis, a treatment, or the data. "Trials conducted since 2020" may mean the papers. */
 const OF_SOMETHING_ELSE = new RegExp(
   `(?<![\\p{L}\\p{Nd}])(?:(?:born|diagnos\\p{L}+|treated|enrol\\p{L}+|recruit\\p{L}+|followed|admitted|hospitali[sz]\\p{L}+|operated|collected|(?<!(?:${PAPERS}) )(?:conducted|performed))(?: [^ ,.;\ue004]+){0,4}|data|cohorts?) $`,
