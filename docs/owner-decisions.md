@@ -165,7 +165,7 @@ The service is prepared with a cautious default for the first two. None of them 
 
 | Decision / task | Default until decided |
 |---|---|
-| **The model's proposal is handed back without a search,** because the search failed or a sign of the message was lost. Does the message count? | No. The unit goes back, and running the proposal is free. |
+| **The model's proposal is handed back without a search,** because the search failed, or because a sign, the direction or the scope of the change is in doubt and the user has to look at it first. Does the message count? | No. The unit goes back, and running the proposal is free. |
 | **The function dies after the message was sent.** Does it count? | Yes, as today for Analyze and Suggest: nobody knows whether the provider worked. |
 | **Google's unpaid tier.** A tester who cannot choose a model always reaches it. Google may use messages to improve its products, and people may read them ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §41). A paid tier for the pilot, or a clear sentence in the panel before the first message? | Nobody is enrolled before this is decided, and on the unpaid tier nobody in the EEA, Switzerland or the UK. |
 | **Privacy Policy:** a third AI feature, with its own recipients and data ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §41). | Nobody is enrolled before the owner has approved the wording. |

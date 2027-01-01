@@ -2290,9 +2290,9 @@ The published Privacy Policy is unchanged by this addendum.
 
 **No conversation.** Messages, proposals and results are stored nowhere. The browser holds the conversation in memory.
 
-**New user-scoped table, for the §5 inventory: `assistant_requests`** — `user_id`, `request_id`, `fingerprint`, `status`, `unit_returned` and four times. It prevents that a message sent twice is paid for twice. It says when an account sent a paid message and how it ended, and not what it was. The fingerprint is a hash with a key that is not in the database, so nobody can test a guess against it.
+**New user-scoped table, for the §5 inventory: `assistant_requests`** — `user_id`, `request_id`, `attempt_id`, `fingerprint`, `status`, `unit_returned` and four times. It prevents that a message sent twice is paid for twice, and that one run of the service ends the work of another. It says when an account sent a message that was to reach a model and how it ended, and not what it was. The attempt id is a random number of the server for one run. The fingerprint is a hash with a key that is not in the database, so nobody can test a guess against it.
 
-- **Access:** no role, `service_role` included, can read or write the table. Two functions do.
+- **Access:** no role, `service_role` included, can read or write the table. Three functions do.
 - **Retention:** a row expires after 24 hours. It is then deleted by the account's next message, or by any later paid message of any account, up to 100 rows at a time. There is no scheduled job, so the last rows of a pilot stay until somebody sends another message, the account is deleted, or an operator deletes them.
 - **Account deletion:** the rows go with the account (`ON DELETE CASCADE`, suite `008`).
 - **Account export:** excluded (`ACCOUNT_EXPORT_EXCLUDED_TABLES`), as an operational record without anything the user wrote.
@@ -2303,7 +2303,7 @@ The published Privacy Policy is unchanged by this addendum.
 
 ### 41.3 Access and withdrawal
 
-Access is checked with the user's own token on every request, and once more in the transaction that takes the unit. Revoking a tester therefore works from the next request, also in a conversation that is under way. A message already sent to a provider cannot be recalled. How long a provider keeps it depends on the provider's terms (§§36.3, 38 and 39.2).
+Access is checked with the user's own token on every request. For a message it is checked again when the request is reserved, and once more in the transaction that takes the unit. Revoking a tester therefore works from the next request, also in a conversation that is under way. A message already sent to a provider cannot be recalled. How long a provider keeps it depends on the provider's terms (§§36.3, 38 and 39.2).
 
 A confirmation belongs to one provider, model, level and list of data. If any of these change, the user is asked again. No other provider ever takes over.
 

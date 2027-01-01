@@ -388,7 +388,7 @@ A third lane upgrades a populated database from the Hydrogen-only state to this 
 
 Nothing here is rolled out by merging. The order is: merge, apply the migration, check it as the owner; then the service and the interface of the following pull requests, each checked by the owner; and testers last. The first three steps are done (2026-12-31), and the service is prepared. A row in the tester table admits its account to everything that asks `can_use_assistant_pilot()`, so nobody should be enrolled before the protections of §15 have been seen to work. Each step needs its own authorization ([deployment.md](deployment.md) §6.28).
 
-To withdraw, go backwards: first whatever calls the search, then the tester rows, then a new migration that drops the two functions and the table. Before the migration of the service nothing else refers to them. After it, `claim_assistant_request()` asks `can_use_assistant_pilot()`, so that function and its table go first ([deployment.md](deployment.md) §6.29). No paper, preset or setting depends on any of them.
+To withdraw, go backwards: first whatever calls the search, then the tester rows, then a new migration that drops the two functions and the table. Before the migration of the service nothing else refers to them. After it, `claim_assistant_request()` and `start_assistant_request()` ask `can_use_assistant_pilot()`, so the three functions of the service and their table go first ([deployment.md](deployment.md) §6.29). No paper, preset or setting depends on any of them.
 
 **Pilot and launch are separate decisions.** C65 covers the owner and named internal testers who search their own libraries. A public release needs its own decision on eligibility, price, quota, privacy text and support, and this pilot decides none of them.
 
@@ -408,7 +408,7 @@ This section listed what was missing between a model and this search. The servic
 
 Three points of the search itself count toward the readiness of the pilot as well:
 
-- **A sign with a blank before it.** "ER + breast cancer" also finds "ER- breast cancer" (§12). The service asks what is meant before it searches, and checks afterwards that no sign was lost (§6 there).
+- **A sign with a blank before it.** "ER + breast cancer" also finds "ER- breast cancer" (§12). The service asks what is meant before it searches, searches no term of a model that can be read in two ways, and checks that no sign was lost (§6 there).
 - **A name that ends in a separate dash.** An author or a journal such as "Smith A -" is refused (`unsearchable_term`), as a topic would be (§4). The service offers the name without the dash, or quotes the name that cannot be searched (§6 there).
 - **A search that is cut off.** `authenticated` is stopped at 8 seconds. The service declines the one kind of search known to need longer and names the terms that are too many. It shows a cancelled search as cancelled and keeps the search as it was (§6, §7 and §11 there).
 

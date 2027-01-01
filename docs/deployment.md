@@ -1959,29 +1959,29 @@ RETURNING user_id;
 
 It must return exactly one row, and works from the tester's next call. Deleting an account removes its row.
 
-**Rollback.** Forward only. First withdraw whatever calls the search. If §6.29 has been applied, that includes its `claim_assistant_request()`, which asks `can_use_assistant_pilot()`. Then delete the tester rows, then apply a new reviewed migration that drops the two functions and the table. Nothing else refers to them, and no user data depends on them. To pause only the testers, delete their rows; the owner keeps access.
+**Rollback.** Forward only. First withdraw whatever calls the search. If §6.29 has been applied, that includes its `claim_assistant_request()` and `start_assistant_request()`, which ask `can_use_assistant_pilot()`. Then delete the tester rows, then apply a new reviewed migration that drops the two functions and the table. Nothing else refers to them, and no user data depends on them. To pause only the testers, delete their rows; the owner keeps access.
 
 **Local evidence.** `runLibrarySearchUpgradeLane` in `scripts/e2e-local.mjs`, part of `npm run test:db:local`, resets once to `20261224231518`, seeds four accounts with papers and pushes from a tree that ends at this version. The dry run lists this file alone, the ledger gains one row, exactly the expected objects appear, and nothing else in `public`, no policy elsewhere and no account changes. The owner and an enrolled tester find only their own paper; a manager, an ordinary user and a revoked tester are refused. The result equals a clean replay to the same version. Suites `040` and `041` run separately, on the full replay.
 
 ### 6.29 `20261231193500` (Ask PaperLume: the paid requests of the conversation service, C66) — PREPARED, NOT APPLIED
 
-**Status: PREPARED. Not applied to any hosted database.** Every step below needs its own authorization.
+**Status: PREPARED. Not applied to any hosted database.** Every step below needs its own authorization. `001C1` revised the file on 2027-01-01, before the merge, when it had run only on local databases and in CI. Once it is applied anywhere else, it must not be edited: a correction is then a new migration.
 
-**What it does.** One transaction. It adds the table `assistant_requests`, created empty, `claim_assistant_request(uuid, text)` for `authenticated` and `settle_assistant_request(uuid, uuid, text)` for `service_role` alone. Two CHECK constraints of `ai_provider_usage_events` each accept one more value: `operation` also `ask`, and `model_selection_source` also `request`. No existing row changes. Why the table is needed and how long a row lives is in [ask-paperlume-service.md](ask-paperlume-service.md) §9.
+**What it does.** One transaction. It adds the table `assistant_requests`, created empty, `claim_assistant_request(uuid, uuid, text)` and `start_assistant_request(uuid, uuid)` for `authenticated`, and `settle_assistant_request(uuid, uuid, uuid, text, text)` for `service_role` alone. Two CHECK constraints of `ai_provider_usage_events` each accept one more value: `operation` also `ask`, and `model_selection_source` also `request`. No existing row changes. Why the table is needed and how long a row lives is in [ask-paperlume-service.md](ask-paperlume-service.md) §9.
 
 **Order.** After `20261228162447` (§6.28) and **before** the function `ask-paperlume` is deployed (§7j). Without the migration the function answers every message with `temporarily_unavailable` before it contacts a provider. Analyze, Suggest and the app do not use any of it and need no deploy. The functions they already run keep writing usage rows, because the old values stay valid.
 
 **Locks.** Adding the two constraints takes an ACCESS EXCLUSIVE lock on `ai_provider_usage_events` and reads the table once. The foreign key takes a SHARE ROW EXCLUSIVE lock on `auth.users`, so a sign-in waits until the transaction ends. No policy is created, so the wider locks of §6.28 do not occur. The file waits at most 500 ms for a lock. If it gives way, it fails with `55P03` and changes nothing.
 
-**Before.** Read-only: the ledger ends with `20261228162447`; neither the table nor the two functions exist. From a clean export of the merge, `supabase db push --linked --dry-run` lists exactly this file. Anything else means stop.
+**Before.** Read-only: the ledger ends with `20261228162447`; neither the table nor the three functions exist. From a clean export of the merge, `supabase db push --linked --dry-run` lists exactly this file. Anything else means stop.
 
 **Apply.** One `supabase db push --linked --yes`, never retried automatically. The file refuses to commit if the pilot gate, the quota functions or the two constraints are not the reviewed ones before it, or if what it creates is not the reviewed state after it.
 
-**After.** Read-only: the ledger has one more row; the table is empty, with row-level security enabled and forced, no policy and no grant to any role; `claim_assistant_request` is executable by `authenticated` alone and `settle_assistant_request` by `service_role` alone, both `SECURITY DEFINER` with `search_path = public, pg_temp`; both constraints are valid. Do not call the claim to test it: it uses a unit.
+**After.** Read-only: the ledger has one more row; the table is empty, with row-level security enabled and forced, no policy and no grant to any role; `claim_assistant_request` and `start_assistant_request` are executable by `authenticated` alone and `settle_assistant_request` by `service_role` alone, all three `SECURITY DEFINER` with `search_path = public, pg_temp`; both constraints are valid. Do not call them to test them: a claim holds the account up for 30 seconds, and a start uses a unit.
 
-**Rollback.** Forward only. First delete the function, then apply a new reviewed migration that drops the two functions and the table. The two constraints can be narrowed again only when no usage row holds `ask` or `request`; leaving them as they are does no harm.
+**Rollback.** Forward only. First delete the Edge Function, then apply a new reviewed migration that drops the three functions and the table. The two constraints can be narrowed again only when no usage row holds `ask` or `request`; leaving them as they are does no harm.
 
-**Local evidence.** Suite `042_assistant_requests`; `runAssistantRequestsUpgradeLane` in `scripts/e2e-local.mjs`, which upgrades a database in use from `20261228162447` and compares the result with a clean replay; and `scripts/ask-paperlume/check-service.mjs`, which runs the service on the migrated database. All are part of `npm run test:db:local`.
+**Local evidence.** Suite `042_assistant_requests`; `runAssistantRequestsUpgradeLane` in `scripts/e2e-local.mjs`, which upgrades a database in use from `20261228162447` and compares the result with a clean replay; and `scripts/ask-paperlume/check-service.mjs`, which runs the service on the migrated database, also with calls that are lost or arrive late. All are part of `npm run test:db:local`.
 
 ## 7. Edge Function deployment
 
