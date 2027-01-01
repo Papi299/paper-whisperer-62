@@ -27,13 +27,13 @@ These four are examples 2, 3, 5 and 6 in `examples.json`.
 
 ## 2. Nothing of a conversation is stored
 
-The browser keeps the conversation as a list of **steps**: accepted proposals, filters picked in PaperLume, and undos. Every request carries the list, and the service works the search out again from an empty one. Each step passes the search's own rules again, so a browser cannot hand in a finished search, only steps. Whether a proposal fits the message (signs, direction, scope, animal studies, §6) is checked once, when it is proposed, because earlier messages are not sent again. A changed browser could skip that one check, but only for its own user's search. The number of steps is the **revision**. A request names the revision the user was looking at, and a wrong one is refused.
+The browser keeps the conversation as a list of **steps**: accepted proposals, filters picked in PaperLume, and undos. Every request carries the list, and the service works the search out again from an empty one. Each step passes the search's own rules again, so a browser cannot hand in a finished search, only steps. Whether a proposal fits the message (signs, direction, scope, missing parts, animal studies, §6) is checked once, when it is proposed, because earlier messages are not sent again. A changed browser could skip that one check, but only for its own user's search. The number of steps is the **revision**. A request names the revision the user was looking at, and a wrong one is refused.
 
 The database keeps one short row for each paid message, without its words (§9).
 
 ## 3. The three requests
 
-All are `POST` with the user's session token, and every body has `version: 1` and an `action`. Unknown fields, versions and values are refused.
+All are `POST` with the user's session token, and every body has `version: 2` and an `action`. Unknown fields, versions and values are refused.
 
 | Action | What it does | Cost |
 |---|---|---|
@@ -105,41 +105,61 @@ The model is an untrusted proposer. Its answer is read as strict JSON with fixed
 
 - asks for a term that the message leaves out, or leaves one in the search that the message takes out;
 - leaves out a term that the message asks for, or leaves anything out although the message does not;
-- leaves out nothing although the message does. It may do that in another way, by taking a topic away, with a limit or with the opposite sign;
-- sets a limit the other way round: older papers for "nothing before 2018", only trials for "no trials", Larsen's papers for "not by Larsen", papers with notes for "without my notes";
+- sets a limit the other way round: only trials for "no trials", Larsen's papers for "not by Larsen", papers with notes for "without my notes";
 - brings in a term, and the message does not show on which side it belongs. "No benefit of vitamin D", "how to avoid surgery" and "D-dimer to exclude pulmonary embolism" can ask for their last words or leave them out. Neither is searched by itself.
 
-The check looks where the message names a term, at the small words around it, such as "without", "but not" and "should be excluded", and at what each of them belongs to. "Exclude sleep apnea" leaves out no other paper on sleep, "with and without diabetes" leaves out nothing, and "exclude papers that do not mention diabetes" asks for it. It reads English, German, Spanish, French and Hebrew. It knows no topic and no marker, so it works the same for every term.
+The check looks where the message names a term, at the small words around it, such as "without", "minus", "but not" and "should be excluded", and at what each of them belongs to. "Exclude sleep apnea" leaves out no other paper on sleep, "with and without diabetes" leaves out nothing, and "exclude papers that do not mention diabetes" asks for it. A plain "not" leaves something out behind a comma ("sleep, not insomnia"), in capitals ("asthma NOT COPD"), and where it says what papers should not be or do ("papers that are not reviews", "papers that do not involve CPAP"). In "statins that do not work" it leaves out nothing. "Do not exclude reviews", "reviews should not be excluded" and "stroke papers can stay" only permit something: an exclusion may go, but no paper has to be a review or about stroke. The check reads English, German, Spanish, French and Hebrew. It knows no topic and no marker, so it works the same for every term.
 
 **No more than was asked.** "Only since 2020" changes the years and nothing else. Nothing is searched (`scope_unclear`) if the message says nothing of it, and the proposal
 
 - takes out or replaces a topic or an exclusion, or adds further terms to a topic;
 - takes out or changes a limit or a picked filter, or takes out a wish that was noted;
 - picks out a group by a sign, as "ER+ breast cancer" does for "breast cancer";
-- adds a topic to a message that is about nothing but years.
+- adds a topic although every word of the message speaks of something else, as children for "only randomized trials since 2020" or for "papers about sleep";
+- leaves out something that the message does not name, as adults beside the reviews for "exclude reviews";
+- sets years, a study design, an age, notes, an author or a journal that the message does not have. An end of the years is one of them: "since 2020" brings no last year.
 
 A topic goes only if the message names it: each name that came from the user has to be named, and other names for it go along. Starting again ("new search", "clear everything except semaglutide") takes out all but what is asked for in the same breath.
 
 What the message does ask for runs at once: "remove the exclusion of mice", "I meant ER-", "liraglutide instead", "papers before 2020 as well", "new search: papers about insomnia".
 
-**What is in doubt goes back to the user.** The checks of signs, direction and scope compare forms and short lists of words. They know no medicine and not every phrase, so they also refuse changes that are right. The answer therefore brings the refused change along as `proposal`, unless something else stands in its way as well. Beside it stands `change`: which terms papers would have to have, which ones they must not have, and what would leave the search. The panel shows that first. Then the user can run it, for nothing and without another model call.
+**No less than was asked.** "Semaglutide since 2020, no reviews or case reports" sets three conditions. If the search that a proposal leads to lacks one of them, nothing is searched (`direction_unclear`), and the answer names it in the user's words (`missing`, §7). A condition that the search has already need not be proposed again. Compared are:
+
+- **Years, with both ends.** "Since 2020" begins in 2020, "after 2020" in 2021 and "nothing before 2018" in 2018. "Before 2018" ends in 2017, and "from 2020 to 2024" has both ends.
+  - An end that the message does not speak of stays as it was: "since 2020" keeps a last year of 2022. It goes if it no longer fits, as a last year of 2018 does, or if the message replaces the years ("since 2020 instead").
+  - "Also 2023" and "extend it to 2024" add to the years that are there. A year alone ("make it 2015") replaces the only end there is.
+  - Where the words allow two years, both are accepted: "from 2020" may be that year alone or everything since, and "published by 2018" may include 2018 or not. "Last year", "the last five years" and "older than ten years" are counted from the current year.
+  - Years can belong to what is left out. "Exclude reviews and anything before 2018" leaves out all old papers as well. "No reviews before 2018" leaves out only the old reviews, and a search can do that only if it has no other papers. In any other search, every proposal for it is shown first.
+  - A search knows whole years only. "Since March 2020" is named as missing, unless the model has reported it as not applicable.
+- **Study designs** of which the message asks for papers: "only randomized trials", "systematic reviews and meta-analyses". A topic with the same words will do. In the database, a limit to clinical trials finds the randomized ones too, and a limit to reviews the systematic ones. So "clinical trials" may come with or without `randomized_controlled_trial`, "reviews" needs the design `review`, and "reviews, but no systematic reviews" needs an exclusion as well. For "trials" one of the two trial designs is enough.
+- **Each thing that is left out.** It can be done with an exclusion or a limit, by taking the topic away, or with the opposite sign. Of "reviews and case reports", both have to be gone. A limit to randomized trials leaves out case reports by itself. Taking a limit away leaves nothing out: it is enough for "forget the trials", and not for "no trials".
+- **Ages, notes and names.** "In adults", "patients over 65", "with my notes", "by Dr Larsen" and "published in Gut", if nothing in the search stands for them. A name has to begin with a capital.
+- **Orders about the search itself:** "new search" while an old topic stays, "remove all exclusions", "without the year limit", "swap warfarin for apixaban" while warfarin stays.
+
+What is left out, and a year behind a word such as "seit" or "avant", are read in all five languages. The rest is read in English. A study design or an age that the message names in another language is therefore shown first.
+
+*No year is guessed.* A number that counts something ("2000 mg"), says when something else happened ("diagnosed after 2015"), belongs to a name ("NHANES 2005-2010", "the 2015 guidelines") or stands alone ("sleep in 2020") is not taken for a year of publication. A limit made of it is shown first. "Recent papers", "no older papers", "from the 90s" and "sleep in 2020" are shown first without a limit as well, because the message may ask for one.
+
+*Topics are not compared.* A topic may have another name in the search, and telling a good one from a wrong one takes medical knowledge. So nobody notices that one is missing (§13).
+
+**What is in doubt goes back to the user.** These checks compare forms and short lists of words. They know no medicine and not every phrase, so they also refuse changes that are right. The answer therefore brings the refused change along as `proposal`, unless something else stands in its way as well. Beside it stand `change`, which says what papers would have to have, what they must not have and what would leave the search, and `missing`, which says what the message asks for and the change does not do. The panel shows both first. Then the user can run the change as it is, for nothing and without another model call. The service does not fill in what is missing, because nobody would have agreed to that.
 
 **Animal studies.** A wish to leave out animals is always reported as not applicable, whatever change the model made of it. An exclusion of the word "mice" would lose human studies that mention mice, and keep animal studies that do not. It is applied only if the user asks for the words themselves: "exclude papers that mention mice". For the same reason "humans only" and "in humans" are reported too, and do not become a topic "humans". The wish is recognized in English, and in any language if the model answers it with an exclusion of English animal words. An animal that is named in any other way ("since 2020, in mice") has to be in the search or in a question of the model, and is reported if it is in neither.
 
 **Searches that would take too long.** A minus behind a name with a number, such as HER2-, is the one kind of term known to make a search of 10,000 papers exceed the 8 seconds a signed-in user's statement may take (§11). One search may hold at most **8** of them (`ASK_LIMITS.maxMinusNames`). The limit is checked in the message, in the proposal and before every search. Nothing is cut off: the answer is `too_many_minus_names` and lists all of them in `names`, so the user can drop some or search for them separately.
 
-**Never the whole library by accident.** If a proposal would leave nothing to search for, it is refused. Small words in capitals, such as "AN" and "WHO", are compared with their capitals. A name with one capital, such as As, Mg or Met, cannot be compared that way, and as a word it would also find "as", "400 mg" and "was met". If a model calls it an acronym, it is left out beside another name for the same thing, and refused if it stands alone or is the user's own word. An `answered` message lists everything that its change added, removed or altered, and so does every answer with a `proposal` (`change`, §7).
+**Never the whole library by accident.** If a proposal would leave nothing to search for, it is refused. Small words in capitals, such as "AN" and "WHO", are compared with their capitals. A name with one capital, such as As, Mg or Met, cannot be compared that way, and as a word it would also find "as", "400 mg" and "was met". If a model calls it an acronym, it is left out beside another name for the same thing, and refused if it stands alone or is the user's own word. An `answered` message lists everything that its change added, removed or altered, and so does every answer with a `proposal` (`change` and `missing`, §7).
 
 ## 7. Outcomes and errors
 
 | `outcome` | Meaning | What the panel does | Unit |
 |---|---|---|---|
 | `answered` | The search changed and ran. `answer.total` can be 0 | Append `step`, show `change`, `warnings`, `notes` and the papers | counted |
-| `clarification` | The model asks something. `unsupported` can name wishes that cannot be applied as well | Show both, and `change` if there is a `proposal`. "A question" below says how to go on | counted |
-| `unsupported` | A part of the wish has no stored field | Name it, and show with `change` what the rest would do. If the user agrees to go on without it, `run` with `proposal`. Without a `proposal` nothing would be left to search for | counted |
+| `clarification` | The model asks something. `unsupported` can name wishes that cannot be applied as well | Show both, and `change` and `missing` if there is a `proposal`. "A question" below says how to go on | counted |
+| `unsupported` | A part of the wish has no stored field | Name it, and show with `change` and `missing` what the rest would do and what not. If the user agrees to go on without it, `run` with `proposal`. Without a `proposal` nothing would be left to search for | counted |
 | `sign_unclear` | A plus, a minus or a hyphen that may be a sign or punctuation | Offer the `readings`. The choice is a new message. If it has become longer than a message may be, let the user shorten it | none |
 | `preset_question` | A question about presets | Answer it with `explainAsPreset` | none |
-| `not_searched` | The change was not applied: `reason`, with `names` or `filters` | Say why ("Nothing was searched" below). The search stays. With a `proposal`, show `change` and ask. `run` it only if the user wants just that | none or returned |
+| `not_searched` | The change was not applied: `reason`, with `names` or `filters` | Say why ("Nothing was searched" below). The search stays. With a `proposal`, show `change` and `missing`, and ask. `run` it only if the user wants just that | none or returned |
 | `ran`, `not_run` | The same for `run` | Show the page, or say why not | none |
 
 **Nothing was searched.** What the `reason` of `not_searched` and `not_run` means, and what `names` has:
@@ -147,14 +167,16 @@ What the message does ask for runs at once: "remove the exclusion of mice", "I m
 | `reason` | Meaning | `proposal` |
 |---|---|---|
 | `sign_changed` | A sign of the message is missing or turned round in the proposal, or a name has one there that was typed without. `names` has them with the sign | may come along |
-| `direction_unclear` | The proposal asks for `names` although the message leaves them out, or the reverse, or the message does not show which of the two is meant. Without `names`: a limit goes the other way than the message, or the message leaves something out and the proposal does not. `change` has it | may come along |
-| `scope_unclear` | The proposal also takes out, replaces, widens or narrows `names`, of which the message does not speak. Without `names` it is a limit, a filter or a noted wish: `change` has it | may come along |
+| `direction_unclear` | The proposal asks for `names` although the message leaves them out, or the reverse, or the message does not show which of the two is meant. Without `names`: a limit goes the other way or has other years than the message, or the proposal does only a part of it. `change` and `missing` have it | may come along |
+| `scope_unclear` | The proposal also puts in, takes out, replaces, widens or narrows `names`, of which the message does not speak. Without `names` it is a limit, a filter or a noted wish: `change` has it | may come along |
 | `term_unclear` | The sign in `names` can be read in two ways. Ask the user to write the term with the sign right behind the name, or without a sign | never |
 | `too_many_minus_names`, `too_large`, `cannot_be_searched`, `nothing_left`, `filter_unavailable`, `conversation_full` | The search would take too long or be too large, a term cannot be searched, nothing would be left to search for, a picked filter names something that was deleted, or the conversation has 60 steps | never |
 
-With the first three the `proposal` may be the very opposite of what the user wants. So ask, and do not recommend it.
+With the first three the `proposal` may be the very opposite of what the user wants, or only a part of it. So ask, and do not recommend it.
 
 **`proposal`** is a step that can be run and was not applied. Beside it, `change` says what it would do, in three lists: `added`, `removed` and `altered`. A concept has its terms and its `role`: `require` for a topic, `exclude` for what is left out. A limit or a filter has only its `kind`. Its new value is in `current.plan.limits` of `replaySteps([...session.steps, proposal])`. A proposal can also remove topics and picked filters, so show all three lists before the user agrees. It fits only the search it was made for. Put it first and any further step behind it in the same `run`, and withdraw the offer once another step was taken in.
+
+**`missing`** stands beside every `proposal`, also that of a question or of `unsupported`. It has the parts of the message that the proposal does not do, in the user's own words, such as `["since 2020", "case reports"]`. `change` cannot show them: it lists only what would happen. Show them next to it, or the proposal looks like all that was asked for. What stands in `questions` or `unsupported` is not repeated. **An empty list is no promise that nothing is missing** (§6, §13). It is always empty without a `proposal`.
 
 **A question.** The model will see neither its question nor the message again, so what it has understood has to be kept:
 
@@ -271,7 +293,11 @@ Import from `@/lib/askPaperLume`. The types of filters and operations (`LocalLim
    | `other_search` | The search has changed since the request was written. The waiting has ended | Nothing. It cannot happen while point 5 is kept and no old request is sent again after another step |
 
 5. **While `session.pending` is set, begin nothing else.** Lock the input, the filters and the paging. A second request takes the place of the first, whose answer is then ignored although its unit is used. If the user does not want to wait, `cancel(session)`, and say that the unit may stay used. The next message is refused (`another_request_running`) until the cancelled one has ended on the server. If no answer comes at all, pass `null` to `receive`.
-6. **A change in doubt is a question.** For `sign_changed`, `direction_unclear` and `scope_unclear`, show what papers would have to have, what they must not have and what would leave the search (`change`, §7), and then ask. The button must not look like the normal way on. For `term_unclear` there is no button: the term has to be written again.
+6. **A change in doubt is a question.** For `sign_changed`, `direction_unclear` and `scope_unclear`, show what papers would have to have, what they must not have and what would leave the search (`change`, §7), and then ask.
+   - Show each limit with its values, such as "published from 2015 to 2018", and not only that there is one. `change` has just its `kind` (§7).
+   - If `missing` has entries, say so beside the change: "Not part of this search: since 2020, case reports". The same holds for a `proposal` that comes with a question or with `unsupported`. Never show a proposal as what the user asked for.
+   - The button must not look like the normal way on. Beside it, let the user change the message and send it again. That is a new message.
+   - For `term_unclear` there is no button: the term has to be written again.
 7. `runRequest(session, { add, limit, offset })` does everything else, without a model: paging, `{ kind: "set_filter", limit }`, `{ kind: "clear_filter", filter }`, `{ kind: "restore", revision }` and an agreed `proposal`. To change a topic, the years or anything else that was typed, the panel adds a step of its own with one or more operations: `editStep(session, [{ op: "remove_limit", kind: "years" }])`. Such a step is written for the search right before it, so if others go before it in the same `run`, such as a `proposal`, pass them as the third argument.
 8. `session.state` is the current search with the picked filters. The service never repeats their values.
 9. `explainAsPreset(session.state, groups, presets)` answers a preset question in the browser. It returns what a preset keeps, changes and loses, the caveats, and up to five related presets. "The same filters" is not "the same papers": show the caveats ([ask-paperlume-search.md](ask-paperlume-search.md) §9). It always compares with the current search. "Do I have a preset about semaglutide?" asked during a search about sleep finds presets about sleep, so say what was compared, and before the first search show the list of presets instead. Saving stays the user's own click in the existing dialog.
@@ -285,7 +311,8 @@ Import from `@/lib/askPaperLume`. The types of filters and operations (`LocalLim
 - it names this request and this revision. A few errors can come before the service has read the request, such as `unauthenticated`. They may leave out both;
 - it can answer this action, and the page, the ids, the filters, the model and the level are those that were asked for;
 - the papers and numbers fit together (`readSearchAnswer`);
-- the search, the `change` and the notes are exactly those that the browser works out itself from the steps.
+- the search, the `change` and the notes are exactly those that the browser works out itself from the steps;
+- `missing` is a list of words, and empty without a `proposal`. The browser has no second opinion about its content.
 
 So a fault in the service cannot show a search that was not made. It also means that page and service have to agree on these rules (§15).
 
@@ -298,7 +325,7 @@ So a fault in the service cannot show a search that was not made. It also means 
 | One message | 1,000 characters |
 | One conversation | 60 steps |
 | One request | 256 KB |
-| Sent to a provider | instructions of about 7,600 characters, the format of the answer, the message, and a search that its own bounds keep small ([ask-paperlume-search.md](ask-paperlume-search.md) §7) |
+| Sent to a provider | instructions of about 7,700 characters, the format of the answer, the message, and a search that its own bounds keep small ([ask-paperlume-search.md](ask-paperlume-search.md) §7) |
 | Answer of a model | 8,192 tokens with its reasoning; for Gemini 4 models 32,768, or 65,536 from `high` upwards, as for Suggest |
 | Provider calls per message | 1. No retry, no second model |
 | Provider call | 60 seconds; Google 90 |
@@ -325,7 +352,7 @@ In a mixed library of 10,000 papers, where one abstract in twenty is that one, 8
 
 So 8 names keep even the bad library inside the 8 seconds. That is no guarantee for a larger one: 40 terms on 15,000 of these papers were ended, and the service answered `search_timed_out` after 8.05 seconds, without a charge and without a change to the search. When the caller hangs up first, PostgreSQL still works on the statement until its own limit: a search given up after 2 seconds was running after 5 and gone after 9.
 
-**How long the checks of §6 take.** For an ordinary message about 0.1 seconds on the same computer, and 0.7 in the worst message found: 1,000 characters full of signs, answered with 40 terms. Supabase gives a worker 2 seconds of computing time in all, without the time it waits.
+**How long the checks of §6 take.** For an ordinary message about 0.2 seconds on the same computer, and 1 second in the worst message found: 1,000 characters full of signs, answered with 40 terms. That is the first message of a worker, which has to prepare the word patterns. Later ones take a few milliseconds, and about 0.1 seconds. Supabase gives a worker 2 seconds of computing time in all, without the time it waits.
 
 These limits protect the service. An approved account can also call `search_library_structured` directly, and there only PostgreSQL's 8 seconds hold.
 
@@ -340,7 +367,7 @@ What the hosting platform itself records about a request was not checked.
 ## 13. What is not known yet
 
 - **How good real models are at this.** No provider was called. The instruction was written from the rules of the search, and its answers in all tests were written by hand.
-- **How long a real message takes,** and what it costs. The instruction is about 7,600 characters long and is sent every time.
+- **How long a real message takes,** and what it costs. The instruction is about 7,700 characters long and is sent every time.
 - **The hosted function:** start-up, time limits, and whether it always finishes a request after the browser has gone. In the local Edge runtime it did: a browser gave up during the provider call, and the message was still ended and counted.
 - **How often the checks of §6 stand in the way of a real model.** Where they are too strict, the answer says what is in doubt, the unit goes back, and the user can look at the change and run it all the same:
   - a term says a sign in words that no list here knows: "JAK2 V617F" beside "JAK2+", "ROS1 fusion" beside "ROS1+", "PLWH" beside "HIV+", "pN1" beside "pN+", or only "HBsAg" for "Hep B positive";
@@ -348,11 +375,19 @@ What the hosting platform itself records about a request was not checked.
   - the user gives up a topic with a sign for a new one, and says so in another language than English;
   - a choice is written as a list without an "or", and a term stands for one of the others: "HIV+, transplant and lymphoma patients", "HIV+/AIDS patients";
   - the word belongs to something further behind: "COVID-19 negative psychological impact";
-  - something is left out or given up in words that no list here knows, or in a language other than the five;
-  - the model answers with another word than the user: "vegan diet" for "a diet without animal products";
+  - something is left out or given up in words that no list here knows ("can we lose the yoga papers?", "sleep apnea beyond CPAP", "take reviews off the exclusion list"), or in a language other than the five;
+  - what is left out has an abbreviation in brackets or a semicolon: "exclude obstructive sleep apnea (OSA)", "exclude editorials; letters";
+  - what is left out has only another name in the proposal: "myocardial infarction" for "no heart attacks", "vegan diet" for "a diet without animal products". Nobody here can tell a good name from a wrong one;
+  - the model answers "no reviews" with a list of all other study designs;
+  - years are written in another way ("since '17", "year > 2010", "at most 5 years old"), stand alone ("sleep in 2020") or have no number ("recent papers", "the last few years");
+  - a study design has only its letters ("SRs and MAs"), or a design, an age, an order or a span is named in another language than English ("letzte fünf Jahre");
+  - only one end of the years is to go: "the start year doesn't matter, just keep the end at 2018";
+  - a word points back: "exercise is already covered, so please leave that out", "published after that year";
   - "liraglutide instead" while the search has two topics, "now papers about sleep" or "the same search for tirzepatide", if the model takes out the old topics;
   - a topic that is asked for right behind one that is left out: "obesity without diabetes and semaglutide";
   - a "not" or a "no" that leaves nothing out: "no difference between ER+ and ER- tumours", "statins do not prevent strokes".
+
+  "The last five years" are counted from the current year, but nobody tells the model which year that is. If it takes another one, its years are shown first.
 
   A model may also join two names by a plus, as in "nivolumab + ipilimumab". Such a term can be read in two ways, so it is refused without an offer (`term_unclear`).
 
@@ -370,13 +405,16 @@ What the hosting platform itself records about a request was not checked.
   - a "positive" or "negative" that stands freely in the message allows that sign for every name in it: "HER2 breast cancer with negative margins" may be answered with HER2-negative;
   - once a second choice is offered, another name for what has the sign: "breast neoplasms" in "HER2+ breast cancer or gastric cancer";
   - other names of the model beside a sign in words: "nonlesional" beside "MRI-negative" is accepted, and so would be a wrong one. "HIV-related" passes for HIV+.
-- **Changes of direction and scope that are missed.** They run at once, and only `change` shows them:
-  - the model turns both sides round and uses other words than the message for both;
-  - something is left out in words that no list here knows: for "breast cancer minus ER+" or "I already have enough on ER+", a search that asks for ER+ runs;
-  - the message leaves out two things, and the model one of them, or the model leaves out a further one that nobody spoke of;
-  - an exclusion that the proposal drops, if the message has only a plain "not" for it, as in "sleep, not insomnia". It may say something else, as in "statins do not work";
-  - a further topic that nobody asked for, if the message is about more than years;
-  - a wrong value on the right side: "since 2020" may become "since 2015". And "exclude reviews" may also lift a limit on study designs, because it speaks of them.
+- **Changes that are wrong and run at once.** Only `change` shows them:
+  - a topic that is missing, another one in its place, or one too many, if the message has a word that it could stand for: hip fracture alone for "hip fracture rehabilitation since 2011", inflammatory bowel disease for "probiotics in IBS". In the tests this was the largest group;
+  - the same for a term beside others: "adults" as another name inside the exclusion of reviews, for "exclude reviews";
+  - half of a switch: for "replace ibuprofen with naproxen" only ibuprofen goes, for "insulin should be required, not excluded" only the exclusion;
+  - something is left out in words that no list here knows: for "I already have enough on ER+", "can we lose the yoga papers?", "sleep apnea beyond CPAP" or "sleep apnea -CPAP", a search that asks for it runs;
+  - an exclusion that the proposal drops, if the message has only a plain "not" without a comma for it ("sleep not insomnia"), says it of people ("who are not obese"), or has it behind a semicolon ("exclude editorials; letters");
+  - an exclusion that is wider than the message: sleep for "exclude sleep apnea". In "exclude insomnia patients" the second word says nothing more, and no list here can tell the two apart;
+  - a study design that is dropped, if its name could also be a word on the way: "we may only cite meta-analyses or guidelines here";
+  - an author in small letters behind "by", or a journal behind a plain "in" ("by Smith in Diabetes Care"), that is dropped;
+  - a name that has a word for leaving out in it, taken apart: "migraine without aura" as migraine without the word aura.
 - **Short names that a model calls words.** The instruction asks it to leave out "Mg" for magnesium, but if it writes the name as a word, every paper with a dose in mg is found. Only words that are too common to look for, such as "as", are refused by the database.
 - **Only common animals are known:** mice, rats, other rodents, hamsters, ferrets, pigs, sheep, dogs, rabbits, monkeys and other primates, and zebrafish. Cats, horses or cattle can be left out by their names, with the loss of human studies that §6 describes. And "children growing up without dogs" is taken for a wish to leave out dogs.
 - **Wishes about animals and presets, and words such as "only", are recognized in English.** In other languages only the instruction covers them, and the check of the model's own exclusions (§6). In any language, a forgotten animal goes unnoticed if another animal is in the search already.
@@ -392,7 +430,7 @@ What the hosting platform itself records about a request was not checked.
 
 | What | How |
 |---|---|
-| Contract, replay, signs, direction and scope, proposals, routing, handler, lost and late calls, provider payloads, and in the browser the reader and the conversation | `npx vitest run supabase/functions/ask-paperlume supabase/functions/_shared/askPaperLume src/lib/askPaperLume` |
+| Contract, replay, signs, direction, scope, years and missing parts, proposals, routing, handler, lost and late calls, provider payloads, and in the browser the reader and the conversation | `npx vitest run supabase/functions/ask-paperlume supabase/functions/_shared/askPaperLume src/lib/askPaperLume` |
 | Their types | `npm run typecheck:suggest-tests` |
 | The table and its three functions (suite 042), grants, account deletion, the upgrade of a database in use, and the service on a real database | `npm run test:db:local` |
 | Only the service on a running local stack, in about 20 seconds | `node scripts/ask-paperlume/check-service.mjs` (`--write` renews `examples.json`) |
@@ -411,6 +449,6 @@ Order: apply the migration ([deployment.md](deployment.md) §6.29), deploy the f
 - `GEMINI_MODEL` names a model that the catalog lists as enabled (§5).
 - A first real message shows that a model follows the instruction.
 
-**Page and service go together.** The browser works out the search, the `change` and the notes itself and takes only an answer that says the same (§10). Whoever changes one of these rules, or a list in the contract, gives `ASK_VERSION` a new number. An open page then says that it has to be reloaded. Without a new number it can only say that something went wrong.
+**Page and service go together.** The browser works out the search, the `change` and the notes itself and takes only an answer that says the same (§10). Whoever changes one of these rules, or a list in the contract, gives `ASK_VERSION` a new number. An open page then says that it has to be reloaded. Without a new number it can only say that something went wrong. Version 2 brought `missing`: a page of version 1 would not have shown what a proposal leaves undone. Version 1 was never deployed.
 
 To withdraw: remove the panel if there is one, then delete the function. The table can stay: it empties itself only while messages are sent, so delete its rows, or drop it and its three functions with a new migration. That has to come before a withdrawal of the search ([deployment.md](deployment.md) §6.28), because `claim_assistant_request()` and `start_assistant_request()` ask `can_use_assistant_pilot()`.

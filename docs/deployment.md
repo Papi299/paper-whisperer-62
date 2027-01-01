@@ -2610,9 +2610,9 @@ The table above shows every endpoint is safe beside the V1 frontend, which never
 **Check without a model and without a unit:**
 
 1. `OPTIONS` returns 200 with the CORS headers, `GET` 405, and `POST` without a token 401.
-2. As an account that is neither owner nor tester, `{"version":1,"action":"options","selection":{"model":null,"reasoning":null}}` returns 403 `not_enabled`.
+2. As an account that is neither owner nor tester, `{"version":2,"action":"options","selection":{"model":null,"reasoning":null}}` returns 403 `not_enabled`.
 3. As the owner, the same body returns 200, the models of the catalog and a disclosure of the default model.
-4. As the owner, `{"version":1,"action":"run","base_revision":1,"steps":[…],"page":{"limit":1,"offset":0},"with_ids":false}` with one step that sets a range of years returns the count that the dashboard shows for them.
+4. As the owner, `{"version":2,"action":"run","base_revision":1,"steps":[…],"page":{"limit":1,"offset":0},"with_ids":false}` with one step that sets a range of years returns the count that the dashboard shows for them.
 
 **The first message to a real model** is a paid provider request. It needs its own authorization, the owner's decisions of [owner-decisions.md](owner-decisions.md) §2.5, and a look at the usage row and the counter afterwards.
 
