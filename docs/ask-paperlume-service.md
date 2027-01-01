@@ -384,7 +384,7 @@ What the hosting platform itself records about a request was not checked.
   - what is left out has an abbreviation in brackets or a semicolon: "exclude obstructive sleep apnea (OSA)", "exclude editorials; letters";
   - what is left out has only another name in the proposal: "myocardial infarction" for "no heart attacks", "vegan diet" for "a diet without animal products". Nobody here can tell a good name from a wrong one;
   - the model answers "no reviews" with a list of all other study designs;
-  - years are written in another way ("since '17", "year > 2010", "at most 5 years old", "2016 at the earliest", "go back further, to 2008", "no need to stop at 2018", "2017 to 2025 sounds better"), stand alone ("sleep in 2020") or have no number ("recent papers", "the last few years", "also newer papers", "older papers can be included");
+  - years are written in another way ("since '17", "year > 2010", "at most 5 years old", "2016 at the earliest", "no need to stop at 2018", "2017 to 2025 sounds better", and "go back further, to 2008" if the search also has a last year), stand alone ("sleep in 2020") or have no number ("recent papers", "the last few years", "also newer papers", "older papers can be included");
   - "since 2010" is meant to take away a last year that is there. It does not say so, and the last year stays (§6);
   - a study design has only its letters ("SRs and MAs"), or a design, an age, an order or a span is named in another language than English ("letzte fünf Jahre");
   - a word points back: "exercise is already covered, so please leave that out", "published after that year", "exclude the papers on surgery and those on cancer", "in 2022, that year only";
@@ -394,7 +394,7 @@ What the hosting platform itself records about a request was not checked.
   - a year is corrected without a word for what it is ("sorry, meant 2018 not 2008"), or a restriction is denied before there is one ("no restriction on the study type: everything about varenicline");
   - "liraglutide instead" while the search has two topics, "now papers about sleep" or "the same search for tirzepatide", if the model takes out the old topics;
   - something is asked for right behind what goes: "obesity without diabetes and semaglutide", "no stroke, papers by Smith", "stroke instead of obesity, all ages";
-  - a limit is lifted or widened in words that no list here knows: "with or without my notes", "papers by anyone", "any kind of paper will do", "also children" beside a limit to adults, "clear the filters but keep the years";
+  - a limit is lifted or widened in words that no list here knows: "with or without my notes", "papers by anyone", "drop the study type bit", "also children" beside a limit to adults, "clear the filters but keep the years";
   - a "not" or a "no" that leaves nothing out: "no difference between ER+ and ER- tumours", "statins do not prevent strokes";
   - a name with a sign is only permitted, and the search does without it: "papers on lymphoma, CD30+ is fine too";
   - a sentence can be read in two ways. "Until 2012 and statins should be excluded" may leave out both, so a search that ends in 2012 and leaves out statins is shown first.
