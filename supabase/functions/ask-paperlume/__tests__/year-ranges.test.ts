@@ -13,6 +13,8 @@ import { readProposal } from "../proposal.ts";
 import { requires, words, type Row } from "./support.ts";
 
 type Ends = readonly [from: number | null, to: number | null];
+/** A message, the years of the search, the closest range that one limit can be, and what stays open. */
+type Waits = [message: string, before: Ends | null, closest: Ends, missing: readonly string[]];
 const THIS_YEAR = 2027;
 /** No limit to the years. */
 const ALL_YEARS: Ends = [null, null];
@@ -73,6 +75,18 @@ describe("years that are added", () => {
     ["2021, as well", OLD, [2010, 2021]],
     ["just add 2021 to 2027", OLD, [2010, 2027]],
     ["also earlier years, 2005 to 2009", OLD, [2005, 2020]],
+    // A comma or a colon stands between the order and the years.
+    ["add another period, 2021 to 2025", OLD, [2010, 2025]],
+    ["add another period: 2018 to 2025", OLD, [2010, 2025]],
+    ["Please add a second period, 2005 to 2009.", OLD, [2005, 2020]],
+    ["add another period, 2012 to 2014", OLD, OLD],
+    ["add another date range, the last ten years", OLD, [2010, 2027]],
+    ["add three more years, 2021 to 2023", OLD, [2010, 2023]],
+    ["include 2 more years: 2021-2022", OLD, [2010, 2022]],
+    ["add three years, 2021 to 2023", OLD, [2010, 2023]],
+    ["add an earlier period, 2005 to 2009", OLD, [2005, 2020]],
+    ["add another period, since 2021", OLD, [2010, null]],
+    ["add another period, 2005 to 2009", [2010, null], [2005, null]],
     // One has all of the other.
     ["also 2005 to 2025", OLD, [2005, 2025]],
     ["extend the years from 2005 to 2025", OLD, [2005, 2025]],
@@ -112,6 +126,37 @@ describe("years that are added", () => {
     ["also just 2023 to 2027", OLD, [2023, 2027]],
     ["and 2023 to 2027 only", OLD, [2023, 2027]],
     ["the last five years instead", OLD, [2023, 2027]],
+    ["another period instead, 2023 to 2025", OLD, [2023, 2025]],
+    ["add another period instead, 2023 to 2025", OLD, [2023, 2025]],
+    ["add another period, 2023 to 2025 instead", OLD, [2023, 2025]],
+    ["change the period, 2023 to 2025", OLD, [2023, 2025]],
+    ["don't add another period, change it to 2023 to 2025", OLD, [2023, 2025]],
+    ["add another period, change it to 2018 to 2025", OLD, [2018, 2025]],
+    // No order for more years: a filter, a topic that becomes wider, and one that is refused, asked about or taken back.
+    ["add a date filter, 2018 to 2025", OLD, [2018, 2025]],
+    ["add a date range: 2018 to 2025", OLD, [2018, 2025]],
+    ["broaden the topic, 2018 to 2025", OLD, [2018, 2025]],
+    ["I want a wider range, 2018 to 2025", OLD, [2018, 2025]],
+    ["I want a new date range, 2018 to 2025", OLD, [2018, 2025]],
+    ["change the years to 2018-2025 and broaden the topic", OLD, [2018, 2025]],
+    ["I don't want to add another period, use 2018 to 2025", OLD, [2018, 2025]],
+    ["no need to add another period, use 2018 to 2025", OLD, [2018, 2025]],
+    ["never add another period, use 2018 to 2025", OLD, [2018, 2025]],
+    ["rather than add another period, use 2018 to 2025", OLD, [2018, 2025]],
+    ["Why did you add another period? I want 2018 to 2025", OLD, [2018, 2025]],
+    ["add another period, 2018 to 2025, instead of 2010 to 2020", OLD, [2018, 2025]],
+    ["add another period, 2018 to 2025, replacing the old one", OLD, [2018, 2025]],
+    ["add another period, 2018 to 2025, rather than 2010 to 2020", OLD, [2018, 2025]],
+    ["add another period, 2018 to 2025, not 2010 to 2020", OLD, [2018, 2025]],
+    ["add another period, 2018 to 2025, and remove the old one", OLD, [2018, 2025]],
+    ["drop 2010-2020, add a new period: 2023 to 2025", OLD, [2023, 2025]],
+    ["also use another period, 2018 to 2025", OLD, [2018, 2025]],
+    ["also switch to another period, 2018 to 2025", OLD, [2018, 2025]],
+    ["also change to another period, 2018 to 2025", OLD, [2018, 2025]],
+    ["forget the old period, add a new period: 2018 to 2025", OLD, [2018, 2025]],
+    ["reset the dates, add a new date range, 2018 to 2025", OLD, [2018, 2025]],
+    ["clear the years, add a new date range, 2018 to 2025", OLD, [2018, 2025]],
+    ["scrap the period, add a new period: 2018 to 2025", OLD, [2018, 2025]],
     ["and 2015 to 2018", OLD, [2015, 2018]],
     ["in addition 2015 to 2018", OLD, [2015, 2018]],
     ["only include papers since 2015", OLD, [2015, 2020]],
@@ -149,7 +194,7 @@ describe("years that are added", () => {
     expect(running("also papers on climate change to 2024", OLD)).toEqual([]);
   });
 
-  it.each<[message: string, before: Ends | null, closest: Ends, missing: readonly string[]]>([
+  it.each<Waits>([
     // One year lies between, or more.
     ["also 2022 to 2027", OLD, [2010, 2027], ["2022 to 2027"]],
     ["also 2023 to 2027", OLD, [2010, 2027], ["2023 to 2027"]],
@@ -183,6 +228,27 @@ describe("years that are added", () => {
     ["2023 to 2027, as well please", OLD, [2010, 2027], ["2023 to 2027"]],
     ["just add the last five years", OLD, [2010, 2027], ["last five years"]],
     ["I'd just like the last five years as well", OLD, [2010, 2027], ["last five years"]],
+    ["add another period, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["add another period, 2005 to 2008", OLD, [2005, 2020], ["2005 to 2008"]],
+    ["can you add another time period: 2023-2025?", OLD, [2010, 2025], ["2023-2025"]],
+    ["add one more range, the last five years", OLD, [2010, 2027], ["last five years"]],
+    ["include another period, since 2023", OLD, [2010, null], ["since 2023"]],
+    ["add three more years, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["add another period, please, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["add another period, if possible, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["add another period, I mean 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["one more change: add another period, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["add another period, i.e. 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["add another period for sleep, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["add another set of years, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["don't forget to add another period, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["I'd like to add another period, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["let's add an additional period to the search: 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ["I want another period as well, 2023 to 2025", OLD, [2010, 2025], ["2023 to 2025"]],
+    ...[".", ";", "!", "?", "\n"].map((sign): Waits => [`add another period${sign} 2023 to 2025`, OLD, [2010, 2025], ["2023 to 2025"]]),
+    // Each word that calls it one more, and each one for a period.
+    ...["another", "a second", "a third", "an additional", "an extra", "a further", "a separate", "a new", "a later", "one more"].map((more): Waits => [`add ${more} period, 2023 to 2025`, OLD, [2010, 2025], ["2023 to 2025"]]),
+    ...["more years", "more dates", "another range", "another date range", "another year range", "two more periods", "another time frame", "another timeframe", "another span", "another window", "another interval", "another publication date range"].map((more): Waits => [`add ${more}, 2023 to 2025`, OLD, [2010, 2025], ["2023 to 2025"]]),
     // The same with an open end.
     ["also since 2022", OLD, [2010, null], ["since 2022"]],
     ["also papers since last year", OLD, [2010, null], ["since last year"]],
@@ -212,6 +278,52 @@ describe("years that are added", () => {
     ["sleep 2015 to 2018 and also 2020", null, [2015, 2018], ["2020"]],
     ["sleep 2015, 2017 to 2019", null, [2017, 2019], ["2015"]],
     ["sleep in 2018 and since 2020", null, [2020, null], ["2018"]],
+    // A "plus" between them is an "and". It used to make a title of the first one.
+    ["2010-2020 plus 2023-2025", OLD, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["2023-2025 plus 2010-2020", OLD, [2010, 2025], ["2023-2025", "2010-2020"]],
+    ["sleep 2010-2020 plus 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep 2023 to 2025 plus 2010 to 2020", null, [2010, 2025], ["2023 to 2025", "2010 to 2020"]],
+    ["sleep 2010-2020 plus papers from 2023 to 2025", null, [2010, 2025], ["2010-2020", "from 2023 to 2025"]],
+    ["sleep 2010-2020 plus the last five years", null, [2010, 2027], ["2010-2020", "last five years"]],
+    ["sleep 2010-2020 plus since 2023", null, [2010, null], ["2010-2020", "since 2023"]],
+    ["sleep 2010-2020 plus newer papers from 2023 to 2025", null, [2010, 2025], ["2010-2020", "from 2023 to 2025"]],
+    ["sleep from 2010 to 2020 plus 2023 to 2025", null, [2010, 2025], ["from 2010 to 2020", "2023 to 2025"]],
+    ["sleep 2010-2020 plus another period, 2023 to 2025", null, [2010, 2025], ["2010-2020", "2023 to 2025"]],
+    ["sleep 2010-2020 plus\n2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep 2010-2020\nplus papers from 2023 to 2025", null, [2010, 2025], ["2010-2020", "from 2023 to 2025"]],
+    ["sleep 2010-2020 plus\npapers from 2023 to 2025", null, [2010, 2025], ["2010-2020", "from 2023 to 2025"]],
+    ["sleep 2010-2020, plus papers from 2023 to 2025", null, [2010, 2025], ["2010-2020", "from 2023 to 2025"]],
+    ["sleep 2018 plus 2023-2025", null, [2018, 2025], ["2018", "2023-2025"]],
+    ["sleep papers from 2018 plus 2023-2025", null, [2018, 2025], ["2023-2025"]],
+    ["sleep 2010-2012 plus 2015-2017 plus 2020-2022", null, [2010, 2022], ["2010-2012", "2015-2017", "2020-2022"]],
+    // One range would do for these, as it would beside an "and". It is shown first.
+    ["sleep 2010-2020 plus 2021-2025", null, [2010, 2025], ["2010-2020", "2021-2025"]],
+    ["sleep 2010-2020 plus 2018-2025", null, [2010, 2025], ["2010-2020", "2018-2025"]],
+    // Nor is one of two a title behind a name in capitals, or in front of a topic. An "AND" is no such name.
+    ["sleep in COPD 2010-2020 plus 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 and 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 or 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 & 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 + 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020, and 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 and also 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020, also 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020\nand 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 and\n2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 AND 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 OR 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 and the years 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep in COPD 2010-2020 plus the last five years", null, [2010, 2027], ["2010-2020", "last five years"]],
+    ["sleep in COPD 2010-2020, plus papers from 2023 to 2025", null, [2010, 2025], ["2010-2020", "from 2023 to 2025"]],
+    ["sleep in COPD 2010-2020\nplus papers from 2023 to 2025", null, [2010, 2025], ["2010-2020", "from 2023 to 2025"]],
+    ["sleep 2010-2020 and the year 2023", null, [2010, 2023], ["2010-2020", "2023"]],
+    ["sleep 2010-2020 AND 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep 2010-2020 PLUS 2023-2025", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["2010-2020 and 2023-2025 sleep papers", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["2010-2020 plus 2023-2025 sleep papers", null, [2010, 2025], ["2010-2020", "2023-2025"]],
+    ["sleep from 2010 to 2020 plus 2023 to 2025 worldwide", null, [2010, 2025], ["from 2010 to 2020", "2023 to 2025"]],
+    // Nobody can tell what years these are.
+    ["sleep 2010-2020 plus 2025-2023", null, [2010, 2025], ["2010-2020", "2025-2023"]],
   ])("wait for the user when other years lie between: %s", (message, before, closest, missing) => {
     // Not the range around both, not one of them alone, and no part of it.
     expect([message, before, running(message, before, closest)]).toEqual([message, before, []]);
@@ -347,6 +459,63 @@ describe("a number beside the years", () => {
     ["do not exclude 2015, sleep since 2010", SLEEP],
   ])("is no year that is left out when it belongs to something else: %s", (message, topics) => {
     expect([message, running(message, null, ALL_YEARS, topics)]).toEqual([message, [show([2010, null])]]);
+  });
+});
+
+describe("a plus or a topic beside the years", () => {
+  const and = (...texts: string[]): Row => ({ add_concepts: [requires("sleep"), requires(...texts)] });
+  it.each<[message: string, topics: Row, right: Ends]>([
+    // It joins two topics, or is the sign of a name or a word of one.
+    ["sleep plus apnea 2010-2020", and("apnea"), OLD],
+    ["sleep in ER+ breast cancer 2010-2020", and("ER+ breast cancer"), OLD],
+    ["sleep in HER2+ 2010-2020", and("HER2+"), OLD],
+    ["sleep since 2022 in the PLUS 2010-2020 trial", and("PLUS"), [2022, null]],
+    // It belongs to a title, and so do the years before it.
+    ["sleep since 2022, the 2010-2015 PLUS study", and("PLUS"), [2022, null]],
+    ["sleep, the 2010-2015 PLUS study since 2018", and("PLUS"), [2018, null]],
+    ["the 2010-2015 PLUS study on sleep since 2018", and("PLUS"), [2018, null]],
+    ["sleep since 2022, 2010-2020 plus 2021 update", and("update"), [2022, null]],
+    ["sleep since 2022, the 2010-2020 plus guidelines", and("guidelines"), [2022, null]],
+    ["sleep since 2022 in the Medicare 2010-2020 Plus cohort", and("Medicare Plus"), [2022, null]],
+    ["sleep since 2022, the 2010-2020 plus 2021 update", and("update"), [2022, null]],
+    ["sleep 2018-2025 and 2015 ACC/AHA guidelines", and("ACC/AHA guidelines"), [2018, 2025]],
+    // A survey has years of its own, and the papers have others.
+    ["sleep in NHANES 2005-2010 and since 2020", and("NHANES"), [2020, null]],
+  ])("takes a plus that belongs to something else for no second period: %s", (message, topics, right) => {
+    expect([message, running(message, null, ALL_YEARS, topics)]).toEqual([message, [show(right)]]);
+  });
+
+  it.each<[message: string, topics: Row]>([
+    ["sleep in ER+ breast cancer 2010-2020 plus 2023-2025", and("ER+ breast cancer")],
+    ["sleep in HER2+ 2010-2020 plus 2023-2025", and("HER2+")],
+    ["sleep plus apnea 2010-2020 plus 2023-2025", and("apnea")],
+    ["sleep 2010-2020 plus apnea 2023-2025", and("apnea")],
+  ])("sees two periods beside such a name as well: %s", (message, topics) => {
+    expect([message, running(message, null, ALL_YEARS, topics)]).toEqual([message, []]);
+  });
+
+  it("lets none of two periods run alone if both look like titles", () => {
+    // An answer without years does run. Nobody notices there that they are missing (§13 of the service document).
+    expect(running("sleep AND COPD 2010-2020 papers and 2023-2025", null, ALL_YEARS, and("COPD"))).toEqual([show(ALL_YEARS)]);
+  });
+
+  it.each(["add apnea and another period, 2023 to 2025", "add another period and apnea, 2023 to 2025"])("waits for the user when an order adds a topic and a period: %s", (message) => {
+    const state = search(SLEEP, limitedTo(OLD));
+    const ranges: readonly Ends[] = [OLD, [2010, 2025], [2023, 2025], [2023, null], [2021, 2025]];
+    expect([message, ranges.filter((range) => judgeAnswer(message, state, JSON.stringify({ add_concepts: [requires("apnea")], ...limitedTo(range) }), THIS_YEAR).kind === "change").map(show)]).toEqual([message, []]);
+  });
+
+  it.each<[message: string, topic: string]>([
+    ["add apnea, 2023 to 2025", "apnea"],
+    ["I'd like to add apnea: 2023 to 2025", "apnea"],
+    ["add the incubation period, 2023 to 2025", "incubation period"],
+    ["add more range of motion studies, 2023 to 2025", "range of motion"],
+    ["also papers on apnea, 2023 to 2025", "apnea"],
+    ["add apnea, 2023 to 2025 instead", "apnea"],
+  ])("replaces the years beside a topic that is added: %s", (message, added) => {
+    const state = search(SLEEP, limitedTo(OLD));
+    const ranges: readonly Ends[] = [OLD, [2010, 2025], [2023, 2025], [2023, null], [2021, 2025]];
+    expect([message, ranges.filter((range) => judgeAnswer(message, state, JSON.stringify({ add_concepts: [requires(added)], ...limitedTo(range) }), THIS_YEAR).kind === "change").map(show)]).toEqual([message, [show([2023, 2025])]]);
   });
 });
 

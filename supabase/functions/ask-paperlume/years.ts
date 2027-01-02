@@ -175,7 +175,8 @@ const FORMS: readonly Form[] = [
   { pattern: whole(`between${START_OF} ${THE}${DATE}${YEAR} and${END_OF} (?:${THIS_OR_LAST}|${NOW})`), dates: [0, 2], read: upTo },
   { pattern: whole(`(?:${FROM}|between|during|in|von|zwischen|de|entre|${SINCE}) ${THE}${DATE}${YEAR}${TO}${THE}${DATE}${YEAR}${COUNTED}`), dates: [0, 2], read: ([, from, , to]) => between(from!, to!) },
   { pattern: whole(`(?:between|zwischen|entre)${START_OF} ${THE}${DATE}${YEAR} (?:and|und|y|et)${END_OF} ${THE}${DATE}${YEAR}${COUNTED}`), dates: [0, 2], read: ([, from, , to]) => between(from!, to!) },
-  { pattern: whole(`${DATE}${YEAR}${TO}${THE}${DATE}${YEAR}${COUNTED}`), dates: [0, 2], standsAlone: "on both sides", read: ([, from, , to]) => between(from!, to!) },
+  // No limit runs from 2025 to 2023.
+  { pattern: whole(`${DATE}${YEAR}${TO}${THE}${DATE}${YEAR}${COUNTED}`), dates: [0, 2], standsAlone: "on both sides", read: ([, from, , to]) => between(from!, to!) ?? { from: [], to: [] } },
   // "2015, 2016 and 2017", or "the 1980s and 1990s". No limit has 2015 and 2018 alone.
   {
     pattern: whole(`((?:${ANY_YEAR}, )*${ANY_YEAR},? (?:and|or) ${ANY_YEAR})${COUNTED}`),
@@ -236,6 +237,10 @@ function openEnd(end: string): string {
 }
 /** They may follow a year that is asked for, and begin no title: "tirzepatide 2022-2024 RCTs", "2017 to 2025 instead". */
 const AFTER_YEARS = /^(?:rcts?|reviews?|instead|again|inclusive|would|should|will|could|is|are)$/;
+/** All that stands between two periods, or between a year and a period. A line break is a mark here. */
+const JOINS = /^,?[ \ue004](?:(?:and|or|plus|[&+])(?: also)?|also)[ \ue004](?:(?:the )?years? )?$/;
+/** So goes a list on behind a period, and maybe with another one right there. "The 2010-2020 plus 2021 update" has a single year. */
+const GOES_ON = new RegExp(`^,?[ \ue004]plus[ \ue004](${YEAR}${TO}\\d)?`, "u");
 /** The year is of something else: of a diagnosis, a treatment, or the data. "Trials conducted since 2020" may mean the papers. */
 const OF_SOMETHING_ELSE = new RegExp(
   `(?<![\\p{L}\\p{Nd}])(?:(?:born|diagnos\\p{L}+|treated|enrol\\p{L}+|recruit\\p{L}+|followed|admitted|hospitali[sz]\\p{L}+|operated|collected|(?<!(?:${PAPERS}) )(?:conducted|performed))(?: [^ ,.;\ue004]+){0,4}|data|cohorts?) $`,
@@ -273,6 +278,7 @@ function leftOut({ from, to }: Pick<AskedYears, "from" | "to">, isUntilNow: bool
  */
 export function readYears(text: string, sideOf: (at: Span, isLastYear: boolean) => { readonly side: Side; readonly of: Span | null }, isSmall: (text: string) => boolean, isName: (word: string) => boolean, thisYear: number): ReadYears {
   const asked: AskedYears[] = [];
+  const inTitles: { readonly at: Span; readonly ask: () => void }[] = [];
   let rest = text;
   for (const { pattern, read, dates = [], standsAlone, isAdded = false, isUntilNow = false } of FORMS) {
     rest = rest.replace(pattern, (found: string, ...more: unknown[]) => {
@@ -280,20 +286,31 @@ export function readYears(text: string, sideOf: (at: Span, isLastYear: boolean) 
       const groups = more.slice(0, more.indexOf(index)) as (string | undefined)[];
       const [before, behind] = [text.slice(0, index), text.slice(index + found.length)];
       const next = /^ ?([\p{L}\p{Nd}]*)/u.exec(behind)![1];
-      const isInATitle = (standsAlone !== undefined && !isSmall(next) && !AFTER_YEARS.test(next)) || (standsAlone === "on both sides" && isName(/([\p{L}\p{Nd}]*) ?$/u.exec(before)![1]));
-      const years = isInATitle || OF_SOMETHING_ELSE.test(before) ? null : read(groups, thisYear);
+      const isInATitle = (standsAlone !== undefined && !isSmall(next) && !AFTER_YEARS.test(next)) || (standsAlone === "on both sides" && !/\d (?:and|or) $/.test(before) && isName(/([\p{L}\p{Nd}]*) ?$/u.exec(before)![1]));
+      const years = OF_SOMETHING_ELSE.test(before) ? null : read(groups, thisYear);
       const at: Span = [index, index + found.length];
-      if (years) {
+      const ask = () => {
+        if (!years) return;
         const { side, of } = sideOf(at, years.from.includes("same") && !years.to.includes("same"));
         const isLeftOut = side === "out";
         if (isLeftOut || side === "in") asked.push({ at, ...(isLeftOut ? leftOut(years, isUntilNow) : years), said: years, isExact: dates.every((group) => !groups[group]?.trim()), isAdded, isLeftOut, of });
-      }
+      };
+      if (isInATitle) inTitles.push({ at, ask });
+      else ask();
       return "_".repeat(found.length);
     });
   }
+  // Beside a period that is asked for stands another one, and no title: "COPD 2010-2020 and 2023-2025", "2010-2020 and 2023-2025 sleep papers". Behind a "plus" it may stand further away: "2010-2020 plus papers from 2023 to 2025". "NHANES 2005-2010 and since 2020" begins with a title, and so does "the 2010-2015 PLUS study since 2018".
+  const areJoined = (between: string, other: number) => JOINS.test(between) && (/\d/.test(text[other]) || between.includes("plus"));
+  const goesOn = ([start, end]: Span) => {
+    const [plus, years] = (!/\bthe $/.test(text.slice(0, start)) && GOES_ON.exec(text.slice(end))) || [];
+    return years !== undefined || asked.some(({ at: [next] }) => next >= end && (plus !== undefined || areJoined(text.slice(end, next), next)));
+  };
+  const isBeside = ({ at }: { readonly at: Span }) => goesOn(at) || asked.some(({ at: [other, end] }) => end <= at[0] && areJoined(text.slice(end, at[0]), other));
+  for (let next; (next = inTitles.findIndex(isBeside)) >= 0; ) inTitles.splice(next, 1)[0].ask();
   const spans = (pattern: RegExp, side: Side = "in") => Array.from(rest.matchAll(pattern), ({ index, 0: found }): Span => [index, index + found.length]).filter((at) => sideOf(at, false).side === side);
   // "1500 calories" and "the 2015 guidelines" go on with a word of their own, and "the declaration of 1975" is a name.
-  const endsAPhrase = ([start, end]: Span) => !/ of $/.test(rest.slice(0, start)) && parseInt(rest.slice(start, end), 10) >= 1900 && parseInt(rest.slice(start, end), 10) <= thisYear + 1 && isSmall(/^ ?([\p{L}\p{Nd}]*)/u.exec(rest.slice(end))![1]);
+  const endsAPhrase = ([start, end]: Span) => !/ of $/.test(rest.slice(0, start)) && parseInt(rest.slice(start, end), 10) >= 1900 && parseInt(rest.slice(start, end), 10) <= thisYear + 1 && (isSmall(/^ ?([\p{L}\p{Nd}]*)/u.exec(rest.slice(end))![1]) || goesOn([start, end]));
   const bare: AskedYears[] = [];
   const ranges = asked.filter(({ said: { from, to } }) => typeof from[0] === "number" && typeof to[0] === "number");
   for (const { index, 0: found, 1: date, 2: year } of rest.matchAll(whole(DATE + YEAR + COUNTED))) {
@@ -302,7 +319,7 @@ export function readYears(text: string, sideOf: (at: Span, isLastYear: boolean) 
     const one: AskedYears = { at: [start, end], ...said, said, isExact: true, isAdded: false, isLeftOut: false, of: null };
     const { side } = sideOf(one.at, false);
     // "2018 to 2020 and 2023" asks for that year as well.
-    const isListed = ranges.some(({ at: [from, to] }) => /^,? (?:and|or|plus) $/.test(to <= index ? rest.slice(to, index) : rest.slice(end, from)));
+    const isListed = ranges.some(({ at: [from, to] }) => JOINS.test(to <= index ? rest.slice(to, index) : rest.slice(end, from)));
     if (side === "in") (isListed && endsAPhrase(one.at) ? asked : bare).push(one);
     // "Except 2024" and "2024 should be excluded" leave out a year, and "without Larsen 2015" a paper.
     else if (side !== "allowed" && (endsAPhrase(one.at) || /^ (?:should|must|can|could|may) (?:be )?\ue005/u.test(rest.slice(end))) && isSmall(before.split(/[,\ue000-\ue009]|(?<!\p{L})(?:and|or|nor) /u).at(-1)!.replace(whole("years?|count(?:ing)?"), " ")) && !OF_SOMETHING_ELSE.test(before))

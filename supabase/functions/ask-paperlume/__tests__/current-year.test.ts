@@ -312,9 +312,18 @@ describe("a wish for recent years", () => {
     ["sleep from the last decade", [], fresh(years(2010, 2019)), ["last decade"]],
     ["sleep until the start of 2020", [], fresh(years(2020, null)), ["until the start of 2020"]],
     ["sleep at the end of 2020", [], fresh(years(null, 2020)), ["the end of 2020"]],
+    // Of two periods, neither the one nor the other is all of it, and the range around both has years between.
+    ["add another period, 2023 to 2025", OLD, years(2023, 2025), ["2023 to 2025"]],
+    ["add another period, 2023 to 2025", OLD, years(2010, 2020), ["2023 to 2025"]],
+    ["add another period, 2023 to 2025", OLD, years(2010, 2025), ["2023 to 2025"]],
+    ...[OLD, [SLEEP], []].flatMap((before) => {
+      const message = before.length > 0 ? "2010-2020 plus 2023-2025" : "sleep 2010-2020 plus 2023-2025";
+      const answer = (limit: Row) => (before.length > 0 ? limit : fresh(limit));
+      return ([[2023, 2025, ["2010-2020"]], [2010, 2020, ["2023-2025"]], [2010, 2025, ["2010-2020", "2023-2025"]]] as const).map(([from, to, missing]): Held => [message, before, answer(years(from, to)), missing]);
+    }),
   ];
 
-  it.each(HELD.map(([message, before, answer, missing]) => [message, JSON.stringify(((answer.set_years ?? [{}]) as Row[])[0]), before, answer, missing] as const))("waits for the user when no range can be exactly that: %s, %s", async (message, _, before, answer, missing) => {
+  it.each(HELD.map(([message, before, answer, missing]) => [message, before.length, JSON.stringify(((answer.set_years ?? [{}]) as Row[])[0]), before, answer, missing] as const))("waits for the user when no range can be exactly that: %s (after %i steps), %s", async (message, _, __, before, answer, missing) => {
     const service = await serviceAt("2027-01-02T10:00:00.000Z", answer);
     const chat = conversation(service, before);
     const response = await chat.say(message);

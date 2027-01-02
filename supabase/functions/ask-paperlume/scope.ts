@@ -656,7 +656,13 @@ class Message {
     const isOneMore = isOutside && (new RegExp(`^ *(?:[&+]|(?:and|${ONE_MORE})(?!\\p{L}))`, "u").test(this.text) || whole(ONE_MORE).test(clause)) && !this.says("now|instead");
     // "Also change it to 2024" is an order, and "also papers on climate change to 2024" has a topic.
     const isSet = whole(SETS_YEARS).test(clause) || Array.from(clause.matchAll(whole(`${INSTEAD}|set(?: (?:it|this|that|them))? to`))).some(({ index }) => areSmall(clause.slice(0, index)));
-    return whole(`${STRETCHES}|stretch`).test(clause) || ((isOneMore || addsIn(clause)) && !isSet);
+    return whole(`${STRETCHES}|stretch`).test(clause) || ((isOneMore || addsIn(clause)) && !isSet) || this.isOrderedBefore(at);
+  }
+  /** Whether an order for more years stands in front of these, apart from them: "add another period, 2023 to 2025", but not "add apnea, 2023 to 2025". */
+  private isOrderedBefore([start, end]: Span): boolean {
+    const [before] = this.text.split(this.marked.slice(start, end).replace(/[\ue000-\ue009]/gu, "").trim(), 1);
+    const orders = this.withoutTerms(before).split(/[,.;:!?\n]/).slice(0, -1);
+    return orders.some((order) => whole(MORE_YEARS).test(order) && addsIn(order) && !whole(ADDS_NONE).test(order)) && !this.says(GIVES_UP_YEARS);
   }
   /** The part of a sentence that a place stands in. With `isWide` an "also" counts as well that only a comma keeps apart, and a line break stands for the place. */
   private clauseAround([start, end]: Span, isWide = false): string {
@@ -810,6 +816,13 @@ const ADDS = "also|as well|add|both|too(?= ?(?:$|[.,;:!?)\\n]|(?:please|and|but)
 /** What else a search can be limited to. */
 const OTHER_LIMITS = Object.entries(LIMIT_WORDS).filter(([kind]) => kind !== "years").map(([, words]) => words).join("|");
 const ONE_MORE = "additionally|in addition|furthermore|moreover|on top of (?:that|this|these|those)";
+/** More years, as an order calls them: "another period", "three more years". "A date filter" may take the place of the old one. */
+const PERIODS = "(?:(?:time|year|date|publication) ?)*(?:period|range|frame|span|window|interval)s?";
+const MORE_YEARS = `(?:another|more|second|third|additional|extra|further|separate|${OLD}|${NEW}|${COUNT}) (?:\\p{L}+ of )?(?:years|dates|${PERIODS})`;
+/** It adds none: "I don't want to add another period", "why did you add another period?" */
+const ADDS_NONE = "not(?! forget)|never|no|did|use";
+/** Nor does it if the old years go: "forget the old period, add a new one". */
+const GIVES_UP_YEARS = `instead|rather|replac\\p{L}+|(?:change|switch)(?: \\p{L}+)? to|not \\d{4}|(?:${TAKES_AWAY}|clear|reset|scrap)(?: \\p{L}+){0,2} (?:years?|dates?|ones?|\\d{4}|${PERIODS})`;
 const addsIn = (clause: string) => whole(`${ADDS}|include|including`).test(clause) || /^ *plus /.test(clause);
 /** These years are all that is wanted: "only include 2015 to 2018", "also limit it to them", "and change it to them". "Just add 2023" wants the others too. */
 const SETS_YEARS = `(?:only|solely)(?!.* (?:also|add(?! on ))(?!\\p{L}))|just(?![^]* (?:${ADDS})(?!\\p{L}))|(?:limit|restrict|narrow)(?:ed)?(?: (?:it|this|that|them|down))* to`;
