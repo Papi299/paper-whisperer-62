@@ -1,6 +1,6 @@
 # Ask PaperLume: the conversation service
 
-> **Status:** built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001C`, corrected by `001C1` and `001C2` before the merge (C66), and by `001C5` after it: the model and the check now get the same year from the server (§6). **Not deployed:** the Edge Function `ask-paperlume` is not in Production. Its migration `20261231193500_add_assistant_requests.sql` has been there since 2027-01-02 ([deployment.md](deployment.md) §6.29), and nothing that is deployed calls it. The service has only run against local databases, with written answers in place of a model. No real model has been asked anything, there is no panel, and no tester is enrolled.
+> **Status:** built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001C`, corrected by `001C1` and `001C2` before the merge (C66), and by `001C5` and `001C5A` after it: the model and the check now get the same year from the server, and years that one range cannot hold are shown first (§6). **Not deployed:** the Edge Function `ask-paperlume` is not in Production. Its migration `20261231193500_add_assistant_requests.sql` has been there since 2027-01-02 ([deployment.md](deployment.md) §6.29), and nothing that is deployed calls it. The service has only run against local databases, with written answers in place of a model. No real model has been asked anything, there is no panel, and no tester is enrolled.
 
 The service takes a message such as "only randomized trials since 2020", asks one AI model how the current search should change, checks the proposal, searches the user's own library and answers with papers and exact numbers. The model proposes, PaperLume decides, and the database counts. No model ever sees a paper or a result.
 
@@ -131,7 +131,7 @@ What the message does ask for runs at once: "remove the exclusion of mice", "I m
 - **Years, with both ends.** "Since 2020" begins in 2020, "after 2020" in 2021 and "nothing before 2018" in 2018. "Before 2018" ends in 2017, and "from 2020 to 2024" has both ends.
   - An end that the message does not speak of stays as it was: "since 2020" keeps a last year of 2022, and "start in 2010 instead" one of 2018. It goes if it no longer fits, as a last year of 2018 does beside "since 2020", or if the message replaces the years ("since 2020 instead").
   - One end can also go alone: "drop the upper limit", "no end date", "the start year doesn't matter".
-  - "Also 2023" and "extend it to 2024" add to the years that are there. A year alone ("make it 2015") replaces the only end there is.
+  - "Also 2021" adds to the years that are there if one range can hold both (below), and "extend it to 2024" takes them further. A year alone ("make it 2015") replaces the only end there is.
   - Where the words allow two years, both are accepted: "from 2020" may be that year alone or everything since, "published by 2018" may include 2018 or not, and "until today" may end in the current year or nowhere. In 2027, "older than ten years" may end in 2017 or in 2016. "Last year" and "the last five years" have only one meaning (below).
   - Years can belong to what is left out. "Exclude reviews and anything before 2018" leaves out all old papers as well. "No reviews before 2018" leaves out only the old reviews, and a search can do that only if it has no other papers. In any other search, every proposal for it is shown first.
   - A search knows whole years only. "Since March 2020" is named as missing, unless the model has reported it as not applicable.
@@ -140,24 +140,41 @@ What the message does ask for runs at once: "remove the exclusion of mice", "I m
 - **Ages, notes and names.** "In adults", "patients over 65", "with my notes", "by Dr Larsen" and "published in Gut", if nothing in the search stands for them. A name has to begin with a capital. "Only Smith" in a search for Smith and Jones needs Jones to go and Smith to stay.
 - **Orders about the search itself:** "new search" while an old topic stays, "remove all exclusions", "without the year limit", "swap warfarin for apixaban" while warfarin stays.
 
+**One search has one unbroken range of years.** *How years are added and left out is a proposal of `001C5A`. The owner has not decided it yet ([owner-decisions.md](owner-decisions.md) §2.5).* A gap is never filled, and no part of a wish is taken for all of it. What one range cannot hold is shown first, and `missing` names the words. In a search of 2010 to 2020, and in the year 2027:
+
+| The message says | What runs by itself |
+|---|---|
+| "also 2021 to 2027", "also 2019 to 2027", "also the last ten years" | 2010 to 2027. The years follow on those that are there, or overlap them |
+| "also 2023 to 2027", "also the last five years", "also last year and this year" | Nothing. The range around both has years that nobody asked for, and either period alone is only a part |
+| "also since 2021" | From 2010 on. After "also since 2023", nothing |
+| "2010 to 2012 and 2015 to 2018", "2015 to 2018, 2020 too", also in a new search | Nothing. These are two periods |
+| "only 2023 to 2027", "the last five years instead", "2023 to 2027" | 2023 to 2027. They take the place of the old years |
+| "extend it to 2024" | 2010 to 2024. The words ask for all years up to there |
+| "without 2015", "2012 to 2018, except 2015" | Nothing. There are wanted years on both sides of it |
+| "without 2020", "2012 to 2018, except 2018" | 2010 to 2019, and 2012 to 2017. The year is at an end |
+| "exclude the covid years" | Nothing. The check does not know which years these are |
+| "exclude papers from the last five years" | The years stay as they are, because the search has none of these |
+
+If a year is left out of years that are counted from now, every proposal is shown first, also when the year is at an end: "the last 5 years, excluding 2024", "the last five years, excluding the current year". The words may mean five other years. A year in a name or a story is not meant: "exclude the 2015 guidelines", "like Larsen 2015", "we changed the dose in 2015".
+
 **Years counted from now.** *This rule is a proposal of `001C5`. The owner has not decided it yet ([owner-decisions.md](owner-decisions.md) §2.5).* They are whole calendar years in UTC with both ends, and the current one counts as one of them. In 2027:
 
 | The message says | The years of the search |
 |---|---|
-| "this year" | 2027 only |
+| "this year", "the current year" | 2027 only |
 | "last year" | 2026 only |
 | "the last five years", "past 5 years" | 2023 to 2027 |
 | "the previous five complete calendar years", "last five completed years" | 2022 to 2026 |
 | "since last year", "last year or earlier", "before this year", "between 2015 and last year" | from 2026 on, up to 2026, up to 2026, 2015 to 2026 |
 | "since 2020", "after 2020", "before 2018" | from 2020 on, from 2021 on, up to 2017 (as before) |
 
-- **No other years run by themselves.** For "the last five years", neither 2022 to 2027 nor "from 2023 on" will do, and the last year of an earlier limit does not stay. The number can be one to ten in words, or up to 99 in digits. "The last decade" is ten years. "Nothing from the last five years" leaves the years up to 2022. "Also the last five years" adds them to the years that are there, as "also 2023" does, and the years between come along, because a search has one range.
+- **No other years run by themselves.** For "the last five years", neither 2022 to 2027 nor "from 2023 on" will do, and the last year of an earlier limit does not stay. The number can be one to ten in words, or up to 99 in digits. "The last ten years" are 2018 to 2027, and "the 2010s" are 2010 to 2019. In a search without years, "nothing from the last five years" leaves the years up to 2022.
 - **One message has one year.** The service reads its clock once, before it reserves the request. The instructions tell the model that year and the first four rows of the table, and the answer is judged by the same year, even if the next one has begun in the meantime. The year is not in the request of the browser, the fingerprint, the confirmation or a step. So a message that is sent twice across New Year is still one request.
 - **An accepted step keeps its years.** In January 2027, a search from December for "the last five years" still has 2022 to 2026. Paging, an undo and every other `run` read no clock. Asking again gives the new years.
 - **What whole years cannot say exactly is shown first** (exceptions in §13), and the answer names it in `missing`, unless the model has reported it (`date_precision`) or asks about it (`dates`):
-  - a time in months, weeks or days, or up to a day: "the last 12 months", "the preceding 60 months ending today";
-  - a part of a year: "since October last year", "the first half of this year", "at the end of last year";
-  - words that can mean one year more or less: "the past year", "the last year", "the previous five years", "the last five calendar years";
+  - a time in months, weeks, days or hours, or up to a day: "the last 12 months", "the last day", "the last 24 hours", "the preceding 60 months ending today";
+  - a part of a year: "since October last year", "the first half of this year", "until the start of 2020", "at the end of 2020". "Since the start of 2020" and "until the end of 2020" are whole years, and run;
+  - words that can mean other years: "the last decade" (the 2010s, or the ten years up to now), "the past year", "the last year", "the previous five years", "the last five calendar years";
   - a number that is not read: "the last few years", "the last 2.5 years", "the last fifteen years";
   - another time that is made of one of these: "older than the last five years", "the year before last", "the last 2 years and 6 months", "the last five years, not counting this year".
 - **How long something lasts is no year of publication:** "five-year follow-up", "children under five years", "the last two years of life".
@@ -395,7 +412,7 @@ What the hosting platform itself records about a request was not checked.
 ## 13. What is not known yet
 
 - **How good real models are at this.** No provider was called. The instruction was written from the rules of the search, and its answers in all tests were written by hand.
-- **How long a real message takes,** and what it costs. The instruction is about 8,200 characters long and is sent every time.
+- **How long a real message takes,** and what it costs. The instruction is about 8,600 characters long and is sent every time.
 - **The hosted function:** start-up, time limits, and whether it always finishes a request after the browser has gone. In the local Edge runtime it did: a browser gave up during the provider call, and the message was still ended and counted.
 - **How often the checks of §6 stand in the way of a real model.** Where they are too strict, the answer says what is in doubt, the unit goes back, and the user can look at the change and run it all the same:
   - a term says a sign in words that no list here knows: "JAK2 V617F" beside "JAK2+", "ROS1 fusion" beside "ROS1+", "PLWH" beside "HIV+", "pN1" beside "pN+", or only "HBsAg" for "Hep B positive";
@@ -424,11 +441,15 @@ What the hosting platform itself records about a request was not checked.
 
   The model is told the current year and how to count from it (§6). No real model has shown yet that it does. If one counts in another way, its years are shown first.
 
-  Some words that count from now are not read: "this month", "the current year", "the most recent five years", "five years ago", "the last quarter", "the last century", "last 5yrs", and all of them in another language than English. If the model makes years of them, those are shown first. If it forgets them, nobody notices.
+  Not every wording for a time is known. Some words that count from now are not read: "this month", "this week", "today", "yesterday", "the most recent five years", "five years ago", "the last quarter", "the last century", "last 5yrs", and all of them in another language than English. Nor is "in the first half of 2020". If the model makes years of them, those are shown first. If it forgets them, nobody notices.
 
   Some words beside a time change it a little, and that is not read: "most of last year", "the rest of this year" and "this time last year" count as the whole year, "about", "at least" and "more than the last five years" as those five, and "the five years before 2020" as all years before 2020.
 
-  With the year in digits, some parts of a year are still taken for a limit, as before `001C5`: "at the end of 2020" for "until 2020", and "at the start of 2020" and even "until the start of 2020" for "since 2020". With "last year" in their place they are shown first.
+  Years are added beside "also", "too", "as well", "plus", "add", "include", "in addition", "furthermore" and "expand", and behind an "and" at the beginning of the message. Other words for it are taken for a change of the years, so the new period runs alone, as before `001C5A`: "bring in 2023 to 2027", "another range: 2023 to 2027". So it does behind something else that is added ("add apnea and the last five years"). The other way round, an "also" of the topic can be taken for one of the years: "papers from 2015 to 2018 also mentioning insomnia" keeps 2010 to 2020.
+
+  Not every word for leaving out is known either. In "2015 to 2024 with a gap in 2020" and "since 2015, I don't trust 2020" the year stays in, and nobody notices.
+
+  Some ranges are shown first although one would do: "2010 to 2014 and 2015 to 2018", "leave 2020 out" in a search that ends in 2020, "extend it to today", and "also before 2022" in a search of 2010 to 2020, because nothing shows whether 2010 is still to be the first year. So is "end it in 2022" in a search from 2010 on. There the check even lets 2022 through as the first year, if a model proposes that. This was so before `001C5A`.
 
   A time in the life of patients can look like one of the papers: "falls in the last 12 months" and "adults who smoked in the previous year" are shown first. Directly before a word that could be a topic, as in "past month cannabis use", a time in months, weeks or days is taken for a part of the topic.
 
@@ -464,6 +485,7 @@ What the hosting platform itself records about a request was not checked.
 - **Short names that a model calls words.** The instruction asks it to leave out "Mg" for magnesium, but if it writes the name as a word, every paper with a dose in mg is found. Only words that are too common to look for, such as "as", are refused by the database.
 - **Only some words for animals are known:** animals, primates, mice, rats, rodents, hamsters, ferrets, pigs, sheep, dogs, rabbits, monkeys, macaques and zebrafish, and "murine", "porcine" and "canine". Any other animal, such as gerbils, baboons, swine, cats or cattle, can be left out by its name, with the loss of human studies that §6 describes. And "children growing up without dogs" is taken for a wish to leave out dogs.
 - **Wishes about animals and presets, and words such as "only", are recognized in English.** In other languages the instruction covers them, the check of the model's own exclusions (§6), and the one of what is left out: for "keine Tierstudien, seit 2020" the years alone are shown first. "Nur am Menschen" or "bei Mäusen" can be forgotten unnoticed, and an exclusion of the German word "Tierstudien" runs. In any language, a forgotten animal goes unnoticed if another animal is in the search already.
+- **A message of line breaks is slow to check.** One of 1,000 characters that are nearly all line breaks takes about 1.5 seconds (measured on a Mac). The cause is the pattern for list marks in `scope.ts`. This has been so since `001C` and is open. It has to be settled before the service is tried on a server.
 - **A rotation of the server's key** makes a repeated request id a `request_conflict`. Nothing is sent or charged.
 - **What an outage of the database can leave behind.** Each case needs two or three calls to the database to fail within one message:
   - a unit stays used although nothing was sent, if the start was carried out and neither its answer nor the two endings get through. The answer says `unknown`, and the same request tells later;
@@ -489,7 +511,8 @@ Order: the migration, which was applied on 2027-01-02 ([deployment.md](deploymen
 
 **Before anybody uses it:**
 
-- The owner decides the two charging rules of §8, and the rule for years counted from now (§6).
+- The owner decides the two charging rules of §8, and the rules for years counted from now and for years that one range cannot hold (§6).
+- A message of line breaks no longer takes over a second to check (§13).
 - **The owner decides about Google's unpaid tier** (§4). Either the pilot runs on a paid tier, or the panel tells every user, before the first message to Google, that Google may use messages to improve its products and that people may read them, and nobody in the EEA, Switzerland or the UK is enrolled.
 - The Privacy Policy describes the assistant ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §41).
 - `GEMINI_MODEL` names a model that the catalog lists as enabled (§5).
