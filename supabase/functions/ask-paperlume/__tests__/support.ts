@@ -259,6 +259,7 @@ export class Backend {
       getSystemDefaultModel: () => ({ provider: "google", providerModel: "gemini-4-hydrogen" }),
       fetchImpl: provider.fetch,
       sleep: async () => undefined,
+      now: () => Date.UTC(2027, 0, 2),
       createTimeoutSignal: () => {
         const controller = new AbortController();
         return Object.assign(controller.signal, { end: () => controller.abort() });

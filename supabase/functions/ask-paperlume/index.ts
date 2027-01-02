@@ -47,6 +47,7 @@ const deps: AskDeps = {
   getSystemDefaultModel: () => resolveSystemDefaultAiModel(Deno.env.get("GEMINI_MODEL")),
   fetchImpl: (url, init) => fetch(url, init),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now: () => Date.now(),
 };
 
 // A browser that goes away does not stop a message that is paid for: the runtime is asked

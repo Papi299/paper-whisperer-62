@@ -52,7 +52,7 @@ describe("a conversation in the browser", () => {
   });
 
   it("has the numbers that the panel compares with", () => {
-    expect([ASK_DISCLOSURE_VERSION, ASK_LIMITS.maxSteps, ASK_LIMITS.maxMinusNames]).toEqual([1, 60, 8]);
+    expect([ASK_DISCLOSURE_VERSION, ASK_LIMITS.maxSteps, ASK_LIMITS.maxMinusNames]).toEqual([2, 60, 8]);
   });
 
   it("keeps the request that is under way, and nothing of it afterwards", () => {

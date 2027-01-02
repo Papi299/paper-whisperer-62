@@ -119,7 +119,7 @@ describe("an answer of the service", () => {
     for (const name of ["options-tester", "options-chosen", "confirmation-needed"]) {
       const { request, response } = named(name);
       const disclosed = (version: unknown) => readAskResponse(request, { ...response, disclosure: { ...(response.disclosure as Body), version } });
-      expect([name, disclosed(2), disclosed("1")]).toEqual([name, OTHER_VERSION, UNREADABLE]);
+      expect([name, disclosed(1), disclosed(3), disclosed("2")]).toEqual([name, OTHER_VERSION, OTHER_VERSION, UNREADABLE]);
     }
   });
 });

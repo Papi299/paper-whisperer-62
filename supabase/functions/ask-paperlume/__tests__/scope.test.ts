@@ -22,7 +22,7 @@ function apply(state: SearchState, answer: Row): SearchState {
 /** A search from topics and limits, one step each. */
 const search = (...parts: Row[]) => parts.reduce((state: SearchState, part) => apply(state, "role" in part ? { add_concepts: [part] } : part), createSearch());
 
-/** "The last five years" begin in 2022. */
+/** "The last five years" are 2023 to 2027. */
 const THIS_YEAR = 2027;
 const since = { set_years: [{ from: 2020, to: null }] };
 const trials = { set_study_design: [{ designs: ["randomized_controlled_trial"], include_unconfirmed: false }] };
@@ -154,7 +154,7 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["foot drop after stroke", nothing, { add_concepts: [R("foot drop"), R("stroke")] }],
     ["skipping breakfast and obesity", nothing, { add_concepts: [R("skipping breakfast|breakfast skipping"), R("obesity")] }],
     ["how long after surgery can patients not drive?", nothing, { add_concepts: [R("surgery"), R("driving")] }],
-    ["Only papers from the last five years", S, { set_years: [{ from: 2022, to: null }] }],
+    ["Only papers from the last five years", S, { set_years: [{ from: 2023, to: 2027 }] }],
     ["make that since 2018", SY, { set_years: [{ from: 2018, to: null }] }],
     ["older papers are fine too", SY, { remove_limits: ["years"] }],
     ["go back further, to 2010", SY, { set_years: [{ from: 2010, to: null }] }],
@@ -191,7 +191,7 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["ER+ isn't right, it should be PR+", EB, { replace_concepts: [{ ref: "c1", ...R("PR+") }] }],
     ["drop the second part about appetite", SA, { remove_concepts: ["c3"] }],
     ["sleep since 2020", S, { add_concepts: [R("sleep")], ...since }],
-    ["last 5 years", S, { set_years: [{ from: 2022, to: null }] }],
+    ["last 5 years", S, { set_years: [{ from: 2023, to: 2027 }] }],
     ["only since 2020", EB, { start_over: true, add_concepts: [R("ER+"), R("breast cancer")], ...since }],
     ["Find studies about breast cancer", nothing, { add_concepts: [R("breast cancer|ER+ breast cancer")] }],
     ["helper T cells in lupus", nothing, { add_concepts: [R("CD4+ T cells|helper T cells"), R("lupus")] }],
@@ -269,8 +269,8 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["patients 65 years and older", SY, { add_concepts: [R("patients 65 years and older|~elderly")] }],
     // And "older than" can also be said of papers.
     ["nothing older than 10 years", SY, { set_years: [{ from: 2017, to: null }] }],
-    ["papers older than 10 years too", SY, { remove_limits: ["years"] }],
-    ["also what was published over 10 years ago", SY, { remove_limits: ["years"] }],
+    ["papers older than 7 years too", SY, { remove_limits: ["years"] }],
+    ["also what was published over 7 years ago", SY, { remove_limits: ["years"] }],
     ["exclude patients under 18", S, { set_indexed_age: [{ rule: "exclude_any_child" }] }],
     ["show only papers since 2020", S, since],
   ],
@@ -290,6 +290,9 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["Exclude ER+ breast cancer", nothing, { add_concepts: [R("ER+"), R("breast cancer")] }],
     ["Find ER- breast cancer papers", nothing, { add_concepts: [X("ER-"), R("breast cancer")] }],
     ["Exclude ER- breast cancer", nothing, { add_concepts: [R("ER-"), R("breast cancer")] }],
+    // The years from 2017 to 2019 would come along.
+    ["papers older than 10 years too", SY, { remove_limits: ["years"] }],
+    ["also what was published over 10 years ago", SY, { remove_limits: ["years"] }],
     ["ER-positive breast cancer", nothing, { add_concepts: [X("ER+"), R("breast cancer")] }],
     ["no HER2-positive tumours, breast cancer only", nothing, { add_concepts: [R("HER2+"), R("breast cancer")] }],
     ["ER+ breast cancer, exclude HER2+", nothing, { add_concepts: [X("ER+"), R("breast cancer"), R("HER2+")] }],
@@ -557,7 +560,7 @@ describe("a limit goes the way of the message as well", () => {
     ...["since 2020", "only since 2020", "after 2019", "from 2020 on", "2020 onwards", "2020 and newer", "newer than 2019", "nothing before 2020", "no older than 2020", "not before 2020", "exclude papers before 2020", "exclude surgery, since 2020", "seit 2020", "depuis 2020", "desde 2020", "\u05de\u05d0\u05d6 2020"]
       .map((message): [string, Row, Row] => [message, { ...from(2020), ...(message.includes("surgery") ? only(X("surgery")) : {}) }, { ...to(2020), ...(message.includes("surgery") ? only(X("surgery")) : {}) }]),
     ...["until 2020", "before 2021", "up to 2020", "older than 2021", "2020 or earlier", "nothing after 2020", "not after 2020", "nothing newer than 2020", "bis 2020", "hasta 2020", "avant 2021", "\u05e2\u05d3 2020"].map((message): [string, Row, Row] => [message, to(2020), from(2020)]),
-    ["the last five years", from(2022), to(2022)],
+    ["the last five years", { set_years: [{ from: 2023, to: 2027 }] }, to(2022)],
     ["from 2015 to 2020", { set_years: [{ from: 2015, to: 2020 }] }, { set_years: [{ from: 2010, to: 2014 }] }],
     // Those of 2020, or those since then.
     ["papers from 2020", { set_years: [{ from: 2020, to: 2020 }] }, to(2020)],
@@ -675,7 +678,7 @@ describe("a follow-up changes what it speaks of, and nothing beside it", () => {
 
 describe("what the user is told", () => {
   const names = (message: string, state: SearchState, answer: Row) => {
-    const judgement = judgeAnswer(message, state, JSON.stringify(answer));
+    const judgement = judgeAnswer(message, state, JSON.stringify(answer), THIS_YEAR);
     return judgement.kind === "refused" ? [judgement.reason, ...judgement.names] : [judgement.kind];
   };
 
@@ -719,9 +722,9 @@ describe("beside a question or a part that cannot be applied", () => {
   const before = S;
   const after = apply(S, only(R("ER+")));
   it("an exclusion that is missing may be in the other part, and a term on the wrong side is still one", () => {
-    expect(againstTheMessage("ER+, no reviews", before, after, false)).toBeNull();
-    expect(againstTheMessage("ER+, no reviews", before, after)).toEqual([]);
-    expect(againstTheMessage("exclude ER+", before, after, false)).toEqual(["ER+"]);
+    expect(againstTheMessage("ER+, no reviews", before, after, THIS_YEAR, false)).toBeNull();
+    expect(againstTheMessage("ER+, no reviews", before, after, THIS_YEAR)).toEqual([]);
+    expect(againstTheMessage("exclude ER+", before, after, THIS_YEAR, false)).toEqual(["ER+"]);
   });
 });
 
@@ -734,9 +737,9 @@ describe("the longest inputs", () => {
       const start = performance.now();
       unclearTerms(after);
       lostSigns(message, before, after, []);
-      againstTheMessage(message, before, after);
-      unasked(message, before, after);
-      unfulfilled(message, before, after);
+      againstTheMessage(message, before, after, THIS_YEAR);
+      unasked(message, before, after, THIS_YEAR);
+      unfulfilled(message, before, after, THIS_YEAR);
       expect(performance.now() - start).toBeLessThan(2_000);
     }
   });

@@ -4979,6 +4979,8 @@ Decision **C65**. What the migration adds is in [the entry of 2026-12-28](#2026-
 
 ## 2026-12-31 — PAPERLUME-AI-RESEARCH-ASSISTANT-001C: the conversation service of Ask PaperLume — **PREPARED; NOT APPLIED, NOT DEPLOYED**
 
+> **Its migration was applied on 2027-01-02: see the entry below.** This entry is kept as written.
+
 Decision **C66**. The contract is [ask-paperlume-service.md](ask-paperlume-service.md), and the runbook [deployment.md](deployment.md) §6.29 and §7j.
 
 - **Migration `20261231193500_add_assistant_requests.sql`.** One transaction. It creates `assistant_requests` (empty; row-level security forced, no policy, no grant), `claim_assistant_request(uuid, uuid, text)` and `start_assistant_request(uuid, uuid)` for `authenticated`, and `settle_assistant_request(uuid, uuid, uuid, text, text)` for `service_role`, all `SECURITY DEFINER` with a pinned `search_path`. The checks of `ai_provider_usage_events` accept `ask` as an operation and `request` as a source of the model. It changes no row.
@@ -4986,3 +4988,12 @@ Decision **C66**. The contract is [ask-paperlume-service.md](ask-paperlume-servi
 - **Edge Function `ask-paperlume`.** New. It needs both assistant migrations and no new secret. `_shared/aiReasoningPolicy.ts` and `_shared/aiModelSelection.ts` gain the third operation, without a change for Analyze and Suggest.
 - **Tests.** pgTAP suite `042_assistant_requests`; the inventories of suites `003`, `008`, `015`, `017`, `021` and `026`; an upgrade lane from `20261228162447`; and a lane that runs the service against the migrated database, with several processes at once and with calls that are lost or arrive late.
 - **Generated types.** `src/integrations/supabase/types.ts` gains the table and the three functions.
+
+## 2027-01-02 — PAPERLUME-AI-RESEARCH-ASSISTANT-001C3/001C4: the requests of the conversation service (`20261231193500`) — **APPLIED; the Edge Function is NOT DEPLOYED**
+
+Decision **C66**. What the migration adds is in [the entry of 2026-12-31](#2026-12-31--paperlume-ai-research-assistant-001c-the-conversation-service-of-ask-paperlume--prepared-not-applied-not-deployed), and the full record in [deployment.md](deployment.md) §6.29. All times are UTC.
+
+- **Merged (`001C3`).** PR #418 merged at 00:20:50 as `30d2e0257aba348ee60bafc5922cc5a6832b92ec`.
+- **Applied once (`001C4`).** From a clean export of that merge, Supabase CLI 2.111.0 listed exactly this file in a dry run and applied it between 04:25:41 and 04:25:55: ledger **110 → 111**, with the older rows unchanged. The schema was the reviewed one at 04:27:18, and a dry run that ended at 04:29:56 found nothing pending.
+- **Locks.** The push took 14 seconds as a whole. How long it locked the sign-in table and the usage log, and whether anybody waited, was not measured.
+- **Where this leaves the service.** Production has an empty table and three functions that nothing deployed calls, and none of them was called as a test. Neither the service nor a real model has run there, and nothing was billed or measured. Each next step needs its own authorization ([ask-paperlume-service.md](ask-paperlume-service.md) §15).

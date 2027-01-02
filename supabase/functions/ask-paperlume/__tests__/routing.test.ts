@@ -46,7 +46,7 @@ describe("the route of a message", () => {
       source: "system_default",
       policy: { reasoning: { kind: "level", level: "medium" }, maxOutputTokens: 32_768 },
       apiKey: "the key in GEMINI_API_KEY",
-      disclosure: { version: 1, provider: "google", provider_name: "Google", model: HYDROGEN, model_name: "Gemini Hydrogen", reasoning: { source: "automatic", level: "medium" }, sent: ASK_SENT, not_sent: ASK_NOT_SENT },
+      disclosure: { version: 2, provider: "google", provider_name: "Google", model: HYDROGEN, model_name: "Gemini Hydrogen", reasoning: { source: "automatic", level: "medium" }, sent: ASK_SENT, not_sent: ASK_NOT_SENT },
       confirmation: expect.stringMatching(/^[0-9a-f]{64}$/) as string,
     };
     // The default need not be open to a choice.
@@ -219,7 +219,7 @@ describe("what the user confirms", () => {
       await confirmed(pick(OPUS), { rows: rows(OPUS, { auto_suggest_reasoning_level: "high" }) }),
       await confirmed(pick(OPUS, "high")),
       await confirmed(pick(OPUS, "medium")),
-      await confirmedWith({ ASK_DISCLOSURE_VERSION: 2 }),
+      await confirmedWith({ ASK_DISCLOSURE_VERSION: 1 }),
       await confirmedWith({ ASK_SENT: [...ASK_SENT, "papers"] }),
       await confirmedWith({ ASK_NOT_SENT: ASK_NOT_SENT.slice(1) }),
       await confirmedWith({ ASK_DISCLOSURE_TEXT: { ...ASK_DISCLOSURE_TEXT, message: "What you type is sent." } }),

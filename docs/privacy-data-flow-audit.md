@@ -160,7 +160,7 @@ Additionally, a research library on medical or clinical topics can reveal a grea
 | Password reset redirect | `${window.location.origin}/reset-password` |
 | Client key | The Supabase **publishable/anon** key, build-inlined by Vite. No service-role key exists anywhere in `src/` (verified: `grep -rn SERVICE_ROLE src/` matches only two test files' assertion strings) |
 | Session handling | `persistSession: true`, `autoRefreshToken: true`, `storage: localStorage` ([`src/integrations/supabase/client.ts`](../src/integrations/supabase/client.ts)) |
-| Edge Function auth | All seven functions (`search-consensus` included, §37) set `verify_jwt = false` at the gateway and validate the bearer token **in-body** with an authoritative `auth.getUser()` network call. No function accepts a user id from a request body | [`supabase/config.toml`](../supabase/config.toml) |
+| Edge Function auth | All eight functions in the source (seven deployed; `ask-paperlume` is not, §41) set `verify_jwt = false` at the gateway and validate the bearer token **in-body** with an authoritative `auth.getUser()` network call. No function accepts a user id from a request body | [`supabase/config.toml`](../supabase/config.toml) |
 
 ### 7.2 Browser storage inventory
 
@@ -531,7 +531,7 @@ Only claims supportable by implementation. Each is safe to state; nothing below 
 | Row Level Security | **Enabled on every public application table present at audit time: 24/24 regular tables** in schema `public` (read-only `pg_class` verification; 0 with RLS disabled, 22 of the 24 additionally `FORCE`). That is the same 24-table set this audit inventories in §4 and §5. Owner-scoped policies key on `auth.uid()` | VERIFIED |
 | Server-only tables | `subscriptions`, `subscription_events`, `usage_counters`, `internal_user_access` have **no client policy at all**; since `20260910212202` (2026-09-11) **all four** additionally have direct privileges revoked from `PUBLIC`, `anon` and `authenticated` — previously that was true of `internal_user_access` alone | VERIFIED |
 | Private Storage with owner-scoped authorization | Bucket `public = false`; four path-prefix RLS policies; reads only via 1-hour signed URLs | VERIFIED |
-| Authenticated Edge Functions | All six require an `Authorization` header and validate it with an authoritative `auth.getUser()` **network** call. None accepts a user id from a request body | VERIFIED |
+| Authenticated Edge Functions | All of them (§7.1) require an `Authorization` header and validate it with an authoritative `auth.getUser()` **network** call. None accepts a user id from a request body | VERIFIED |
 | Ownership re-checks in RPCs | `20260518010000_rpc_auth_uid_ownership_check.sql` and `20260802025704_harden_rpc_and_relational_ownership.sql` add `auth.uid()` ownership guards; `20260810152125` hardens function `search_path` | VERIFIED |
 | No elevated key in the browser | Verified: `grep -rn SERVICE_ROLE src/` matches only test assertion strings. The only elevated key use is inside `delete-account`, from the runtime-injected secret, never returned or logged | VERIFIED |
 
@@ -2269,14 +2269,16 @@ The published Privacy Policy is unchanged by this addendum.
 
 ## 41. Addendum — 2026-12-31 — Ask PaperLume: the conversation service (`PAPERLUME-AI-RESEARCH-ASSISTANT-001C`; prepared, not deployed)
 
-**Scope.** The Edge Function `ask-paperlume` sends a user's message to an AI provider, which proposes a change to a search of the user's own library (C66). It is the third AI feature beside Analyze and Suggest. **It is not deployed, its migration is not applied, nobody is enrolled, and no real provider was called.** The design is in [ask-paperlume-service.md](ask-paperlume-service.md).
+**Scope.** The Edge Function `ask-paperlume` sends a user's message to an AI provider, which proposes a change to a search of the user's own library (C66). It is the third AI feature beside Analyze and Suggest. **It is not deployed, nobody is enrolled, and no real provider was called.** The design is in [ask-paperlume-service.md](ask-paperlume-service.md).
+
+**Updated on 2027-01-02.** The migration was applied that day ([deployment.md](deployment.md) §6.29). So the table of §41.2 exists in Production. It was empty when it was read after the push, and nothing that is deployed writes to it. `001C5` adds the current year to the instructions that a provider would receive (§41.1).
 
 ### 41.1 The new data flow
 
 | From | To | What | When |
 |---|---|---|---|
 | Browser | `ask-paperlume` | The message, the accepted steps of the conversation (search words and picked filters), the chosen model, the confirmation | every request |
-| `ask-paperlume` | **One AI provider:** Google, Anthropic or OpenAI | Fixed instructions; the message exactly as typed; the search so far (topics, years, study design, age, author and journal names, whether papers with or without a private note are wanted, wishes that could not be applied); which kinds of PaperLume filters are on | once per message, after the user has confirmed provider, model and data |
+| `ask-paperlume` | **One AI provider:** Google, Anthropic or OpenAI | Instructions, the same for everybody, with the current year (UTC) of the server; the message exactly as typed; the search so far (topics, years, study design, age, author and journal names, whether papers with or without a private note are wanted, wishes that could not be applied); which kinds of PaperLume filters are on | once per message, after the user has confirmed provider, model and data |
 | `ask-paperlume` | PaperLume's database | The search, with the user's own rights | every search |
 | Database | Browser | Counts, short card data of the user's own papers, notes about missing records | every search |
 
@@ -2284,7 +2286,7 @@ The published Privacy Policy is unchanged by this addendum.
 
 **An ordinary tester always reaches Google, on the unpaid tier.** Only accounts with the right to choose a model can pick another provider. PaperLume's Google key is on the unpaid tier (§39.2, last read on 2026-12-25). Google may use messages and answers to improve its products, human reviewers may read them, and developers are told not to submit sensitive, confidential or personal information. The unpaid tier may not serve users in the EEA, Switzerland or the UK. The Privacy Policy says all this for Analyze and Suggest, where papers are sent. Here it is the user's own words, and the disclosure does not mention the tier (§41.4).
 
-**Never sent to a provider:** papers and their text, results and numbers, the text of private notes, the picked Projects, Tags, keywords, study-type groups and papers, presets, earlier messages, account data. Earlier messages act only through what they changed in the search. Tests look for planted private values in the real request bodies of all three adapters.
+**Never sent to a provider:** papers and their text, results and numbers, the text of private notes, the picked Projects, Tags, keywords, study-type groups and papers, presets, earlier messages, account data, and the date, the time, a time zone or a language setting. Earlier messages act only through what they changed in the search. Tests look for planted private values in the real request bodies of all three adapters.
 
 ### 41.2 What PaperLume keeps
 
@@ -2292,7 +2294,7 @@ The published Privacy Policy is unchanged by this addendum.
 
 **New user-scoped table, for the §5 inventory: `assistant_requests`** — `user_id`, `request_id`, `attempt_id`, `fingerprint`, `status`, `unit_returned` and four times. It prevents that a message sent twice is paid for twice, and that one run of the service ends the work of another. It says when an account sent a message that was to reach a model and how it ended, and not what it was. The attempt id is a random number of the server for one run. The fingerprint is a hash with a key that is not in the database, so nobody can test a guess against it.
 
-- **Access:** no role, `service_role` included, can read or write the table. Three functions do.
+- **Access:** no role of the app (`anon`, `authenticated`, `service_role`) has a grant on the table. Three functions read and write it. Its owner and the platform's own roles reach it as they reach every table ([deployment.md](deployment.md) §6.29).
 - **Retention:** a row expires after 24 hours. It is then deleted by the account's next message, or by any later paid message of any account, up to 100 rows at a time. There is no scheduled job, so the last rows of a pilot stay until somebody sends another message, the account is deleted, or an operator deletes them.
 - **Account deletion:** the rows go with the account (`ON DELETE CASCADE`, suite `008`).
 - **Account export:** excluded (`ACCOUNT_EXPORT_EXCLUDED_TABLES`), as an operational record without anything the user wrote.
