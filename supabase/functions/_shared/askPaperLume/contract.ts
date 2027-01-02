@@ -118,7 +118,7 @@ export type AskRequest = AskOptionsRequest | AskMessageRequest | AskRunRequest;
 // ── What leaves PaperLume ──────────────────────────────────────────────────
 
 /** Raised with every change to what is sent, or to the words for it. A page that was built with another number has to be reloaded before its user can confirm. */
-export const ASK_DISCLOSURE_VERSION = 1 as const;
+export const ASK_DISCLOSURE_VERSION = 2 as const;
 
 /** Everything a model receives. */
 export const ASK_SENT = Object.freeze(["instructions", "message", "current_search", "active_filter_kinds"] as const);
@@ -130,7 +130,7 @@ export type AskNotSent = (typeof ASK_NOT_SENT)[number];
 
 /** The words for the entries above, for the panel to show. */
 export const ASK_DISCLOSURE_TEXT: Readonly<Record<AskSent | AskNotSent, string>> = Object.freeze({
-  instructions: "Fixed instructions that explain how a search is written.",
+  instructions: "Instructions that explain how a search is written. They are the same for everyone and include the current year (UTC).",
   message: "The message you are sending, exactly as you typed it. If it names a person, a Project or anything private, that is sent too. Do not type personal, confidential or unpublished information.",
   current_search: "The search so far: its topics, years, study design, age, author and journal names, whether you want papers with or without a private note (never the note itself), and the parts that could not be applied.",
   active_filter_kinds: "Which kinds of PaperLume filters are on (for example Projects), but not which ones you picked.",

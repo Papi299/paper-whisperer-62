@@ -130,7 +130,7 @@ const REASON =
 /** Here something begins that is asked for, whatever was left out before. */
 const BEGINS =
   `but|${REASON}|` +
-  "aber|sondern|pero|sino|mais|\u05d0\u05d1\u05dc|as long as|provided (?:that|they|it)|(?<=, ?)(?:i|we|they|(?:it|this|that|these|those)(?='s| (?:is|are|was|were|has|have|does|do|would|should|can|gives?|makes?|seems?)(?![\\p{L}\\p{Nd}]))|everybody|everyone|nobody|there|so|which|(?:al)?though|otherwise)|(?<!(?<![\\p{L}\\p{Nd}])(?:to|until|till|through) )now|(?:i|we) (?:want|need|prefer|would like)|i'd like|" +
+  "aber|sondern|pero|sino|mais|\u05d0\u05d1\u05dc|as long as|provided (?:that|they|it)|(?<=, ?)(?:i|we|they|(?:it|this|that|these|those)(?='s| (?:is|are|was|were|has|have|does|do|would|should|can|gives?|makes?|seems?)(?![\\p{L}\\p{Nd}]))|everybody|everyone|nobody|there|so|which|(?:al)?though|otherwise)|(?<!(?<![\\p{L}\\p{Nd}])(?:to|until|till|through|between [^,;.]+ and) )now|(?:i|we) (?:want|need|prefer|would like)|i'd like|" +
   "(?<=(?:^|,|\\b(?:and|then|please)) ?)(?:find|show|search|look|give|get|list|include|add|keep|focus|restrict|limit|try|with|what|which|who|how|where|is there|are there|do i|(?:can|could) (?:you|i))";
 /** The same. It also shows that "only 2020" means the year of publication. */
 const ONLY = "(?:only|just|solely)(?! ?(?:$|[.,;:!?)\\n\ue000-\ue009]|please))";
@@ -871,7 +871,6 @@ const designLimit = ({ plan }: SearchState): readonly StudyDesign[] => plan.limi
 /** Whether the search before left out papers of a design by its words. */
 const wasLeftOut = (before: SearchState, design: StudyDesign) => termsOf(before.plan.concepts, "exclude").some(({ text }) => designsIn(comparable(text, true)).some(({ designs }) => designs.includes(design)));
 
-const currentYear = () => new Date().getUTCFullYear();
 const yearsIn = ({ plan }: SearchState) => plan.limits.find((limit) => limit.kind === "years") ?? { from: null, to: null };
 const ENDS = ["from", "to"] as const;
 /** Whether all papers of a search are what a text names: "semaglutide trials" needs the topic and the design. Only then can years that are said of them hold for the whole search. */
@@ -894,10 +893,11 @@ function compareYears(said: Message, before: SearchState, after: SearchState, th
   // "Also 2015 to 2018" and "2023 as well" add them to the years that were there. "Also nothing before 2015" does not.
   const isOneEnd = ({ at }: AskedYears) => IS_ONE_END.test(said.marked.slice(...at));
   const isAdded = (some: AskedYears) => limit !== undefined && !some.isLeftOut && !isOneEnd(some) && (some.isAdded || said.adds(some.at));
-  // "2015 to 2020 instead of 2010 to 2020" and "not stop at 2019" give up what was there.
+  // "2015 to 2020 instead of 2010 to 2020" and "not stop at 2019" give up what was there. "Nothing from the last five years" leaves them out, which one limit can do.
   const isGivenUp = (some: AskedYears) => {
     const ends = ENDS.filter((end) => !some.said[end].includes("same"));
-    return some.isLeftOut && (ends.length > 1 || isOneEnd(some)) && ends.every((end) => some.said[end].includes(old[end])) && ends.some((end) => !some.said[end].includes(now[end]));
+    const isReplaced = ends.length > 1 && (some.from.length === 0 || /^(?:instead of|rather than) /i.test(said.wordsFor(some)));
+    return some.isLeftOut && (isReplaced || isOneEnd(some)) && ends.every((end) => some.said[end].includes(old[end])) && ends.some((end) => !some.said[end].includes(now[end]));
   };
   const asked = [...years.asked.filter((some) => !isGivenUp(some)), ...years.bare.filter(isAdded)];
   const wider = (end: (typeof ENDS)[number], year: number | null) => (year === null || old[end] === null ? null : Math[end === "from" ? "min" : "max"](year, old[end]));
@@ -915,10 +915,12 @@ function compareYears(said: Message, before: SearchState, after: SearchState, th
     asked.some((years) => isOneOf(years, end)) ||
     (now[end] === null && opened.includes(end)) ||
     (!isKept && now[end] === null ? !goesWithTheOther[end] || said.says(STARTS_OVER) || (!isOfOneEnd && said.saysOf(LIMIT_WORDS.years, `${INSTEAD}|make (?:it|that|this)`, AGES)) || (isGone && opened.length !== 1 && limit !== undefined && isLimitAsked(said, limit, undefined)) : isOnlyEnd(end) && said.isAboutYears && years.bare.some((some) => some[end].includes(now[end])));
+  // "Also since last year" is not done while the years end before it.
+  const isReached = ({ from, to }: AskedYears) => from.every((year) => typeof year !== "number" || year <= (now.to ?? year)) && to.every((year) => typeof year !== "number" || year >= (now.from ?? year));
   // "No trials before 2018" can be done in a search for trials, and in no other.
   const isSaidOfAll = (some: AskedYears) => hasOnly(said, after, said.partOf(some)!);
   return {
-    unfulfilled: asked.filter((some) => !ENDS.every((end) => some[end].includes("same") || isOneOf(some, end)) || (some.of !== null && !isSaidOfAll(some))),
+    unfulfilled: asked.filter((some) => !ENDS.every((end) => some[end].includes("same") || isOneOf(some, end)) || (some.of !== null && !isSaidOfAll(some)) || (isAdded(some) && !isReached(some))),
     isInvented: !ENDS.every(isExplained),
   };
 }
@@ -997,7 +999,7 @@ function inventedBy(said: Message, limit: OpenLimit | LocalLimit, old: OpenLimit
  * a limit, or says that the message leaves something out and nothing of the proposal does.
  * `isComplete` is false when the message also asked for something that is answered otherwise.
  */
-export function againstTheMessage(message: string, before: SearchState, after: SearchState, isComplete = true, thisYear = currentYear()): readonly string[] | null {
+export function againstTheMessage(message: string, before: SearchState, after: SearchState, thisYear: number, isComplete = true): readonly string[] | null {
   const said = read(message, before, after);
   const fresh = (role: ConceptRole) => without(termsOf(after.plan.concepts, role), termsOf(before.plan.concepts, role));
   const [required, excluded] = [fresh("require"), fresh("exclude")];
@@ -1039,7 +1041,7 @@ export function againstTheMessage(message: string, before: SearchState, after: S
  * does not ask for it, or null if it asks for everything that changes. Names of authors and
  * journals are among them. An empty list stands for another limit or a wish.
  */
-export function unasked(message: string, before: SearchState, after: SearchState, thisYear = currentYear()): readonly string[] | null {
+export function unasked(message: string, before: SearchState, after: SearchState, thisYear: number): readonly string[] | null {
   const said = read(message, before, after);
   const names = unspokenSigns(message, before, after);
   let isUnasked = names.length > 0;
@@ -1124,7 +1126,7 @@ export function unasked(message: string, before: SearchState, after: SearchState
  * years, study designs, and each thing that is to be left out. `others` are the words of the
  * parts that are answered in another way, as a question or as a wish that cannot be applied.
  */
-export function unfulfilled(message: string, before: SearchState, after: SearchState, others: readonly string[] = [], thisYear = currentYear()): readonly string[] {
+export function unfulfilled(message: string, before: SearchState, after: SearchState, thisYear: number, others: readonly string[] = []): readonly string[] {
   const said = read(message, before, after);
   // Nothing shows that a month is not applied, unless it stands among the others.
   const years = [...said.years(thisYear).asked.filter(({ isExact }) => !isExact), ...compareYears(said, before, after, thisYear).unfulfilled].sort((a, b) => a.at[0] - b.at[0]);

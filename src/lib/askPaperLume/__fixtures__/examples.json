@@ -21,7 +21,7 @@
         "can_choose": false,
         "models": [],
         "disclosure": {
-          "version": 1,
+          "version": 2,
           "provider": "google",
           "provider_name": "Google",
           "model": "google/gemini-4-hydrogen",
@@ -46,7 +46,7 @@
             "account"
           ]
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0",
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc",
         "problem": null
       }
     },
@@ -94,7 +94,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -636,7 +636,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -992,7 +992,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -1160,7 +1160,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -1294,7 +1294,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -2735,7 +2735,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -2932,7 +2932,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -2998,7 +2998,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -3208,7 +3208,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -3270,7 +3270,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -3604,7 +3604,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -3720,7 +3720,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -3755,7 +3755,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -3817,7 +3817,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {
@@ -3907,7 +3907,7 @@
         "request_id": "a5c00000-0000-4000-8000-00000000c015",
         "base_revision": 0,
         "disclosure": {
-          "version": 1,
+          "version": 2,
           "provider": "google",
           "provider_name": "Google",
           "model": "google/gemini-4-hydrogen",
@@ -3932,7 +3932,7 @@
             "account"
           ]
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       }
     },
     {
@@ -3951,7 +3951,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 409,
       "response": {
@@ -3979,7 +3979,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 503,
       "response": {
@@ -4021,7 +4021,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 504,
       "response": {
@@ -4133,7 +4133,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 402,
       "response": {
@@ -4170,7 +4170,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 409,
       "response": {
@@ -4200,7 +4200,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 503,
       "response": {
@@ -4309,7 +4309,7 @@
           }
         ],
         "disclosure": {
-          "version": 1,
+          "version": 2,
           "provider": "google",
           "provider_name": "Google",
           "model": "google/gemini-4-hydrogen",
@@ -4334,7 +4334,7 @@
             "account"
           ]
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0",
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc",
         "problem": null
       }
     },
@@ -4414,7 +4414,7 @@
           }
         ],
         "disclosure": {
-          "version": 1,
+          "version": 2,
           "provider": "anthropic",
           "provider_name": "Anthropic",
           "model": "anthropic/claude-opus-5-6",
@@ -4439,7 +4439,7 @@
             "account"
           ]
         },
-        "confirmation": "59c0d6851a80339f69c70c04605df3a535c417b09823a7a6142db21809b6b153",
+        "confirmation": "73e006bff8cc787aa4c2e044bd3d7c2e5905517fbca5c7c9366903da6c719362",
         "problem": null
       }
     },
@@ -4512,7 +4512,7 @@
           "model": null,
           "reasoning": null
         },
-        "confirmation": "f75c3457972701bf13ffab00b20599f3b03cd6b6c4828704b34d18e185a57ab0"
+        "confirmation": "a9548d2e9a36649d8cadf5177cf5406991d3054d2078e59fb48ff6d2a7e496cc"
       },
       "status": 200,
       "response": {

@@ -65,8 +65,8 @@ describe("the years of a message", () => {
     expect(isSearched("sleep, 2010-12", [2010, 2012])).toBe(false);
   });
   it("go on until today", () => {
-    for (const end of words("now, today, date, present, present day, this year, the present")) expectOnly(`sleep, 2015 to ${end}`, [[2015, null], [2015, 2027]]);
-    for (const text of ["from 2015 right up to today", "2015 all the way to now", "2015-now", "2015 \u2013 present", "papers on insomnia 2015-today"]) expectOnly(`sleep, ${text}`, [[2015, null], [2015, 2027]]);
+    for (const end of words("now, today, date, present, present day, the present")) expectOnly(`sleep, 2015 to ${end}`, [[2015, null], [2015, 2027]]);
+    for (const text of ["from 2015 right up to today", "2015 all the way to now", "2015-now", "2015 \u2013 present", "papers on insomnia 2015-today", "between 2015 and now", "between the start of 2015 and today"]) expectOnly(`sleep, ${text}`, [[2015, null], [2015, 2027]]);
   });
   it("are a list", () => {
     for (const text of ["2015 and 2016", "2015 or 2016", "2016 and 2015", "papers from 2015, and 2016"]) expectOnly(`sleep, ${text}`, [[2015, 2016]]);
@@ -92,23 +92,82 @@ describe("the years of a message", () => {
       for (const other of others(ends)) expect([text, other, isSearched(`sleep, ${text}`, other)]).toEqual([text, other, false]);
     }
   });
-  it("are counted from this one", () => {
+  it("are this year and the ones before it, as many as are asked for", () => {
     const counts = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
     counts.forEach((count, n) => {
-      for (const text of [`sleep, last ${count} years`, `sleep in the past ${n + 1} years`]) {
-        // Five years back from 2027 is 2022, and with 2027 the fifth of them is 2023. Later than this year, nothing was published.
-        for (const from of [2026 - n, 2027 - n]) expect([text, isSearched(text, [from, null]), isSearched(text, [from, 2027])]).toEqual([text, true, true]);
-        for (const ends of [[2025 - n, null], [2028 - n, null], [null, 2026 - n], [2026 - n, 2026]] as const) expect([text, ends, isSearched(text, ends)]).toEqual([text, ends, false]);
-      }
+      for (const text of [`sleep, last ${count} years`, `sleep in the past ${n + 1} years`]) expectOnly(text, [[2027 - n, 2027]]);
     });
-    expect([isSearched("sleep, the last decade", [2017, null]), isSearched("sleep, past two decades", [2007, null]), isSearched("sleep, last 5 yrs", [2022, null]), isSearched("sleep, the last decade", [2007, null]), isSearched("sleep, last 5 yrs", [2017, null])]).toEqual([true, true, true, false, false]);
-    // "Last year" is the one before this, and "the last year" can have begun in it.
-    expectOnly("papers from last year on sleep", [[2026, 2026]]);
-    expectOnly("this year's papers on sleep", [[2027, 2027], [2027, null]]);
-    for (const text of ["sleep, papers of the last year", "sleep in the past year"]) expect([text, ...[[2026, null], [2027, null], [2026, 2027], [2025, null], [null, 2026]].map(([from, to]) => isSearched(text, [from, to]))]).toEqual([text, true, true, true, false, false]);
+    for (const [text, from] of [["last 1 year", 2027], ["the past one year", 2027], ["last 5 yrs", 2023], ["last 99 years", 1929], ["the last five years, including this year", 2023], ["the last five years counting this year", 2023], ["the last decade", 2018], ["past two decades", 2008]] as const) expectOnly(`sleep, ${text}`, [[from, 2027]]);
     // In another year, they are others.
-    expect([isSearched("sleep, last five years", [2022, null], 2030), isSearched("sleep, last five years", [2025, null], 2030)]).toEqual([false, true]);
+    expect([[2023, 2027], [2026, 2030], [2025, 2030], [2026, null]].map(([from, to]) => isSearched("sleep, last five years", [from, to], 2030))).toEqual([false, true, false, false]);
+    // No limit has none of them, or begins behind its end.
+    for (const ends of [[2027, 2027], [2026, 2027], [null, 2027]] as const) expect([ends, isSearched("sleep, last 0 years", ends)]).toEqual([ends, false]);
+  });
+  it("end with the one before this when they have to be complete", () => {
+    for (const before of words("last, past, previous, preceding")) for (const complete of words("complete, completed, full, whole, complete calendar, completed calendar, full calendar, whole calendar")) {
+      expect([before, complete, isSearched(`sleep, the ${before} five ${complete} years`, [2022, 2026]), isSearched(`sleep, the ${before} five ${complete} years`, [2023, 2027])]).toEqual([before, complete, true, false]);
+    }
+    for (const [text, from] of [["the previous five complete calendar years", 2022], ["last 5 completed years", 2022], ["the last 1 full year", 2026], ["the last complete year", 2026], ["previous ten full yrs", 2017]] as const) expectOnly(`sleep, ${text}`, [[from, 2026]]);
+  });
+  it("are last year or this one, which are read like a year in numbers", () => {
+    expectOnly("papers from last year on sleep", [[2026, 2026]]);
+    expectOnly("this year's papers on sleep", [[2027, 2027]]);
+    for (const [text, right] of [
+      ["since last year", [2026, null]], ["starting last year", [2026, null]], ["since the beginning of last year", [2026, null]], ["since this year", [2027, null]], ["from last year on", [2026, null]], ["after last year", [2027, null]],
+      ["before last year", [null, 2025]], ["before this year", [null, 2026]], ["until last year", [null, 2026]], ["until the end of last year", [null, 2026]], ["ending last year", [null, 2026]], ["up to this year", [null, 2027]],
+      ["2015 to last year", [2015, 2026]], ["2015 to this year", [2015, 2027]], ["from last year to this year", [2026, 2027]],
+      ["from the beginning of last year", [2026, null]], ["last year or later", [2026, null]], ["published by the end of last year", [null, 2026]], ["last year or earlier", [null, 2026]], ["last year and before", [null, 2026]], ["this year or older", [null, 2027]],
+      ["between 2015 and last year", [2015, 2026]], ["between 2015 and this year", [2015, 2027]], ["between 2015 and the end of last year", [2015, 2026]], ["between last year and this year", [2026, 2027]],
+      ["this and last year", [2026, 2027]], ["last and this year", [2026, 2027]], ["this or last year", [2026, 2027]],
+      ["this year and last", [2026, 2027]], ["this year or last year", [2026, 2027]], ["last year and this year", [2026, 2027]], ["last year or this", [2026, 2027]], ["nothing from this year and last", [null, 2025]],
+    ] as const) expectOnly(`sleep, ${text}`, [right]);
+    for (const text of ["from last year to now", "since last year until today", "from the beginning of last year to now", "between last year and now", "between last year and today"]) expectOnly(`sleep, ${text}`, [[2026, null], [2026, 2027]]);
+    // But not with a month.
+    expect(missing("sleep, this year and last month")).toEqual(["this year", "last month"]);
+  });
+  it("are older than a number of them, which leaves one year open", () => {
     for (const text of ["papers older than 10 years on sleep", "papers more than ten years old on sleep", "papers over 10 years ago on sleep", "papers that are older than 10 years on sleep", "sleep, everything older than 10 yrs", "sleep, anything that is more than 10 years old"]) expect([text, isSearched(text, [null, 2017]), isSearched(text, [null, 2016]), isSearched(text, [2017, null]), isSearched(text, [null, 2018])]).toEqual([text, true, true, false, false]);
+  });
+
+  it("are shown first when whole years cannot be exactly what is asked for", () => {
+    for (const asked of [
+      // A time that is measured to the day,
+      "last 12 months", "past month", "previous 6 weeks", "preceding week", "last 90 days", "preceding 60 months ending today", "12 months until now", "five years to last year", "five years before this year", "last five years up to today", "last five years, ending today", "last five years to date", "last five years to the present", "last five years to the day",
+      // words that can mean one year more or less,
+      "past year", "previous year", "previous five years", "preceding 5 years", "last five calendar years", "previous calendar year", "past 2 full decades",
+      // and a number that is not read.
+      "last years", "last decades", "last few years", "last couple of years", "last several years", "last half a decade", "last 2.5 years", "last three to five years", "last two or three years", "last two and a half years", "last eleven years", "last twelve years", "last dozen years", "last fifteen years", "last twenty five years", "last 120 years", "last 5+ years",
+    ]) {
+      expect([asked, missing(`sleep, the ${asked}`)]).toEqual([asked, [asked]]);
+      for (const ends of [[2022, 2026], [2022, 2027], [2023, 2027], [2026, 2026], [2026, 2027], [2027, 2027], [2026, null], [1908, 2027]] as const) expect([asked, ends, judge(`sleep, the ${asked}`, ends)]).toEqual([asked, ends, expect.objectContaining({ kind: "refused", missing: [asked] })]);
+    }
+    // "The last year" is not "last year", and both can be meant with a month.
+    for (const [text, asked] of [["of the last year", "last year"], ["since October last year", "since October last year"], ["before March this year", "before March this year"], ["from late last year", "late last year"], ["until May last year", "until May last year"], ["2015 to June this year", "2015 to June this year"],
+      ["since October of last year", "since October of last year"], ["from the summer of last year", "the summer of last year"], ["from the first half of this year", "the first half of this year"], ["from the first six months of last year", "the first six months of last year"], ["from the early part of last year", "the early part of last year"],
+      ["from the end of last year", "the end of last year"], ["published at the end of last year", "the end of last year"], ["published at the start of last year", "the start of last year"], ["before the start of this year", "before the start of this year"], ["until the start of this year", "until the start of this year"]]) {
+      for (const ends of [[2026, 2026], [2026, 2027], [2026, null], [null, 2026], [2015, 2027]] as const) expect([text, ends, judge(`sleep, papers ${text}`, ends)]).toEqual([text, ends, expect.objectContaining({ kind: "refused", missing: [asked] })]);
+    }
+  });
+  it("are shown first when the words beside them make another time of them", () => {
+    for (const [text, asked = text] of [
+      ["older than the last five years"], ["before the last five years"], ["prior to the past 5 years"], ["from before the last decade", "before the last decade"], ["older than the last five complete years"], ["older than the past 12 months"], ["by last year"],
+      ["all years before this year"], ["the years before last year"], ["the year before last year"], ["the year before last"], ["last year and the year before"], ["last year and the two years before"], ["the last 2 years and 6 months", "last 2 years and 6 months"], ["the last year and a half", "last year and a half"],
+    ]) {
+      expect([text, missing(`sleep, papers ${text}`)]).toEqual([text, [asked]]);
+      for (const ends of [[2022, 2026], [2022, 2027], [2023, 2027], [2024, 2027], [2025, 2025], [2025, 2026], [2026, 2026], [2026, 2027], [2027, 2027], [2018, 2027], [2026, null], [null, 2017], [null, 2022], [null, 2025], [null, 2026]] as const) expect([text, ends, judge(`sleep, papers ${text}`, ends)]).toEqual([text, ends, expect.objectContaining({ kind: "refused", missing: [asked] })]);
+    }
+    // No range has the last five years, and this one not.
+    for (const without of ["not counting", "excluding", "but not", "without"]) for (const ends of [[2022, 2026], [2023, 2026], [2023, 2027]] as const) expect([without, ends, isSearched(`sleep, the last five years, ${without} this year`, ends)]).toEqual([without, ends, false]);
+    expect(missing("sleep, the last five years, not counting this year")).toEqual(["last five years", "not counting this year"]);
+    // To leave out what is older asks for the years themselves.
+    for (const text of ["nothing older than the last five years", "no papers older than the past 5 years", "exclude anything older than the last 5 years"]) expect([text, isSearched(`sleep, ${text}`, [2023, 2027]), isSearched(`sleep, ${text}`, [null, 2022]), isSearched(`sleep, ${text}`, [2022, 2027])]).toEqual([text, true, false, false]);
+  });
+  it("may come close when the message is told that they are no more than that", () => {
+    const told = (asked: string, [from, to]: Ends, kind: string) => judgeAnswer(`sleep, the ${asked}`, createSearch(), JSON.stringify({ add_concepts: [TOPIC], set_years: [{ from, to }], unsupported: [{ kind, words: asked }] }), 2027);
+    for (const asked of ["preceding 60 months ending today", "previous five years"]) {
+      for (const ends of [[2022, 2026], [2022, 2027], [2023, 2027]] as const) expect([asked, ends, told(asked, ends, "date_precision")]).toEqual([asked, ends, expect.objectContaining({ kind: "unsupported", missing: [] })]);
+      for (const ends of [[2021, 2027], [2022, null], [2024, 2027], [2022, 2025]] as const) expect([asked, ends, told(asked, ends, "date_precision").kind]).toEqual([asked, ends, "refused"]);
+    }
   });
 
   it("are the other ones when they are left out", () => {
@@ -119,6 +178,10 @@ describe("the years of a message", () => {
     for (const text of ["exclude papers that are older than 12 years", "nothing that is more than 12 years old", "exclude anything older than 12 years", "no papers older than 12 years"]) {
       for (const from of [2015, 2016]) expect([text, isSearched(`sleep, ${text}`, [from, null])]).toEqual([text, true]);
       for (const ends of [[2014, null], [2017, null], [null, 2015], [null, 2014]] as const) expect([text, ends, isSearched(`sleep, ${text}`, ends)]).toEqual([text, ends, false]);
+    }
+    // Nothing comes behind this year, and something does behind last year.
+    for (const [text, right] of [["nothing from the last five years", [[null, 2022]]], ["no papers of this year", [[null, 2026]]], ["exclude the past decade", [[null, 2017]]], ["nothing from last year", []], ["without the last five completed years", []]] as const) {
+      for (const ends of [[null, 2017], [null, 2021], [null, 2022], [null, 2025], [null, 2026], [2022, 2026], [2023, 2027], [2026, 2026], [2027, null]] as const) expect([text, ends, isSearched(`sleep, ${text}`, ends)]).toEqual([text, ends, right.some((one) => isSame(one, ends))]);
     }
     // No limit can leave out years in the middle.
     for (const ends of [[2015, 2018], [null, 2014], [2019, null]] as const) expect([ends, judge("sleep, no papers from 2015 to 2018", ends)]).toEqual([ends, expect.objectContaining({ kind: "refused", missing: ["no papers from 2015 to 2018"] })]);
@@ -132,7 +195,8 @@ describe("the years of a message", () => {
       const message = `sleep since ${date} 2015`;
       expect([message, judge(message, [2015, null])]).toEqual([message, expect.objectContaining({ kind: "refused", reason: "direction_unclear", missing: [message.slice(6)] })]);
     }
-    for (const [text, ends] of [["since 03/2015", [2015, null]], ["before March 2015", [null, 2014]], ["before March 2015", [null, 2015]], ["after mid 2015", [2015, null]], ["after mid 2015", [2016, null]], ["from March 2015 to May 2018", [2015, 2018]], ["2015 to June 2018", [2015, 2018]], ["March 2015 - 2018", [2015, 2018]], ["until May 2015", [null, 2015]]] as const) {
+    for (const [text, ends] of [["since 03/2015", [2015, null]], ["before March 2015", [null, 2014]], ["before March 2015", [null, 2015]], ["after mid 2015", [2015, null]], ["after mid 2015", [2016, null]], ["from March 2015 to May 2018", [2015, 2018]], ["2015 to June 2018", [2015, 2018]], ["March 2015 - 2018", [2015, 2018]], ["until May 2015", [null, 2015]],
+      ["since May of 2015", [2015, null]], ["from the first half of 2015", [2015, 2015]], ["from 2015 to May of 2018", [2015, null]], ["from 2015 to May of 2018", [2015, 2018]]] as const) {
       expect([text, judge(`sleep, ${text}`, ends)]).toEqual([text, expect.objectContaining({ kind: "refused", missing: [text] })]);
     }
   });
@@ -165,8 +229,10 @@ describe("a number that is no year of publication", () => {
     for (const [message, ends] of [["the 2015 sleep guidelines", [2015, 2015]], ["sleep in NHANES 2005-2010", [2005, 2010]], ["sleep, NHANES 2005-10 data", [2005, 2010]], ["sleep in the COVID 2019 era", [2019, 2019]], ["sleep, H1N1 2009", [2009, null]]] as const) expect([message, isSearched(message, ends)]).toEqual([message, false]);
   });
   it("is a part of a life, and not of the literature", () => {
-    for (const text of ["sleep in the last 2 years of life", "sleep in the last year of life", "sleep over the past decade of care"]) expect([text, isSearched(text, [2025, null]), isSearched(text, [2026, null]), isSearched(text, [2017, null])]).toEqual([text, false, false, false]);
-    for (const what of words("research, evidence, literature, publications, papers")) expect([what, isSearched(`sleep, the last five years of ${what}`, [2022, null]), isSearched(`sleep, the last five years of ${what}`, [2012, null])]).toEqual([what, true, false]);
+    for (const text of ["sleep in the last 2 years of life", "sleep in the last year of life", "sleep over the past decade of care"]) expect([text, missing(text), ...[[2026, 2027], [2027, 2027], [2018, 2027]].map(([from, to]) => isSearched(text, [from, to]))]).toEqual([text, [], false, false, false]);
+    for (const what of words("research, evidence, literature, publications, papers")) expect([what, isSearched(`sleep, the last five years of ${what}`, [2023, 2027]), isSearched(`sleep, the last five years of ${what}`, [2022, 2027])]).toEqual([what, true, false]);
+    // The same of months, before a word that could be a topic.
+    for (const text of ["sleep and past-month cannabis use", "sleep and last 30 days drinking", "sleep in the last 3 months of pregnancy"]) expect([text, missing(text)]).toEqual([text, []]);
   });
   it("stands alone, and the user decides", () => {
     for (const message of ["sleep 2015", "sleep, 2015", "sleep in 2015", "sleep and 2015"]) expect([message, isSearched(message, [2015, 2015]), isSearched(message, [2015, null])]).toEqual([message, false, false]);

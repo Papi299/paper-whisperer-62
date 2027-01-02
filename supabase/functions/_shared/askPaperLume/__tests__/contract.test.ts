@@ -179,7 +179,7 @@ describe("the disclosure", () => {
     // Raise ASK_DISCLOSURE_VERSION together with the words, and write down the new pair here. A page that was built with
     // the old words then knows that it must not ask for a confirmation with them.
     const words = createHash("sha256").update(JSON.stringify([ASK_SENT, ASK_NOT_SENT, ASK_DISCLOSURE_TEXT])).digest("hex");
-    expect([ASK_DISCLOSURE_VERSION, words.slice(0, 16)]).toEqual([1, "2b2664f5ba410d4c"]);
+    expect([ASK_DISCLOSURE_VERSION, words.slice(0, 16)]).toEqual([2, "48b0daf5484080f1"]);
   });
 
   it("cannot be changed while the function runs, because the user confirms it", () => {

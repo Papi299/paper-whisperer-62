@@ -2,9 +2,9 @@
  * One instance of the ask-paperlume function in a process of its own, against the local
  * Supabase stack (PAPERLUME-AI-RESEARCH-ASSISTANT-001C).
  *
- * It is wired like `supabase/functions/ask-paperlume/index.ts`, with two differences: a
- * written answer takes the place of the provider, and no request can leave this
- * computer. As a program it reads one job from standard input and prints what happened.
+ * It is wired like `supabase/functions/ask-paperlume/index.ts`, with three differences: a
+ * written answer takes the place of the provider, it is always the same day, and no request
+ * can leave this computer. As a program it reads one job from standard input and prints what happened.
  * `check-service.mjs` starts several of them at once.
  */
 import { pathToFileURL } from "node:url";
@@ -82,6 +82,7 @@ export async function askInstance({ api, publishableKey, secretKey }, { token, r
       return envelope(url, typeof reply === "string" ? reply : JSON.stringify(reply));
     },
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.UTC(2027, 0, 2),
     logger: { log: (line) => logs.push(line), warn: (line) => logs.push(line), error: (line) => logs.push(line) },
     ...changes,
   };

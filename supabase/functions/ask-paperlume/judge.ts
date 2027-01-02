@@ -107,8 +107,8 @@ function reportAnimals(message: string, state: SearchState, edit: SearchEdit): S
   return { ...edit, operations, unsupported: told ? edit.unsupported : [...edit.unsupported, { kind: "other", words }] };
 }
 
-/** Judge what a model answered to `message`, for the search `state`. */
-export function judgeAnswer(message: string, state: SearchState, answer: string, thisYear?: number): Judgement {
+/** Judge what a model answered to `message`, for the search `state`, in the year it was told. */
+export function judgeAnswer(message: string, state: SearchState, answer: string, thisYear: number): Judgement {
   const read = readProposal(answer, state);
   if (!read.ok) return { kind: "unusable", detail: read.detail };
   const parsed = parseSearchEdit(read.edit);
@@ -133,7 +133,7 @@ export function judgeAnswer(message: string, state: SearchState, answer: string,
   const isWhole = questions.length === 0 && unsupported.length === 0;
   const told = [...unsupported, ...questions].map(({ words }) => words);
   // The change shows what it does. What it does not do has to be said beside it.
-  const offered = (proposal: AskStep | null): Offered => (proposal ? { proposal, missing: unfulfilled(message, state, outcome.state, told, thisYear) } : NO_OFFER);
+  const offered = (proposal: AskStep | null): Offered => (proposal ? { proposal, missing: unfulfilled(message, state, outcome.state, thisYear, told) } : NO_OFFER);
   const refused = (reason: AskNotSearched["reason"], names: readonly string[] = [], proposal: AskStep | null = null): Judgement => ({ kind: "refused", reason, names, ...offered(proposal) });
   // If nothing else stands in the way of the change, the user can look at it and have it all the same.
   const toReview = isWhole && slow.length <= ASK_LIMITS.maxMinusNames && request.status === "ready" ? step : null;
@@ -143,7 +143,7 @@ export function judgeAnswer(message: string, state: SearchState, answer: string,
   if (unclear.length > 0) return refused("term_unclear", unclear);
   const lost = lostSigns(message, state, outcome.state, told);
   if (lost.length > 0) return refused("sign_changed", lost.map(({ name, sign }) => name + sign), toReview);
-  const against = againstTheMessage(message, state, outcome.state, isWhole, thisYear);
+  const against = againstTheMessage(message, state, outcome.state, thisYear, isWhole);
   if (against) return refused("direction_unclear", against, toReview);
   const more = unasked(message, state, outcome.state, thisYear);
   // If nothing at all would be left, that says more.

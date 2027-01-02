@@ -9,6 +9,11 @@
  * Not every number of four digits is a year of publication. One that stands alone, counts
  * something ("2000 mg"), or says when something else happened ("diagnosed after 2015") is
  * not read. A limit that was made of it is then shown to the user first.
+ *
+ * Years that are counted back from this one are whole calendar years, with both ends. In 2027
+ * "the last five years" are 2023 to 2027, and "the previous five complete calendar years" 2022
+ * to 2026 (docs/ask-paperlume-service.md §6). This module has no clock: whoever asks says
+ * which year it is.
  */
 
 /** Where something stands in a text. */
@@ -23,7 +28,7 @@ export interface AskedYears {
   readonly at: Span;
   readonly from: YearEnd;
   readonly to: YearEnd;
-  /** False for "March 2020" or "early 2020". A search knows whole years only. */
+  /** False for "March 2020", "early 2020" or "the last 12 months". A search knows whole years only. */
   readonly isExact: boolean;
   /** "Extend it to 2024" keeps the years that were there. */
   readonly isAdded: boolean;
@@ -48,10 +53,10 @@ export const whole = (pattern: string) => new RegExp(`(?<![\\p{L}\\p{Nd}_])(?:${
 const ANY_YEAR = "(?:1[5-9]|20)\\d(?:0s|\\d)";
 const YEAR = `(${ANY_YEAR})`;
 const THE = "(?:(?:the )?years? |the )?";
-/** "March 2020", "early 2020", "01/2020". */
+/** "March 2020", "early 2020", "01/2020", "May of 2020", "the first six months of 2020". */
 const DATE =
-  "((?:(?:the )?(?:beginning|start|middle|end) of |(?:early|mid|late|spring|summer|autumn|fall|winter|q[1-4]|" +
-  "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?|\\d{1,2}(?:st|nd|rd|th)?),? |\\d{1,2}[./]){0,3})";
+  "((?:(?:the )?(?:(?:(?:first|second|third|fourth|last) (?:[^ ]+ )?)?(?:beginning|start|middle|end|half|quarter|part|months?|weeks?|days?) of|(?:early|mid|late|spring|summer|autumn|fall|winter|q[1-4]|" +
+  "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?|\\d{1,2}(?:st|nd|rd|th)?),?(?: of)?) |\\d{1,2}[./]){0,3})";
 /** What a number counts if it is no year. */
 const COUNTED =
   "(?! ?(?:%|(?:m|k|mc|\u00b5|\u03bc)?g|m?l|mm|iu|kcal|units?|steps?|hours?|days?|weeks?|months?|patients?|participants?|people|persons?|subjects?|individuals?|(?:wo)?men|adults?|children|cases?|controls?|samples?|births?)(?![\\p{L}\\p{Nd}]))";
@@ -72,6 +77,9 @@ const FROM = `from${START_OF}`;
 const SINCE = `(?:since|${OR_IN}after|(?:start(?:s|ing)?|begin(?:s|ning)?|${FIRST_ONE})${SET_TO}(?: (?:in|at|from|with|of))?|back (?:to|until|as far as)|as far back as|as (?:of|from)|seit|ab|desde|depuis|\u05de\u05d0\u05d6)${START_OF}`;
 const TO_WORDS = "(?:until|till|through|up (?:to|until))(?: and including)?|bis|hasta|jusqu'en|\u05e2\u05d3";
 const UNTIL = `(?:${TO_WORDS}|runs? (?:up )?to|${OR_IN}before|(?:end(?:s|ing)?|stop(?:s|ping)?|cap(?:ped)?(?: (?:it|this|that|them|the (?:years?|range|search)))?|${LAST_ONE})${SET_TO}(?: (?:in|at|with|of))?)${END_OF}`;
+/** "At the start of last year" and "at the end of last year" are parts of it, and no limits. */
+const FROM_ON = `(?!(?<!from (?:the )?)(?:start|beginning) of )(?:${SINCE})`;
+const UP_TO = `(?!(?<!by (?:the )?)end of )(?:${UNTIL})`;
 /** "On" ends the phrase, or it begins a topic: "everything from 2023 on tirzepatide". */
 const ONWARDS = "onwards?|forwards?|on(?= ?(?:$|[^ \\p{L}\\p{Nd}]))|(?:and|or) (?:later|newer|after|up|onwards?|beyond|more recent)";
 const BACKWARDS = "(?:and|or) (?:older|earlier|before)";
@@ -80,19 +88,40 @@ const PAPERS = "papers?|articles?|stud(?:y|ies)|publications?|trials?|rcts?|revi
 /** "The last two years of life" are not those of the papers. */
 const OF_PAPERS = `(?! of (?!(?:${PAPERS}|research|evidence)(?![\\p{L}\\p{Nd}])))`;
 const COUNTS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-export const COUNT = `(\\d{1,2}|${COUNTS.slice(1).join("|")})`;
+const IN_WORDS = COUNTS.slice(1).join("|");
+export const COUNT = `(\\d{1,2}|${IN_WORDS})`;
 const UNITS = "years?|yrs?|decades?";
 const OLDER_THAN = `(?:older than|more than|over) ${COUNT}`;
+/** So a time begins that is counted back from now. */
+const BACK = "(?:last|past|previous|preceding)";
+const COMPLETE = "(?:complete|completed|full|whole)(?: calendar)?";
+/** Any number of them, also one that is not read as a number: "few", "2.5", "three to five", "fifteen". */
+const SOME = `(?:(?:\\d[^ ]*|a|few|couple|several|of|or|to|and|half|${IN_WORDS}|eleven|twelve|dozen|\\p{L}+(?:teen|ty)) ){1,4}`;
+/** Too short for a limit of whole years. */
+const SHORTER = "months?|weeks?|days";
+const NAMED = "(?:this|last) year";
+const THIS_OR_LAST = `${DATE}(this|last) year`;
+const NOW = "(?:the )?(?:now|today|present(?: day)?)";
+/** Behind a number of them: "the 60 months ending today", "the five years before this year". */
+const UP_TO_A_DAY = `,? (?:(?:${UNTIL}|to|before) (?:${NOW}|${NAMED})|to (?:date|the day))`;
+/** There is no such number in front. */
+const ALONE = `(?<!(?:${UNITS}|${SHORTER}),? )`;
+/** Any time that is counted from now. */
+const TIME = `(?:this year|${BACK} (?:${SOME})?(?:(?:${COMPLETE}|calendar) )?(?:${UNITS}|${SHORTER}))`;
 
 /** A wish for years begins like this. */
-export const BEGINS_YEARS = `(?:(?:${PAPERS}|all|only|just|from) ){0,3}(?:(?:${[AFTER, BEFORE, SINCE, UNTIL].join("|")}|from) ${THE}${DATE}${YEAR}|(?:the )?(?:last|past) (?:${COUNT} )?(?:${UNITS}))`;
+export const BEGINS_YEARS = `(?:(?:${PAPERS}|all|only|just|from) ){0,3}(?:(?:${[AFTER, BEFORE, SINCE, UNTIL].join("|")}|from) (?:${THE}${DATE}${YEAR}|${THIS_OR_LAST})|${DATE}this year|(?:the )?${BACK} (?:${SOME})?(?:(?:${COMPLETE}|calendar) )?(?:${UNITS}))`;
 /** The same, or a number of years. */
 export const IS_OF_YEARS = `${BEGINS_YEARS}|${OLDER_THAN} (?:${UNITS})`;
 
 const first = (year: string) => Number(year.slice(0, 4));
 /** The last year of a decade. */
 const last = (year: string) => first(year) + (year.endsWith("s") ? 9 : 0);
-const yearsIn = (count = "one", unit: string) => (/^\d/.test(count) ? Number(count) : COUNTS.indexOf(count)) * (unit.startsWith("decade") ? 10 : 1);
+/** The years in so many of a unit. A part of one counts as a whole one. */
+function yearsIn(count = "one", unit: string): number {
+  const number = /^\d/.test(count) ? Number(count) : COUNTS.indexOf(count);
+  return unit.startsWith("decade") ? number * 10 : Math.ceil(number / (unit.startsWith("m") ? 12 : unit.startsWith("w") ? 52 : unit.startsWith("day") ? 365 : 1));
+}
 const SAME: YearEnd = ["same"];
 
 interface Form {
@@ -102,18 +131,40 @@ interface Form {
   /** The groups that hold something more exact than a year. */
   readonly dates?: readonly number[];
   readonly isAdded?: true;
+  /** Nothing comes behind them. Left out, they leave what was before: "nothing from the last five years". */
+  readonly isUntilNow?: true;
   /** Before a word that could be a topic, or behind a name in capitals, these may be part of a title, as in "the 2015 guidelines" and "NHANES 2005-2010". */
   readonly standsAlone?: "before it" | "on both sides";
 }
 const between = (from: string, to: string) => (first(from) <= last(to) ? { from: [first(from)], to: [last(to)] } : null);
+const named = (word: string, thisYear: number) => (word === "last" ? thisYear - 1 : thisYear);
+/** "2015 to last year", "between 2015 and now". */
+const upTo: Form["read"] = ([, year, , end], thisYear) => ({ from: [first(year!)], to: end ? [named(end, thisYear)] : [null, thisYear] });
+/**
+ * Any other time that is counted back from now: to the day ("the last 12 months"), in words
+ * that can mean one year more or less ("the past year", "the previous five years"), or with a
+ * number that is not read ("the last few years"). Whole years come close, if it has a number,
+ * and it is never taken for exactly those.
+ */
+const NEARLY: Pick<Form, "dates" | "isUntilNow" | "read"> = {
+  dates: [1],
+  isUntilNow: true,
+  read: ([some, unit], thisYear) => {
+    // "The last years" may be any number, and "the last months" are less than a year.
+    const count = some?.trim() ?? (/^(?:year|yr|decade)s$/.test(unit!) ? "some" : "one");
+    const years = yearsIn(count, unit!);
+    return new RegExp(`^(?:\\d{1,3}|${IN_WORDS})$`).test(count) ? { from: [thisYear - years, thisYear - years + 1], to: [thisYear - 1, thisYear] } : { from: [], to: [] };
+  },
+};
 /** In this order: what one of them has read is no longer there for the next. */
 const FORMS: readonly Form[] = [
   // No span: the first year goes, and nothing shows which end the second one is.
-  { pattern: whole(`(?:chang|switch|mov|replac|shift)\\p{L}* (?:from )?${YEAR} (?:to|by|with|into)(?= ${YEAR})`), read: () => null },
-  { pattern: whole(`(?:extend|stretch|expand|widen)(?: [^ ,.;]+){0,6} to ${THE}${YEAR}`), isAdded: true, read: ([year]) => between(year!, year!) },
+  { pattern: whole(`(?:chang|switch|mov|replac|shift)\\p{L}* (?:from )?(?:${ANY_YEAR}|${NAMED}) (?:to|by|with|into)(?= (?:${ANY_YEAR}|${NAMED}))`), read: () => null },
+  { pattern: whole(`(?:extend|stretch|expand|widen)(?: [^ ,.;]+){0,6} to (?:${THE}${YEAR}|${THIS_OR_LAST})`), isAdded: true, dates: [1], read: ([year, , word], thisYear) => (word ? { from: [named(word, thisYear)], to: [named(word, thisYear)] } : between(year!, year!)) },
   { pattern: whole(`(?:${AFTER}) ${THE}${DATE}${YEAR}${COUNTED}`), dates: [0], read: ([date, year]) => ({ from: date ? [last(year!), last(year!) + 1] : [last(year!) + 1], to: SAME }) },
   { pattern: whole(`(?:${BEFORE}) ${THE}${DATE}${YEAR}${COUNTED}`), dates: [0], read: ([date, year]) => ({ from: SAME, to: date ? [first(year!) - 1, first(year!)] : [first(year!) - 1] }) },
-  { pattern: whole(`(?:(?:${FROM}|between|${SINCE}) )?${THE}${DATE}${YEAR}(?: right| all the way)?${TO}(?:(last year)|(?:the )?(?:now|today|date|present(?: day)?|this year))`), dates: [0], read: ([, year, isLast], thisYear) => ({ from: [first(year!)], to: isLast ? [thisYear - 1] : [null, thisYear] }) },
+  { pattern: whole(`(?:(?:${FROM}|between|${SINCE}) )?${THE}${DATE}${YEAR}(?: right| all the way)?${TO}(?:${THIS_OR_LAST}|${NOW}|date)`), dates: [0, 2], read: upTo },
+  { pattern: whole(`between${START_OF} ${THE}${DATE}${YEAR} and${END_OF} (?:${THIS_OR_LAST}|${NOW})`), dates: [0, 2], read: upTo },
   { pattern: whole(`(?:${FROM}|between|during|in|von|zwischen|de|entre|${SINCE}) ${THE}${DATE}${YEAR}${TO}${THE}${DATE}${YEAR}${COUNTED}`), dates: [0, 2], read: ([, from, , to]) => between(from!, to!) },
   { pattern: whole(`(?:between|zwischen|entre)${START_OF} ${THE}${DATE}${YEAR} (?:and|und|y|et)${END_OF} ${THE}${DATE}${YEAR}${COUNTED}`), dates: [0, 2], read: ([, from, , to]) => between(from!, to!) },
   { pattern: whole(`${DATE}${YEAR}${TO}${THE}${DATE}${YEAR}${COUNTED}`), dates: [0, 2], standsAlone: "on both sides", read: ([, from, , to]) => between(from!, to!) },
@@ -134,17 +185,33 @@ const FORMS: readonly Form[] = [
   { pattern: whole(`(?<=(?:published|appeared|available|out) )by( (?:the )?end of)? ${THE}${DATE}${YEAR}`), dates: [1], read: ([end, , year]) => ({ from: SAME, to: end ? [last(year!)] : [last(year!), first(year!) - 1] }) },
   // "Papers from 2020" can be those of 2020, or those since then. "From the 1990s" are those of ten years.
   { pattern: whole(`${FROM} ${THE}${DATE}${YEAR}${COUNTED}`), dates: [0], standsAlone: "before it", read: ([, year]) => ({ from: [first(year!)], to: year!.endsWith("s") ? [last(year!)] : [last(year!), "same"] }) },
-  { pattern: whole(`(?:(?:${PAPERS}) (?:(?:in|during|of) )?|\ue009 ?(?:(?:in|during) )?)${THE}${DATE}${YEAR}${COUNTED}|${YEAR} (?:only|papers|articles|publications)`), dates: [0], standsAlone: "before it", read: ([, year, other]) => between((year ?? other)!, (year ?? other)!) },
-  // "Until today" ends nowhere.
-  { pattern: whole(`(?:${TO_WORDS}) (?:(last year)|(?:the )?(?:now|today|present(?: day)?|this year))`), read: ([isLast], thisYear) => ({ from: SAME, to: isLast ? [thisYear - 1] : [null, thisYear] }) },
-  { pattern: whole(`(?<!(?:the|past) )last year${OF_PAPERS}`), read: (_, thisYear) => between(String(thisYear - 1), String(thisYear - 1)) },
-  { pattern: whole("this year"), read: (_, thisYear) => ({ from: [thisYear], to: [thisYear, null, "same"] }) },
-  // "The last five years" begin four or five years ago. "The last years" may be any number.
-  { pattern: whole(`(?:last|past) (?:${COUNT} )?(${UNITS})${OF_PAPERS}`), read: ([count, unit], thisYear) => (count || !unit!.endsWith("s") ? { from: [0, 1].map((n) => thisYear - yearsIn(count, unit!) + n), to: ["same", null, thisYear] } : null) },
+  { pattern: whole(`(?:(?:${PAPERS}) (?:(?:in|at|during|of) )?|\ue009 ?(?:(?:in|during) )?)${THE}${DATE}${YEAR}${COUNTED}|${YEAR} (?:only|papers|articles|publications)`), dates: [0], standsAlone: "before it", read: ([, year, other]) => between((year ?? other)!, (year ?? other)!) },
+  // "This year and last" are two, as "2026 and 2027" are.
+  { pattern: whole(`(?:this year (?:and|or) last|last year (?:and|or) this)(?: year)?(?! (?:${SHORTER}))|(?:this (?:and|or) last|last (?:and|or) this) year`), isUntilNow: true, read: (_, thisYear) => ({ from: [thisYear - 1], to: [thisYear] }) },
+  { pattern: whole(`(?:from|since|between)${START_OF} ${THIS_OR_LAST} (?:to|(?<=between [^,]*)and|${TO_WORDS})${END_OF} (?:${THIS_OR_LAST}|${NOW}|date)`), dates: [0, 2], read: ([, from, , to], thisYear) => ({ from: [named(from!, thisYear)], to: to ? [named(to, thisYear)] : [null, thisYear] }) },
+  // "Since last year" and "before this year" have one end, and "until today" has none.
+  { pattern: whole(`${FROM_ON} ${THIS_OR_LAST}(?: (?:${ONWARDS}))?|(?:from )?${THIS_OR_LAST} (?:${ONWARDS})`), dates: [0, 2], read: ([, since, , from], thisYear) => ({ from: [named((since ?? from)!, thisYear)], to: SAME }) },
+  { pattern: whole(`(?:${AFTER}) ${THIS_OR_LAST}`), dates: [0], read: ([, year], thisYear) => ({ from: [named(year!, thisYear) + 1], to: SAME }) },
+  { pattern: whole(`${ALONE}(?:${BEFORE}) ${THIS_OR_LAST}`), dates: [0], read: ([, year], thisYear) => ({ from: SAME, to: [named(year!, thisYear) - 1] }) },
+  { pattern: whole(`${ALONE}(?!last year)${UP_TO} (?:${THIS_OR_LAST}|${NOW})|${THIS_OR_LAST} (?:${BACKWARDS})`), dates: [0, 2], read: ([, until, , to], thisYear) => ({ from: SAME, to: (until ?? to) ? [named((until ?? to)!, thisYear)] : [null, thisYear] }) },
+  { ...NEARLY, pattern: whole(`(?:${BACK} )?(${SOME})(${UNITS}|${SHORTER})${UP_TO_A_DAY}`) },
+  // The words beside such a time can make another one of it: "older than the last five years", "the year before last year", "the last 2 years and 6 months". "Nothing older than the last five years" has just those.
+  {
+    pattern: whole(`(?<![\ue000-\ue003][^,\ue000-\ue009]*)(?:(?:(?:the|all) )?years? )?(?:${BEFORE}|by) (?:the )?${TIME}|(?:the )?year before last|${TIME} (?:and|or|plus) (?:the )?(?:${SOME})?(?:${UNITS}|${SHORTER}|half)(?: before)?`),
+    read: () => ({ from: [], to: [] }),
+  },
+  // "The previous five complete calendar years" end with the one before this, and "the last five years" with this one.
+  { pattern: whole(`${BACK} (?:${COUNT} ${COMPLETE} (?:years?|yrs?)|${COMPLETE} year)${OF_PAPERS}`), read: ([count], thisYear) => ({ from: [thisYear - yearsIn(count, "year")], to: [thisYear - 1] }) },
+  { pattern: whole(`(?:last|past) (?:${COUNT} (${UNITS})|(decade))(?:,? (?:including|counting) this year)?${OF_PAPERS}`), isUntilNow: true, read: ([count, unit, decade], thisYear) => ({ from: [thisYear - yearsIn(count, (unit ?? decade)!) + 1], to: [thisYear] }) },
+  { pattern: whole(`(?:counting )?${DATE}(?<!(?:the|past) )last year(?!${UP_TO_A_DAY})${OF_PAPERS}`), dates: [0], read: (_, thisYear) => ({ from: [thisYear - 1], to: [thisYear - 1] }) },
+  { pattern: whole(`(?:counting )?${DATE}this year`), dates: [0], isUntilNow: true, read: (_, thisYear) => ({ from: [thisYear], to: [thisYear] }) },
+  { ...NEARLY, pattern: whole(`${BACK} (${SOME})?(?:(?:${COMPLETE}|calendar) )?(${UNITS})${OF_PAPERS}`) },
+  // "Past month cannabis use" is a topic.
+  { ...NEARLY, standsAlone: "before it", pattern: whole(`${BACK} (${SOME})?(${SHORTER})${OF_PAPERS}`) },
   { pattern: whole(`(?<=(?:^|(?:${PAPERS}|(?:any|every)thing|[\ue000-\ue009])(?: (?:that|which) (?:is|are))?) ?)${OLDER_THAN} (${UNITS})(?: ago| old)?`), read: ([count, unit], thisYear) => ({ from: SAME, to: [0, 1].map((n) => thisYear - yearsIn(count, unit!) - n) }) },
 ];
-/** Such a wish speaks of one end only: "start in 2003 instead" keeps the last year. "Last year" alone is the one that has just gone. */
-export const IS_ONE_END = new RegExp(`^(?!last year$)(?:start|begin|end|stop|cap|${FIRST_ONE}|${LAST_ONE})(?!\\p{L}*ly)|.(?:${FIRST_ONE}|${LAST_ONE})$`, "u");
+/** Such a wish speaks of one end only: "start in 2003 instead" keeps the last year. "Last year" without a number is the one that has just gone. */
+export const IS_ONE_END = new RegExp(`^(?!last years?(?!.*${ANY_YEAR}))(?:start|begin|end|stop|cap|${FIRST_ONE}|${LAST_ONE})(?!\\p{L}*ly)|${ANY_YEAR}${AS_THE} (?:${FIRST_ONE}|${LAST_ONE})$`, "u");
 /** In front of an order: "don't drop the upper limit" is none. */
 export const NOT_DENIED = "(?<!(?:not|never|no need to) )";
 /** An order to take one away: "drop the upper limit", "no end date", "don't cap the end". */
@@ -177,9 +244,9 @@ const OLDER = ofPapers(OLD, "(?: (?!(?:adults?|people|persons?|patients?|men|wom
 const DECADE = whole("(?:from|since|in|of|during|before|after|until) the (?:(?:early|mid|late)[ -])?(?:'?[5-9]0s|(?:fif|six|seven|eigh|nine)ties)");
 
 /** One less for the last year of what is left, one more for the first. */
-function leftOut({ from, to }: Pick<AskedYears, "from" | "to">): Pick<AskedYears, "from" | "to"> {
+function leftOut({ from, to }: Pick<AskedYears, "from" | "to">, isUntilNow: boolean): Pick<AskedYears, "from" | "to"> {
   const moved = (end: YearEnd, by: number) => end.filter((year) => typeof year === "number").map((year) => year + by);
-  if (to.includes("same")) return { from: SAME, to: moved(from, -1) };
+  if (to.includes("same") || isUntilNow) return { from: SAME, to: moved(from, -1) };
   // Years in the middle cannot be left out with one limit.
   return from.includes("same") ? { from: moved(to, 1), to: SAME } : { from: [], to: [] };
 }
@@ -193,7 +260,7 @@ function leftOut({ from, to }: Pick<AskedYears, "from" | "to">): Pick<AskedYears
 export function readYears(text: string, sideOf: (at: Span, isLastYear: boolean) => { readonly side: Side; readonly of: Span | null }, isSmall: (text: string) => boolean, isName: (word: string) => boolean, thisYear: number): ReadYears {
   const asked: AskedYears[] = [];
   let rest = text;
-  for (const { pattern, read, dates = [], standsAlone, isAdded = false } of FORMS) {
+  for (const { pattern, read, dates = [], standsAlone, isAdded = false, isUntilNow = false } of FORMS) {
     rest = rest.replace(pattern, (found: string, ...more: unknown[]) => {
       const index = more.find((value): value is number => typeof value === "number")!;
       const groups = more.slice(0, more.indexOf(index)) as (string | undefined)[];
@@ -205,7 +272,7 @@ export function readYears(text: string, sideOf: (at: Span, isLastYear: boolean) 
       if (years) {
         const { side, of } = sideOf(at, years.from.includes("same") && !years.to.includes("same"));
         const isLeftOut = side === "out";
-        if (isLeftOut || side === "in") asked.push({ at, ...(isLeftOut ? leftOut(years) : years), said: years, isExact: dates.every((group) => !groups[group]?.trim()), isAdded, isLeftOut, of });
+        if (isLeftOut || side === "in") asked.push({ at, ...(isLeftOut ? leftOut(years, isUntilNow) : years), said: years, isExact: dates.every((group) => !groups[group]?.trim()), isAdded, isLeftOut, of });
       }
       return "_".repeat(found.length);
     });

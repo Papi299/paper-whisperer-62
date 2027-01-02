@@ -30,7 +30,7 @@ const marked = after(topic(0, "ER+"), topic(1, "breast cancer"));
 
 /** Every judgement passes through here: what leaves with one can be applied to the search it was made for. */
 function judge(message: string, state: SearchState, answer: unknown) {
-  const judgement = judgeAnswer(message, state, typeof answer === "string" ? answer : JSON.stringify(answer));
+  const judgement = judgeAnswer(message, state, typeof answer === "string" ? answer : JSON.stringify(answer), 2027);
   const step = judgement.kind === "change" ? judgement.step : "proposal" in judgement ? judgement.proposal : null;
   if (step) {
     const next = applyStep([state], step);

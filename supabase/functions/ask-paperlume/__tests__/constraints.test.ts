@@ -1342,6 +1342,10 @@ describe("a sentence about the search as it stands", () => {
     ["No surgery, that's for another paper", [sleep], [add(X("surgery"))], [add(R("surgery"))]],
     ["please no children, as the dose is different", [sleep], [add(X("children")), age("exclude_child_only")], [age("require_child"), add(R("children"))]],
     ["no reviews, my supervisor wants trials", [sleep], [all(design(RCT), add(X("reviews")))], [all(design("review"), add(X("trials")))]],
+    ["exclude smokers, past-month cannabis users and children", [sleep], [add(X("smokers"), X("past-month cannabis users"), X("children"))], [add(X("smokers"), R("children")), add(X("smokers"), R("past-month cannabis users"), R("children"))]],
+    ["exclude papers on stroke, last-week drinking and dementia", [sleep], [add(X("stroke"), X("last-week drinking"), X("dementia"))], [add(X("stroke"), R("dementia"))]],
+    ["exclude surgery, last five years", [sleep], [{ ...add(X("surgery")), ...years(2023, 2027) }], [add(X("surgery")), { ...add(X("surgery")), ...years(null, 2022) }]],
+    ["exclude surgery, last 12 months", [sleep], [], [add(X("surgery")), { ...add(X("surgery")), ...years(2026, 2027) }]],
     ["exclude letters, our librarian has those", [sleep], [add(X("letters"))], [add(R("letters"))]],
     ["no yoga, our patients are children", [sleep], [all(add(X("yoga")), age("require_child"))], [add(X("yoga"))]],
     ["no problem, only since 2018", [sleep], [later], [{ ...add(X("problem")), ...later }, years(null, 2017)]],
@@ -1358,12 +1362,25 @@ describe("a sentence about the search as it stands", () => {
     ["from 2015 to last year", dated, [years(2015, 2026)], [years(2015, null), years(2015, 2020), years(2015, 2025)]],
     ["until today", dated, [years(2010, null), years(2010, 2027)], [years(null, 2020), years(2027, null), years(2010, 2025)]],
     ["from 2015 to now", dated, [years(2015, null), years(2015, 2027)], [years(2015, 2020), years(2015, 2026)]],
-    ["the last ten years only", dated, [years(2017, null), years(2018, null), years(2018, 2027)], [years(2007, null), years(null, 2017), years(2010, 2017)]],
+    ["the last ten years only", dated, [years(2018, 2027)], [years(2017, 2027), years(2018, null), years(2018, 2020), years(2007, null), years(null, 2017), years(2010, 2017)]],
     ["the range should run to 2023 and not stop at 2019", [sleep, years(2008, 2019)], [years(2008, 2023)], [years(2008, null), years(2023, null)]],
     ["Please extend the end of the publication period to 2025.", dated, [years(2010, 2025)], [years(2025, null), years(2025, 2025)]],
     ["That's a bit thin. Go back as far as 1995.", dated, [years(1995, 2020)], [years(1995, 1995), years(null, 1995)]],
     ["Widen the years on both sides, 2000 to 2026 rather than 2010 to 2020", dated, [years(2000, 2026)], [years(2000, 2020)]],
     ["2015 to 2020 instead of 2010 to 2020", dated, [years(2015, 2020)], [years(2015, null)]],
+    // To leave them out is not to give up the limit to them.
+    ["now exclude papers from the last five years", [sleep, years(2023, 2027)], [years(null, 2022)], [gone("years"), years(2018, 2022)]],
+    ["papers since 2015, but nothing from the last five years", [sleep, years(2023, 2027)], [years(2015, 2022)], [years(2015, 2027), years(2015, null), gone("years")]],
+    ["remove the last decade", [sleep, years(2018, 2027)], [years(null, 2017)], [gone("years")]],
+    ["exclude papers from this year", [sleep, years(2027, 2027)], [years(null, 2026)], [gone("years")]],
+    ["no papers from this year and last", [sleep, years(2026, 2027)], [years(null, 2025)], [gone("years")]],
+    ["the last ten years instead of the last five years", [sleep, years(2023, 2027)], [years(2018, 2027)], [years(2018, 2022), gone("years")]],
+    ["the last ten years rather than this year", [sleep, years(2027, 2027)], [years(2018, 2027)], [years(2018, 2026), gone("years")]],
+    // What is added has to be there.
+    ["also papers since last year", dated, [years(2010, null)], [years(2010, 2020), years(2026, null)]],
+    ["adults, also papers since last year", dated, [{ ...add(R("adults")), ...years(2010, null) }], [add(R("adults"))]],
+    ["also papers before 2005", dated, [years(null, 2020)], [years(2010, 2020), years(null, 2004)]],
+    ["last year and earlier too", [sleep, years(2027, 2027)], [years(null, 2027)], [years(2027, 2027), years(null, 2026)]],
     ["start in 2012, not in 2010", dated, [years(2012, 2020)], [years(2012, null), years(2010, 2012)]],
     ["exclude 2012 to 2014", dated, [], [years(2012, 2014), years(2010, 2012), gone("years")]],
     ["2015 to 2018 would be fine", [sleep], [years(2015, 2018)], [years(2015, null), years(2018, 2018)]],
@@ -1412,7 +1429,7 @@ describe("what a proposal leaves undone", () => {
 
   it("is told in the words of the message, each part once", () => {
     const S = searchFrom(add(R("sleep")));
-    const missing = (message: string) => unfulfilled(message, S, S, [], THIS_YEAR);
+    const missing = (message: string) => unfulfilled(message, S, S, THIS_YEAR);
     expect(missing("Only RCTs, published SINCE 2019; No Case Reports or Letters.")).toEqual(["SINCE 2019", "RCTs", "Case Reports", "Letters"]);
     expect(missing("RCTs, only RCTs")).toEqual(["RCTs"]);
     expect(missing("nothing older than 2015, exclude NO synthase")).toEqual(["nothing older than 2015", "NO synthase"]);
@@ -1423,6 +1440,6 @@ describe("what a proposal leaves undone", () => {
     expect(missing("no case reports, before 2018")).toEqual(["before 2018", "case reports"]);
     expect(missing("sleep")).toEqual([]);
     // A topic does for a design if it says as much.
-    expect([["RCT"], ["randomised trials"], ["trials"], ["clinical trials"]].map((topic) => unfulfilled("RCTs on sleep", S, searchFrom(add(R("sleep")), add(R(...topic))), [], THIS_YEAR))).toEqual([[], [], ["RCTs"], ["RCTs"]]);
+    expect([["RCT"], ["randomised trials"], ["trials"], ["clinical trials"]].map((topic) => unfulfilled("RCTs on sleep", S, searchFrom(add(R("sleep")), add(R(...topic))), THIS_YEAR))).toEqual([[], [], ["RCTs"], ["RCTs"]]);
   });
 });

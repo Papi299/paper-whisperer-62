@@ -17,7 +17,9 @@
  *         take too long are answered without a model;
  *      3. the model and level can be used, and the user has confirmed exactly this
  *         disclosure;
- *      4. the filters picked in PaperLume still exist;
+ *      4. the filters picked in PaperLume still exist, and the server's clock shows a year.
+ *         It is read here and not again: the model is told that year, and its answer is
+ *         judged by it, also when the next one has begun by then;
  *      5. the database lets this one instance have the request, for nothing, and the model
  *         and level are read again. If anything changed, nothing is sent;
  *      6. the database checks the pilot again and takes one unit of the AI quota, in one
@@ -87,6 +89,8 @@ export interface AskDeps {
   getSystemDefaultModel(): AiProviderModel<RegisteredAiProvider>;
   fetchImpl(url: string, init: RequestInit): Promise<Response>;
   sleep(ms: number): Promise<void>;
+  /** The server's clock, in milliseconds. */
+  now(): number;
   createTimeoutSignal?(ms: number): AbortSignal;
   logger?: { log(message: string): void; warn(message: string): void; error(message: string): void };
 }
@@ -285,6 +289,11 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
   const broken = await checkFilters(visit, state);
   if (broken?.kind === "failed") return fail(broken.error, about);
   if (broken?.kind === "not_searched") return notSearched("none", broken.reason, broken.names, broken.filters);
+  const thisYear = new Date(deps.now()).getUTCFullYear();
+  if (!(thisYear >= LIBRARY_SEARCH_LIMITS.minYear && thisYear <= LIBRARY_SEARCH_LIMITS.maxYear)) {
+    logger.error(`${LABEL} no_clock=1`);
+    return fail("temporarily_unavailable", about);
+  }
 
   // 5. — without a way to end the request, it is not begun.
   const print = await deps.fingerprint(JSON.stringify([ASK_VERSION, message, base_revision, request.steps, request.selection, request.confirmation]));
@@ -314,7 +323,7 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
     const stopped = await attempt.start();
     if (stopped) return stop(stopped);
 
-    const call = await generateWithRegisteredAiProvider(route.model, buildGenerationRequest(message, state), route.policy, {
+    const call = await generateWithRegisteredAiProvider(route.model, buildGenerationRequest(message, state, thisYear), route.policy, {
       apiKey: route.apiKey,
       label: LABEL,
       fetchImpl: deps.fetchImpl,
@@ -322,7 +331,7 @@ async function ask(visit: Visit, request: AskMessageRequest): Promise<Response> 
       createTimeoutSignal: deps.createTimeoutSignal,
       logger,
     });
-    const judgement: Judgement = call.ok ? judgeAnswer(message, state, call.text) : { kind: "unusable", detail: call.kind };
+    const judgement: Judgement = call.ok ? judgeAnswer(message, state, call.text, thisYear) : { kind: "unusable", detail: call.kind };
     const searched = judgement.kind === "change" ? await search(visit, judgement.state, { limit: ASK_LIMITS.firstPageSize }) : null;
 
     // The user got an answer: a result, also an empty one, a question, or what cannot be applied.
