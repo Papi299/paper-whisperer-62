@@ -1963,9 +1963,9 @@ It must return exactly one row, and works from the tester's next call. Deleting 
 
 **Local evidence.** `runLibrarySearchUpgradeLane` in `scripts/e2e-local.mjs`, part of `npm run test:db:local`, resets once to `20261224231518`, seeds four accounts with papers and pushes from a tree that ends at this version. The dry run lists this file alone, the ledger gains one row, exactly the expected objects appear, and nothing else in `public`, no policy elsewhere and no account changes. The owner and an enrolled tester find only their own paper; a manager, an ordinary user and a revoked tester are refused. The result equals a clean replay to the same version. Suites `040` and `041` run separately, on the full replay.
 
-### 6.29 `20261231193500` (Ask PaperLume: the paid requests of the conversation service, C66) — PREPARED, NOT APPLIED
+### 6.29 `20261231193500` (Ask PaperLume: the paid requests of the conversation service, C66) — APPLIED 2027-01-02 by `001C4`; its Edge Function is NOT DEPLOYED
 
-**Status: PREPARED. Not applied to any hosted database.** Every step below needs its own authorization. `001C1` revised the file on 2027-01-01, before the merge, when it had run only on local databases and in CI. Once it is applied anywhere else, it must not be edited: a correction is then a new migration.
+**Status: APPLIED in Production on 2027-01-02. No further push is needed, and the file must not be edited any more: a correction is a new migration.** Nothing that is deployed calls its three functions, because the Edge Function that will do so is not deployed (§7j). What was done and seen is in the record below. The steps under Before, Apply and After are kept as they were written for this rollout. `001C1` had revised the file on 2027-01-01, before the merge, when it had run only on local databases and in CI.
 
 **What it does.** One transaction. It adds the table `assistant_requests`, created empty, `claim_assistant_request(uuid, uuid, text)` and `start_assistant_request(uuid, uuid)` for `authenticated`, and `settle_assistant_request(uuid, uuid, uuid, text, text)` for `service_role` alone. Two CHECK constraints of `ai_provider_usage_events` each accept one more value: `operation` also `ask`, and `model_selection_source` also `request`. No existing row changes. Why the table is needed and how long a row lives is in [ask-paperlume-service.md](ask-paperlume-service.md) §9.
 
@@ -1973,11 +1973,19 @@ It must return exactly one row, and works from the tester's next call. Deleting 
 
 **Locks.** Adding the two constraints takes an ACCESS EXCLUSIVE lock on `ai_provider_usage_events` and reads the table once. The foreign key takes a SHARE ROW EXCLUSIVE lock on `auth.users`, so a sign-in waits until the transaction ends. No policy is created, so the wider locks of §6.28 do not occur. The file waits at most 500 ms for a lock. If it gives way, it fails with `55P03` and changes nothing.
 
-**Before.** Read-only: the ledger ends with `20261228162447`; neither the table nor the three functions exist. From a clean export of the merge, `supabase db push --linked --dry-run` lists exactly this file. Anything else means stop.
+**Before** (done on 2027-01-02). Read-only: the ledger ends with `20261228162447`; neither the table nor the three functions exist. From a clean export of the merge, `supabase db push --linked --dry-run` lists exactly this file. Anything else means stop.
 
-**Apply.** One `supabase db push --linked --yes`, never retried automatically. The file refuses to commit if the pilot gate, the quota functions or the two constraints are not the reviewed ones before it, or if what it creates is not the reviewed state after it.
+**Apply** (done once, on 2027-01-02). One `supabase db push --linked --yes`, never retried automatically. The file refuses to commit if the pilot gate, the quota functions or the two constraints are not the reviewed ones before it, or if what it creates is not the reviewed state after it.
 
-**After.** Read-only: the ledger has one more row; the table is empty, with row-level security enabled and forced, no policy and no grant to any role; `claim_assistant_request` and `start_assistant_request` are executable by `authenticated` alone and `settle_assistant_request` by `service_role` alone, all three `SECURITY DEFINER` with `search_path = public, pg_temp`; both constraints are valid. Do not call them to test them: a claim holds the account up for 30 seconds, and a start uses a unit.
+**After** (done). Read-only: the ledger has one more row; the table is empty, with row-level security enabled and forced, no policy and no grant to any role; `claim_assistant_request` and `start_assistant_request` are executable by `authenticated` alone and `settle_assistant_request` by `service_role` alone, all three `SECURITY DEFINER` with `search_path = public, pg_temp`; both constraints are valid. Do not call them to test them: a claim holds the account up for 30 seconds, and a start uses a unit.
+
+**Record** (`001C4`). All times are UTC, on 2027-01-02.
+
+- **Push.** PR #418 had merged at 00:20:50 as `30d2e0257aba348ee60bafc5922cc5a6832b92ec`. At the time of the push `main` was at `f4c5b81b930c4e8fe3079f5b9ed963ea6523d77c`, which differs from that merge in `package-lock.json` alone. Supabase CLI 2.111.0 worked from a clean export of the merge, where the file is the blob `e6bde548117e19656bd2730fc45cb18258a1e676`. Its dry run (04:23:40 to 04:23:47) listed exactly this file, and one push (04:25:41 to 04:25:55) applied it. The ledger went from **110** migrations, the last `20261228162447`, to **111**, the last `20261231193500`, and its older rows did not change.
+- **Schema.** At 04:27:18 the table, the three functions and the two changed constraints of `ai_provider_usage_events` were the reviewed ones. Apart from these, and the two triggers that the new foreign key has on `auth.users`, nothing in the schema had changed. The table was empty, with row-level security enabled and forced, no policy and no grant to anybody but its owner. `claim_assistant_request` and `start_assistant_request` were granted to `authenticated`, and `settle_assistant_request` to `service_role`. Both constraints were valid. A last dry run ended at 04:29:56 and listed nothing.
+- **Who reaches the table without a grant.** PostgreSQL's own roles that read, write or maintain every table (`pg_read_all_data`, `pg_write_all_data`, `pg_maintain`), and the platform roles that belong to them. That holds for every table of the project and is not an effect of this file.
+- **Locks.** The push took 14 seconds as a whole. How long it held the locks above, and whether anybody waited for them, was not measured.
+- **What this does not show.** None of the three functions was called. At the check seven Edge Functions were deployed, and the source has eight: `ask-paperlume` is the one that is missing. The service, a real model, the time it needs on the hosted runtime and what it is billed have not been tried in Production.
 
 **Rollback.** Forward only. First delete the Edge Function, then apply a new reviewed migration that drops the three functions and the table. The two constraints can be narrowed again only when no usage row holds `ask` or `request`; leaving them as they are does no harm.
 
@@ -1995,7 +2003,7 @@ supabase functions deploy delete-account --project-ref <project-ref>
 supabase functions deploy search-pubmed --project-ref <project-ref>
 supabase functions deploy suggest-paper-organization --project-ref <project-ref>
 supabase functions deploy search-consensus --project-ref <project-ref>   # endpoint before UI — follow §7e
-supabase functions deploy ask-paperlume --project-ref <project-ref>      # prepared, not deployed; only after §6.29 — follow §7j
+supabase functions deploy ask-paperlume --project-ref <project-ref>      # not deployed yet; its migration is applied (§6.29) — follow §7j
 ```
 
 - Run one command per changed function. If a PR touches several, run each.
@@ -2597,21 +2605,21 @@ The table above shows every endpoint is safe beside the V1 frontend, which never
 
 ### 7j. `ask-paperlume` — the conversation service of Ask PaperLume (`PAPERLUME-AI-RESEARCH-ASSISTANT-001C`, C66); PREPARED, NOT DEPLOYED
 
-> **Status — PREPARED. The function has never been deployed.** Nothing in the app calls it. What it does is in [ask-paperlume-service.md](ask-paperlume-service.md). Every step below needs its own authorization.
+> **Status — PREPARED. The function has never been deployed.** Its migration has been in Production since 2027-01-02 (§6.29). Nothing in the app calls it. What it does is in [ask-paperlume-service.md](ask-paperlume-service.md). Every step below needs its own authorization.
 
-**It depends on** the migrations of §6.28 and §6.29, the provider keys and `GEMINI_MODEL` of §3.2, which exist already, and the auto-injected server key. It needs no new secret.
+**It depends on** the migrations of §6.28 and §6.29, which are both applied, the provider keys and `GEMINI_MODEL` of §3.2, which exist already, and the auto-injected server key. It needs no new secret.
 
 **Read `GEMINI_MODEL` before the deploy.** It has to name a model that the catalog lists as enabled and with a level for Suggest. The value last recorded here is `gemini-3.5-flash` (§3.2), which the Hydrogen-only cutover retired. With such a value the function refuses everybody who cannot choose a model (`default_unavailable`), while Analyze and Suggest keep working. The same would follow from setting the default back to a Flash model later (§19.6).
 
 **It changes two modules that Analyze and Suggest also bundle:** `_shared/aiReasoningPolicy.ts` and `_shared/aiModelSelection.ts` know a third operation and a third source of the model. Every value for `analyze` and `suggest` is as before, so those two functions do not have to be redeployed for it. Their next deploy carries the new lines.
 
-**Deploy.** From a clean export of the merge, after §6.29: `supabase functions deploy ask-paperlume --project-ref <project-ref> --no-verify-jwt --workdir <archive>`. Then read the version back and compare the downloaded source with the export (§7).
+**Deploy.** From a clean export of a merge that has `001C5` in it. Before that, the function did not tell the model which year it is. `supabase functions deploy ask-paperlume --project-ref <project-ref> --no-verify-jwt --workdir <archive>`. Then read the version back and compare the downloaded source with the export (§7).
 
 **Check without a model and without a unit:**
 
 1. `OPTIONS` returns 200 with the CORS headers, `GET` 405, and `POST` without a token 401.
 2. As an account that is neither owner nor tester, `{"version":2,"action":"options","selection":{"model":null,"reasoning":null}}` returns 403 `not_enabled`.
-3. As the owner, the same body returns 200, the models of the catalog and a disclosure of the default model.
+3. As the owner, the same body returns 200, the models of the catalog and a disclosure of the default model, with version 2.
 4. As the owner, `{"version":2,"action":"run","base_revision":1,"steps":[…],"page":{"limit":1,"offset":0},"with_ids":false}` with one step that sets a range of years returns the count that the dashboard shows for them.
 
 **The first message to a real model** is a paid provider request. It needs its own authorization, the owner's decisions of [owner-decisions.md](owner-decisions.md) §2.5, and a look at the usage row and the counter afterwards.
@@ -2996,7 +3004,7 @@ No code redeploy needed; the next function invocation picks up the new secret.
 
 - **Do not commit `.env.local`, `.env.test`, or any file containing a real secret.** Both names are gitignored already (`.gitignore` lines 2–4 cover the pattern); don't override the ignore.
 - **Do not paste real secrets** (Gemini key, JWT, service-role key, OAuth secret) into a chat, PR description, commit message, or this doc.
-- **Do not use service-role keys in client code.** The repo currently has zero service-role references in `src/` (verified). Keep it that way. RLS plus the SECURITY DEFINER `auth.uid()` guards from PR #130 are the security boundary. Since the C47 rollout (2026-09-25, §6.8), the one server-only RPC, `refund_ai_quota`, is granted to `service_role` alone and is called only by the two generation Edge Functions. Never grant it back to `authenticated` and never add a caller-scoped fallback for it.
+- **Do not use service-role keys in client code.** The repo currently has zero service-role references in `src/` (verified). Keep it that way. RLS plus the SECURITY DEFINER `auth.uid()` guards from PR #130 are the security boundary. Two RPCs are server-only and granted to `service_role` alone: `refund_ai_quota`, since the C47 rollout (2026-09-25, §6.8), which the two generation Edge Functions call, and `settle_assistant_request`, since 2027-01-02 (C66, §6.29), which only `ask-paperlume` will call and which uses the refund itself. Never grant either of them to `authenticated`, and never add a caller-scoped fallback for them.
 - **Do not run `supabase db push`** for docs-only or client-only PRs. Even if it's a no-op, it adds noise; with stale local state it can re-trigger already-applied migrations.
 - **Do not run `supabase db push --include-all`** unless you are deliberately reproducing the PR #131 / #132 reconciliation pattern with the same audit-first discipline. The `--include-all` flag bypasses ordering safety.
 - **Do not run Playwright against Production or any linked/cloud Supabase project.** The supported lifecycle is `npm run test:e2e:local` on an ephemeral local stack; a bare `npm run test:e2e` fails closed by design. Do not work around the guard.
@@ -3953,7 +3961,7 @@ Every 100 input tokens over 2,500 add $0.0002 for A and $0.0004 for B at list pr
 >
 > **What remains is a plan.** `GEMINI-HYDROGEN-ONLY-001D` prepares the Hydrogen-only cutover (§6.27), its reverse (§19.6) and the `gemini-4-hydrogen` fallback (§19.1). None of it is applied or deployed. Each step of §19.4 needs its own authorization, and a failed step stops the rollout. Production as `001C` read it (13:33–13:41Z): ledger 108, with `20261224231518` not recorded; 11 catalog rows, 7 selectable (the four Flash rows, Claude Sonnet 5.6, Claude Opus 5.6 and GPT-6.2 Sol); v40, v25 and v12; `GEMINI_MODEL` = `gemini-3.5-flash`; no saved preference on a Google model; billing not enabled (an indirect reading).
 >
-> **Update, 2026-12-28.** A read-only check found `20261224231518` in the Production ledger (109 rows), so the cutover is no longer pending. This section is kept as it was written before that. In particular, a plain dry run no longer lists exactly the cutover, as §19.3 and §19.4 say. It listed §6.28's file until that was applied on 2026-12-31, and has listed nothing since.
+> **Update, 2026-12-28.** A read-only check found `20261224231518` in the Production ledger (109 rows), so the cutover is no longer pending. This section is kept as it was written before that. In particular, a plain dry run no longer lists exactly the cutover, as §19.3 and §19.4 say. It listed §6.28's file until that was applied on 2026-12-31, and §6.29's until that was applied on 2027-01-02.
 >
 > *History: the abandoned two-model plan.* `GEMINI-MODEL-UPGRADE-001A` planned one cutover that opened Gemini Helium at 10 and Gemini Hydrogen at 20, with Helium as the system default. That file was never applied anywhere persistent, and on 2026-12-25 the Hydrogen-only file replaced it under the same version (§6.27).
 

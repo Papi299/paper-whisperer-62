@@ -92,7 +92,7 @@ Full text and rationale: [decisions-and-triggers.md](decisions-and-triggers.md) 
 
 | ID | Decision | Resolved | Consequence |
 |---|---|---|---|
-| **C65** | **Ask PaperLume starts as a search of the user's own library, for the owner and internal testers approved by name.** The first release covers conversational library search, follow-ups, relevant saved presets and proposals for new presets; answers based on reading abstracts come later. A manager is not a tester by role, and a tester gets no management right and no quota exemption. The assistant will have its own model and reasoning choice, while Analyze and Suggest keep theirs. No public rollout is approved. | 2026-12-28 | `PAPERLUME-AI-RESEARCH-ASSISTANT-001B` built the search, its contract and an empty tester table. The migration (`20261228162447`) was **applied on 2026-12-31**, and the search passed its two checks in Production ([deployment.md](deployment.md) §6.28). No tester is enrolled. The assistant service is prepared (C66, `001C`), and the interface follows in a separate pull request. Enrolling a tester and any public release still need their own authorization each. |
+| **C65** | **Ask PaperLume starts as a search of the user's own library, for the owner and internal testers approved by name.** The first release covers conversational library search, follow-ups, relevant saved presets and proposals for new presets; answers based on reading abstracts come later. A manager is not a tester by role, and a tester gets no management right and no quota exemption. The assistant will have its own model and reasoning choice, while Analyze and Suggest keep theirs. No public rollout is approved. | 2026-12-28 | `PAPERLUME-AI-RESEARCH-ASSISTANT-001B` built the search, its contract and an empty tester table. The migration (`20261228162447`) was **applied on 2026-12-31**, and the search passed its two checks in Production ([deployment.md](deployment.md) §6.28). No tester is enrolled. The assistant service is prepared (C66, `001C`). Its migration (`20261231193500`) was applied on 2027-01-02 ([deployment.md](deployment.md) §6.29), its function is not deployed, and the interface follows in a separate pull request. Enrolling a tester and any public release still need their own authorization each. |
 
 ---
 
@@ -161,12 +161,13 @@ Pending decisions and validation tasks — currently all commercial/launch items
 
 ### 2.5 Required before the Ask PaperLume pilot starts (C66)
 
-The service is prepared with a cautious default for the first two. None of them blocks its pull request.
+The service is prepared with a cautious default for the first two and a proposed rule for the third. None of them blocks its pull requests.
 
 | Decision / task | Default until decided |
 |---|---|
 | **The model's proposal is handed back without a search,** because the search failed, or because a sign, the direction or the scope of the change is in doubt and the user has to look at it first. Does the message count? | No. The unit goes back, and running the proposal is free. |
 | **The function dies after the message was sent.** Does it count? | Yes, as today for Analyze and Suggest: nobody knows whether the provider worked. |
+| **Years counted from now** (proposed by `001C5`). Whole calendar years with both ends, and the current one is one of them: in 2027, "the last five years" are 2023 to 2027, "last year" is 2026, and "the previous five complete calendar years" are 2022 to 2026 ([ask-paperlume-service.md](ask-paperlume-service.md) §6). Is that what users should get? | As proposed. Any other years for these words are shown first and not searched by themselves. |
 | **Google's unpaid tier.** A tester who cannot choose a model always reaches it. Google may use messages to improve its products, and people may read them ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §41). A paid tier for the pilot, or a clear sentence in the panel before the first message? | Nobody is enrolled before this is decided, and on the unpaid tier nobody in the EEA, Switzerland or the UK. |
 | **Privacy Policy:** a third AI feature, with its own recipients and data ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §41). | Nobody is enrolled before the owner has approved the wording. |
 

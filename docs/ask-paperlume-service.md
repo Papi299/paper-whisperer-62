@@ -1,6 +1,6 @@
 # Ask PaperLume: the conversation service
 
-> **Status:** built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001C` and corrected by `001C1` and `001C2` before the merge (C66). **Prepared, not deployed:** the Edge Function `ask-paperlume` is not deployed, and the migration `20261231193500_add_assistant_requests.sql` is not applied. It has only run against local databases, with written answers in place of a model. No real model has been asked anything, there is no panel, and no tester is enrolled.
+> **Status:** built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001C`, corrected by `001C1` and `001C2` before the merge (C66), and by `001C5` after it: the model and the check now get the same year from the server (§6). **Not deployed:** the Edge Function `ask-paperlume` is not in Production. Its migration `20261231193500_add_assistant_requests.sql` has been there since 2027-01-02 ([deployment.md](deployment.md) §6.29), and nothing that is deployed calls it. The service has only run against local databases, with written answers in place of a model. No real model has been asked anything, there is no panel, and no tester is enrolled.
 
 The service takes a message such as "only randomized trials since 2020", asks one AI model how the current search should change, checks the proposal, searches the user's own library and answers with papers and exact numbers. The model proposes, PaperLume decides, and the database counts. No model ever sees a paper or a result.
 
@@ -49,7 +49,7 @@ An answer with a 2xx status has an `outcome`, and the conversation can go on fro
 2. The request is well formed, and its steps lead to the revision it names.
 3. Questions about presets, signs that are not clear (§6) and searches that would take too long are answered without a model.
 4. The chosen model and reasoning level can be used, and the user has confirmed exactly this disclosure.
-5. The filters picked in PaperLume still exist.
+5. The filters picked in PaperLume still exist. The service then reads the year from its own clock, once for this message (§6). If the clock shows no usable year, the answer is `temporarily_unavailable`.
 6. The database reserves the request for this one run of the function, for nothing. Model, level and disclosure are read again. If anything has changed, nothing is sent.
 7. The database asks for the pilot access again and takes one unit, in one transaction (§9). This is the permission to call the model, and a request gets it once.
 8. One provider call follows, without a retry and without another model in its place.
@@ -60,17 +60,18 @@ An answer with a 2xx status has an `outcome`, and the conversation can go on fro
 
 | Sent | Never sent, unless the user types it |
 |---|---|
-| Fixed instructions | Papers, titles, abstracts |
+| Instructions, the same for everybody, with the current year (UTC) | Papers, titles, abstracts |
 | The message, exactly as typed | Results and their numbers |
 | The search so far: topics, years, study design, age, author and journal names, whether papers with or without a private note are wanted, and wishes that could not be applied | Private notes |
 | Which **kinds** of PaperLume filters are on, for example Projects | Which Projects, Tags, keywords, study-type groups or papers were picked |
 | | Saved presets |
 | | Earlier messages |
 | | Name, email address, account id, plan |
+| | The date, the time, a time zone or a language setting |
 
-The request to a provider is built from two arguments, the message and `modelContext(state)`, so the right column cannot get in by accident. Tests put unique values into every kind of picked filter, every text of a found paper, the account id, the email address and the session token, and look for them in the real request bodies of all three provider adapters. Notes, abstracts and presets never reach the function at all.
+The request to a provider is built from three arguments, the message, `modelContext(state)` and the year, so the right column cannot get in by accident. Tests put unique values into every kind of picked filter, every text of a found paper, the account id, the email address and the session token, and look for them in the real request bodies of all three provider adapters. Between two years, the same message makes request bodies that differ in the years the instructions name, and in nothing else. Notes, abstracts and presets never reach the function at all.
 
-**The user confirms this first.** `options` names the provider, the model, the reasoning level and the two lists above, with the words to show (`ASK_DISCLOSURE_TEXT`), and gives a `confirmation`. A message without the current one is refused with the disclosure to show. The confirmation is a hash of the disclosure, its words and the model's technical name. It is no secret and no permission: it stops being valid when any of these change, so a new provider, model, level or wording needs a new confirmation.
+**The user confirms this first.** `options` names the provider, the model, the reasoning level and the two lists above, with the words to show (`ASK_DISCLOSURE_TEXT`), and gives a `confirmation`. A message without the current one is refused with the disclosure to show. The confirmation is a hash of the disclosure, its words and the model's technical name. It is no secret and no permission: it stops being valid when any of these change, so a new provider, model, level or wording needs a new confirmation. The words say that the instructions have the current year, and not which one it is. So a new year ends no confirmation.
 
 **What a provider may do with a message differs, and the disclosure does not say it.** Whoever cannot choose a model always gets Google. PaperLume's Google key is on the unpaid tier: Google may use what is sent to improve its products, and human reviewers may read it ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §39.2). The disclosure therefore asks users not to type personal, confidential or unpublished information. What else is needed before the pilot is in §15.
 
@@ -131,13 +132,35 @@ What the message does ask for runs at once: "remove the exclusion of mice", "I m
   - An end that the message does not speak of stays as it was: "since 2020" keeps a last year of 2022, and "start in 2010 instead" one of 2018. It goes if it no longer fits, as a last year of 2018 does beside "since 2020", or if the message replaces the years ("since 2020 instead").
   - One end can also go alone: "drop the upper limit", "no end date", "the start year doesn't matter".
   - "Also 2023" and "extend it to 2024" add to the years that are there. A year alone ("make it 2015") replaces the only end there is.
-  - Where the words allow two years, both are accepted: "from 2020" may be that year alone or everything since, and "published by 2018" may include 2018 or not. "Last year", "the last five years" and "older than ten years" are counted from the current year, and "until today" may end in it or nowhere.
+  - Where the words allow two years, both are accepted: "from 2020" may be that year alone or everything since, "published by 2018" may include 2018 or not, and "until today" may end in the current year or nowhere. In 2027, "older than ten years" may end in 2017 or in 2016. "Last year" and "the last five years" have only one meaning (below).
   - Years can belong to what is left out. "Exclude reviews and anything before 2018" leaves out all old papers as well. "No reviews before 2018" leaves out only the old reviews, and a search can do that only if it has no other papers. In any other search, every proposal for it is shown first.
   - A search knows whole years only. "Since March 2020" is named as missing, unless the model has reported it as not applicable.
 - **Study designs** of which the message asks for papers: "only randomized trials", "systematic reviews and meta-analyses". A topic with the same words will do. In the database, a limit to clinical trials finds the randomized ones too, and a limit to reviews the systematic ones. So "clinical trials" may come with or without `randomized_controlled_trial`, "reviews" needs the design `review`, and "reviews, but no systematic reviews" needs an exclusion as well. For "trials" one of the two trial designs is enough. Behind an "only" nothing else may stay, also nothing from before: in a search for trials and systematic reviews, "only randomized trials since 2020" needs both new years and a limit to the trials alone. "Randomized trials since 2020" says nothing of the reviews, so they may stay.
 - **Each thing that is left out.** It can be done with an exclusion or a limit, by taking the topic away, or with the opposite sign. Of "reviews and case reports", both have to be gone. A limit to randomized trials leaves out case reports by itself. Taking a limit away leaves nothing out: it is enough for "forget the trials", and not for "no trials".
 - **Ages, notes and names.** "In adults", "patients over 65", "with my notes", "by Dr Larsen" and "published in Gut", if nothing in the search stands for them. A name has to begin with a capital. "Only Smith" in a search for Smith and Jones needs Jones to go and Smith to stay.
 - **Orders about the search itself:** "new search" while an old topic stays, "remove all exclusions", "without the year limit", "swap warfarin for apixaban" while warfarin stays.
+
+**Years counted from now.** *This rule is a proposal of `001C5`. The owner has not decided it yet ([owner-decisions.md](owner-decisions.md) §2.5).* They are whole calendar years in UTC with both ends, and the current one counts as one of them. In 2027:
+
+| The message says | The years of the search |
+|---|---|
+| "this year" | 2027 only |
+| "last year" | 2026 only |
+| "the last five years", "past 5 years" | 2023 to 2027 |
+| "the previous five complete calendar years", "last five completed years" | 2022 to 2026 |
+| "since last year", "last year or earlier", "before this year", "between 2015 and last year" | from 2026 on, up to 2026, up to 2026, 2015 to 2026 |
+| "since 2020", "after 2020", "before 2018" | from 2020 on, from 2021 on, up to 2017 (as before) |
+
+- **No other years run by themselves.** For "the last five years", neither 2022 to 2027 nor "from 2023 on" will do, and the last year of an earlier limit does not stay. The number can be one to ten in words, or up to 99 in digits. "The last decade" is ten years. "Nothing from the last five years" leaves the years up to 2022. "Also the last five years" adds them to the years that are there, as "also 2023" does, and the years between come along, because a search has one range.
+- **One message has one year.** The service reads its clock once, before it reserves the request. The instructions tell the model that year and the first four rows of the table, and the answer is judged by the same year, even if the next one has begun in the meantime. The year is not in the request of the browser, the fingerprint, the confirmation or a step. So a message that is sent twice across New Year is still one request.
+- **An accepted step keeps its years.** In January 2027, a search from December for "the last five years" still has 2022 to 2026. Paging, an undo and every other `run` read no clock. Asking again gives the new years.
+- **What whole years cannot say exactly is shown first** (exceptions in §13), and the answer names it in `missing`, unless the model has reported it (`date_precision`) or asks about it (`dates`):
+  - a time in months, weeks or days, or up to a day: "the last 12 months", "the preceding 60 months ending today";
+  - a part of a year: "since October last year", "the first half of this year", "at the end of last year";
+  - words that can mean one year more or less: "the past year", "the last year", "the previous five years", "the last five calendar years";
+  - a number that is not read: "the last few years", "the last 2.5 years", "the last fifteen years";
+  - another time that is made of one of these: "older than the last five years", "the year before last", "the last 2 years and 6 months", "the last five years, not counting this year".
+- **How long something lasts is no year of publication:** "five-year follow-up", "children under five years", "the last two years of life".
 
 *Small talk is no condition.* "Ok, no reviews", "no reviews, thank you very much" and "nothing before 2018 for my thesis" leave out the reviews or the old papers, and nothing else. These words are a closed list as well. Behind a comma, a part that begins with "I", "they", "there", "my", "that's", "though" or another word of a second list is a new thought, and leaves out nothing: "exclude reviews, my supervisor insists". Any other words there are taken for one more thing that is left out, and shown as missing: "exclude reviews, as per protocol" (§13).
 
@@ -279,7 +302,7 @@ The first two ask for the pilot access each time. Four things follow:
 - **A function that dies** leaves its row open. Before the start nothing was used, and the account can send its next message after at most 30 seconds. After it nobody knows whether the provider worked. The account then waits for up to 180 seconds, which is longer than one request can take (§11). The row counts as `interrupted`, and its unit stays used.
 - **A cancelled request is used up,** like every other that has ended. Send the message with a new id.
 
-**What a row holds:** account, request id, attempt id, fingerprint, how it ended, whether the unit went back, and four times. No message, no proposal, no result and no model. No role can read the table, not even the service. A row expires after 24 hours: the account's next message deletes its own expired rows, and every settlement deletes up to 100 expired rows of any account. An account that never writes again keeps its last rows until another tester does. Deleting an account deletes its rows.
+**What a row holds:** account, request id, attempt id, fingerprint, how it ended, whether the unit went back, and four times. No message, no proposal, no result and no model. No role of the app (`anon`, `authenticated`, `service_role`) has a grant on the table, so the service reaches it only through its three functions. The owner and the platform's own roles reach it as they reach every table ([deployment.md](deployment.md) §6.29). A row expires after 24 hours: the account's next message deletes its own expired rows, and every settlement deletes up to 100 expired rows of any account. An account that never writes again keeps its last rows until another tester does. Deleting an account deletes its rows.
 
 ## 10. For the panel (001D)
 
@@ -330,7 +353,7 @@ So a fault in the service cannot show a search that was not made. It also means 
 | One message | 1,000 characters |
 | One conversation | 60 steps |
 | One request | 256 KB |
-| Sent to a provider | instructions of about 7,700 characters, the format of the answer, the message, and a search that its own bounds keep small ([ask-paperlume-search.md](ask-paperlume-search.md) §7) |
+| Sent to a provider | instructions of about 8,200 characters, the format of the answer, the message, and a search that its own bounds keep small ([ask-paperlume-search.md](ask-paperlume-search.md) §7) |
 | Answer of a model | 8,192 tokens with its reasoning; for Gemini 4 models 32,768, or 65,536 from `high` upwards, as for Suggest |
 | Provider calls per message | 1. No retry, no second model |
 | Provider call | 60 seconds; Google 90 |
@@ -372,7 +395,7 @@ What the hosting platform itself records about a request was not checked.
 ## 13. What is not known yet
 
 - **How good real models are at this.** No provider was called. The instruction was written from the rules of the search, and its answers in all tests were written by hand.
-- **How long a real message takes,** and what it costs. The instruction is about 7,700 characters long and is sent every time.
+- **How long a real message takes,** and what it costs. The instruction is about 8,200 characters long and is sent every time.
 - **The hosted function:** start-up, time limits, and whether it always finishes a request after the browser has gone. In the local Edge runtime it did: a browser gave up during the provider call, and the message was still ended and counted.
 - **How often the checks of §6 stand in the way of a real model.** Where they are too strict, the answer says what is in doubt, the unit goes back, and the user can look at the change and run it all the same:
   - a term says a sign in words that no list here knows: "JAK2 V617F" beside "JAK2+", "ROS1 fusion" beside "ROS1+", "PLWH" beside "HIV+", "pN1" beside "pN+", or only "HBsAg" for "Hep B positive";
@@ -399,7 +422,15 @@ What the hosting platform itself records about a request was not checked.
   - a name with a sign is only permitted, and the search does without it: "papers on lymphoma, CD30+ is fine too";
   - a sentence can be read in two ways. "Until 2012 and statins should be excluded" may leave out both, so a search that ends in 2012 and leaves out statins is shown first.
 
-  "The last five years" are counted from the current year, but nobody tells the model which year that is. If it takes another one, its years are shown first, unless they fit all the same: since 2022 is right in 2027, whatever the model counted from.
+  The model is told the current year and how to count from it (§6). No real model has shown yet that it does. If one counts in another way, its years are shown first.
+
+  Some words that count from now are not read: "this month", "the current year", "the most recent five years", "five years ago", "the last quarter", "the last century", "last 5yrs", and all of them in another language than English. If the model makes years of them, those are shown first. If it forgets them, nobody notices.
+
+  Some words beside a time change it a little, and that is not read: "most of last year", "the rest of this year" and "this time last year" count as the whole year, "about", "at least" and "more than the last five years" as those five, and "the five years before 2020" as all years before 2020.
+
+  With the year in digits, some parts of a year are still taken for a limit, as before `001C5`: "at the end of 2020" for "until 2020", and "at the start of 2020" and even "until the start of 2020" for "since 2020". With "last year" in their place they are shown first.
+
+  A time in the life of patients can look like one of the papers: "falls in the last 12 months" and "adults who smoked in the previous year" are shown first. Directly before a word that could be a topic, as in "past month cannabis use", a time in months, weeks or days is taken for a part of the topic.
 
   A model may also join two names by a plus, as in "nivolumab + ipilimumab". Such a term can be read in two ways, so it is refused without an offer (`term_unclear`).
 
@@ -445,7 +476,7 @@ What the hosting platform itself records about a request was not checked.
 
 | What | How |
 |---|---|
-| Contract, replay, signs, direction, scope, years and missing parts, sentences put together from parts with what each of them means, proposals, routing, handler, lost and late calls, provider payloads, and in the browser the reader and the conversation | `npx vitest run supabase/functions/ask-paperlume supabase/functions/_shared/askPaperLume src/lib/askPaperLume` |
+| Contract, replay, signs, direction, scope, years and missing parts, the current year and the turn of the year, sentences put together from parts with what each of them means, proposals, routing, handler, lost and late calls, provider payloads, and in the browser the reader and the conversation | `npx vitest run supabase/functions/ask-paperlume supabase/functions/_shared/askPaperLume src/lib/askPaperLume` |
 | Their types | `npm run typecheck:suggest-tests` |
 | The table and its three functions (suite 042), grants, account deletion, the upgrade of a database in use, and the service on a real database | `npm run test:db:local` |
 | Only the service on a running local stack, in about 20 seconds | `node scripts/ask-paperlume/check-service.mjs` (`--write` renews `examples.json`) |
@@ -454,16 +485,18 @@ What the hosting platform itself records about a request was not checked.
 
 ## 15. Rollout and rollback
 
-Order: apply the migration ([deployment.md](deployment.md) §6.29), deploy the function (§7j), check it as the owner, then the panel, and testers last. Each step needs its own authorization. Nothing in the app calls the function, so neither step changes anything for users.
+Order: the migration, which was applied on 2027-01-02 ([deployment.md](deployment.md) §6.29). Then deploy the function (§7j), check it as the owner, then the panel, and testers last. Each step needs its own authorization. Nothing in the app calls the function, so deploying it changes nothing for users.
 
 **Before anybody uses it:**
 
-- The owner decides the two charging rules of §8.
+- The owner decides the two charging rules of §8, and the rule for years counted from now (§6).
 - **The owner decides about Google's unpaid tier** (§4). Either the pilot runs on a paid tier, or the panel tells every user, before the first message to Google, that Google may use messages to improve its products and that people may read them, and nobody in the EEA, Switzerland or the UK is enrolled.
 - The Privacy Policy describes the assistant ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §41).
 - `GEMINI_MODEL` names a model that the catalog lists as enabled (§5).
 - A first real message shows that a model follows the instruction.
 
 **Page and service go together.** The browser works out the search, the `change` and the notes itself and takes only an answer that says the same (§10). Whoever changes one of these rules, or a list in the contract, gives `ASK_VERSION` a new number. An open page then says that it has to be reloaded. Without a new number it can only say that something went wrong. Version 2 brought `missing`: a page of version 1 would not have shown what a proposal leaves undone. Version 1 was never deployed.
+
+**The disclosure has a number of its own,** `ASK_DISCLOSURE_VERSION`. It goes up whenever its words or the list of what is sent change. `001C5` made it 2, because the instructions now have the current year in them. A page with the words of version 1 cannot show them for a disclosure of version 2: its reader says `other_version`, and the page has to be reloaded. A confirmation of version 1 sends nothing. The answer is `confirmation_needed` with the new disclosure, before anything is reserved or counted. No request or answer changed its form, so `ASK_VERSION` stays 2.
 
 To withdraw: remove the panel if there is one, then delete the function. The table can stay: it empties itself only while messages are sent, so delete its rows, or drop it and its three functions with a new migration. That has to come before a withdrawal of the search ([deployment.md](deployment.md) §6.28), because `claim_assistant_request()` and `start_assistant_request()` ask `can_use_assistant_pilot()`.
