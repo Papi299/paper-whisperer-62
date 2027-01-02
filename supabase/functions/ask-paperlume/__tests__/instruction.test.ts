@@ -125,6 +125,20 @@ describe("the year", () => {
     expect(exact).toBe("the preceding 60 months ending today");
     for (const from of [year - 5, year - 4]) expect(judged(exact, from, year)).toBe("refused");
   });
+
+  it("are asked back about where one range cannot say them, as the check runs none of these", () => {
+    const [kind, ...wordings] = quoted(line("- One limit is one unbroken range. "));
+    expect(kind).toBe("dates");
+    const ends = [null, ...Array.from({ length: YEAR - 2013 }, (_, n) => 2014 + n)];
+    const ranges = ends.flatMap((from) => ends.filter((to) => (from ?? 0) <= (to ?? YEAR)).map((to) => ({ from, to })));
+    const sleep = { role: "require", terms: [{ text: "sleep", match: "words", relation: "literal" }] };
+    const judge = (wording: string, more: object) => judgeAnswer(`sleep from ${wording}`, createSearch(), JSON.stringify({ add_concepts: [sleep], ...more }), YEAR);
+    for (const wording of wordings) expect([wording, ranges.filter((range) => judge(wording, { set_years: [range] }).kind === "change")]).toEqual([wording, []]);
+    // The answer it asks for instead ends as a question. The rest can be looked at, and what it does not do is named.
+    const asked = wordings.map((wording) => judge(wording, { questions: [{ kind, words: "Which do you mean?" }] }));
+    expect(asked.map((judgement) => [judgement.kind, "missing" in judgement && judgement.missing])).toEqual([["questions", ["from 2015 to 2022", "except 2018"]], ["questions", ["last decade"]], ["questions", ["past year"]]]);
+    for (const judgement of asked) expect(judgement).toMatchObject({ proposal: { kind: "edit", edit: { operations: [{ op: "add_concept" }] } } });
+  });
 });
 
 describe("what a model is sent", () => {

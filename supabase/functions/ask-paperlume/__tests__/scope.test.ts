@@ -269,8 +269,8 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["patients 65 years and older", SY, { add_concepts: [R("patients 65 years and older|~elderly")] }],
     // And "older than" can also be said of papers.
     ["nothing older than 10 years", SY, { set_years: [{ from: 2017, to: null }] }],
-    ["papers older than 10 years too", SY, { remove_limits: ["years"] }],
-    ["also what was published over 10 years ago", SY, { remove_limits: ["years"] }],
+    ["papers older than 7 years too", SY, { remove_limits: ["years"] }],
+    ["also what was published over 7 years ago", SY, { remove_limits: ["years"] }],
     ["exclude patients under 18", S, { set_indexed_age: [{ rule: "exclude_any_child" }] }],
     ["show only papers since 2020", S, since],
   ],
@@ -290,6 +290,9 @@ const CASES: Readonly<Record<"change" | "term_unclear" | "sign_changed" | "direc
     ["Exclude ER+ breast cancer", nothing, { add_concepts: [R("ER+"), R("breast cancer")] }],
     ["Find ER- breast cancer papers", nothing, { add_concepts: [X("ER-"), R("breast cancer")] }],
     ["Exclude ER- breast cancer", nothing, { add_concepts: [R("ER-"), R("breast cancer")] }],
+    // The years from 2017 to 2019 would come along.
+    ["papers older than 10 years too", SY, { remove_limits: ["years"] }],
+    ["also what was published over 10 years ago", SY, { remove_limits: ["years"] }],
     ["ER-positive breast cancer", nothing, { add_concepts: [X("ER+"), R("breast cancer")] }],
     ["no HER2-positive tumours, breast cancer only", nothing, { add_concepts: [R("HER2+"), R("breast cancer")] }],
     ["ER+ breast cancer, exclude HER2+", nothing, { add_concepts: [X("ER+"), R("breast cancer"), R("HER2+")] }],

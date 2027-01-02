@@ -264,9 +264,10 @@ describe("a wish for recent years", () => {
     // A closed range takes the place of another one. Its old last year does not stay.
     ["only the last five years", DATED, years(Y - 4, Y), "last five years", [years(Y - 4, 2025), years(Y - 5, 2025), years(2010, Y), years(Y - 4, null)]],
     ["only this year", DATED, years(Y, Y), "this year", [years(Y, null), years(2010, Y)]],
-    // To add is not to replace.
-    ["also the last five years", [SLEEP, yearsStep(1, 2010, 2020)], years(2010, Y), "last five years", [years(Y - 4, Y), years(2010, null)]],
-    ["also last year and this year", [SLEEP, yearsStep(1, 2010, 2020)], years(2010, Y), "last year and this year", [years(Y - 1, Y), years(2010, Y - 1)]],
+    // To add is not to replace. It is done where no other year comes in between.
+    ["also the last five years", [SLEEP, yearsStep(1, 2010, Y - 5)], years(2010, Y), "last five years", [years(Y - 4, Y), years(2010, null), years(2010, Y - 5)]],
+    ["also last year and this year", [SLEEP, yearsStep(1, 2010, Y - 2)], years(2010, Y), "last year and this year", [years(Y - 1, Y), years(2010, Y - 1)]],
+    ["also the last ten years", [SLEEP, yearsStep(1, 2010, 2020)], years(2010, Y), "last ten years", [years(Y - 9, Y), years(2010, null), years(2010, 2020)]],
   ];
 
   it.each(CASES.map(([message, before, right]) => [message, before.length - 1, before, right] as const))("is run once when the years are right: %s (after %i limits)", async (message, _, before, right) => {
@@ -287,6 +288,57 @@ describe("a wish for recent years", () => {
     // What it would do is there to be looked at, and what it leaves undone is named.
     expect(response.proposal).toMatchObject({ edit: { operations: [{ limit: { kind: "years", ...(answer.set_years as Row[])[0] } }] } });
     expect([response.reason, response.missing]).toEqual(told);
+  });
+
+  /** What no single range of years can do, or none for certain, with the years that come closest. Nothing of it may be searched by itself. */
+  type Held = readonly [message: string, before: readonly AskStep[], answer: Row, missing: readonly string[]];
+  const OLD = [SLEEP, yearsStep(1, 2010, 2020)];
+  const fresh = (limit: Row = {}): Row => ({ add_concepts: [requires("sleep")], ...limit });
+  const HELD: readonly Held[] = [
+    // 2021 and more would come along, and nobody asked for them.
+    ["also last year and this year", OLD, years(2010, Y), ["last year and this year"]],
+    ["also the last five completed years", OLD, years(2010, Y - 1), ["last five completed years"]],
+    ["also the last five years", OLD, years(2010, Y), ["last five years"]],
+    // A year that is left out would be in it.
+    ["the previous five complete calendar years, except 2024", OLD, years(Y - 5, Y - 1), ["except 2024"]],
+    ["sleep from the last 5 years, excluding 2024", [], fresh(years(Y - 4, Y)), ["excluding 2024"]],
+    ["sleep from the last five years excluding the current year", [], fresh(years(Y - 4, Y)), ["excluding the current year"]],
+    // A day is less than any year.
+    ["sleep published in the last day", [], fresh(), ["last day"]],
+    ["sleep in the last 1 day", [], fresh(), ["last 1 day"]],
+    ["sleep in the last 24 hours", [], fresh(), ["last 24 hours"]],
+    // Ten years, or the 2010s.
+    ["sleep from the last decade", [], fresh(years(Y - 9, Y)), ["last decade"]],
+    ["sleep from the last decade", [], fresh(years(2010, 2019)), ["last decade"]],
+    ["sleep until the start of 2020", [], fresh(years(2020, null)), ["until the start of 2020"]],
+    ["sleep at the end of 2020", [], fresh(years(null, 2020)), ["the end of 2020"]],
+  ];
+
+  it.each(HELD.map(([message, before, answer, missing]) => [message, JSON.stringify(((answer.set_years ?? [{}]) as Row[])[0]), before, answer, missing] as const))("waits for the user when no range can be exactly that: %s, %s", async (message, _, before, answer, missing) => {
+    const service = await serviceAt("2027-01-02T10:00:00.000Z", answer);
+    const chat = conversation(service, before);
+    const response = await chat.say(message);
+    expect(response).toMatchObject({ outcome: "not_searched", reason: "direction_unclear", charge: "returned", missing });
+    // No search, one call of the model and no second one, the unit is back, and the browser has the search it had.
+    expect([service.spent(), chat.session().steps, service.backend.count("claim"), service.backend.count("start")]).toEqual([[0, 1, 0], before, 1, 1]);
+    // The years that were proposed can be seen, and run only when the user takes them.
+    const limits = (response.proposal as { edit: { operations: readonly Row[] } }).edit.operations.flatMap(({ limit }) => (limit ? [limit] : []));
+    expect(limits).toEqual(((answer.set_years ?? []) as Row[]).map((ends) => ({ kind: "years", ...ends })));
+    expect((await chat.run({ add: [response.proposal as AskStep] })).outcome).toBe("ran");
+    expect([chat.searched(), service.spent()]).toEqual([(answer.set_years as Row[] | undefined)?.[0], [1, 1, 0]]);
+  });
+
+  it("costs a unit when the model asks back or says what it cannot do, as any such answer does", async () => {
+    const dates = { questions: [{ kind: "dates", words: "Do you mean 2018 to 2027, or the 2010s?" }] };
+    for (const [message, answer, outcome] of [
+      ["sleep from the last decade", fresh(dates), "clarification"],
+      ["sleep from the last five years, except 2024", fresh(dates), "clarification"],
+      ["sleep published in the last day", fresh({ unsupported: [{ kind: "date_precision", words: "published in the last day" }] }), "unsupported"],
+    ] as const) {
+      const service = await serviceAt("2027-01-02T10:00:00.000Z", answer);
+      const response = await conversation(service, []).say(message);
+      expect([message, response.outcome, response.charge, service.spent()]).toEqual([message, outcome, "counted", [0, 1, 1]]);
+    }
   });
 
   it("is never dropped without a word", async () => {
@@ -344,14 +396,33 @@ describe("a wish for recent years", () => {
     expect(service.spent()).toEqual([1, 1, 1]);
   });
 
+  /** Sleep without surgery, by Larsen. */
+  const FILTERED = [SLEEP, { ...topic(1, "surgery"), edit: { version: 1, base_revision: 1, operations: [{ op: "add_concept", concept: { role: "exclude", alternatives: [{ text: "surgery", match: "words", relation: "literal" }] } }, { op: "add_limit", limit: { kind: "authors", names: ["Larsen"] } }], unsupported: [], questions: [] } } as unknown as AskStep];
+  /** The roles of the topics, the other limits and the years of the last search of the database. */
+  function lastSearch({ backend }: Service) {
+    const { concepts, limits: { years: asked, ...limits } } = backend.searches.at(-1)!;
+    return [concepts.map(({ role }) => role), limits, asked];
+  }
+
+  it("leaves every other filter as it is, when years are added and when they cannot be", async () => {
+    const before = [...FILTERED, yearsStep(2, 2010, 2020)];
+    const service = await serviceAt("2027-01-02T10:00:00.000Z", years(2010, 2027), { ...years(2010, 2027), remove_limits: ["authors"] }, years(2010, 2027));
+    const chat = conversation(service, before);
+    expect(await chat.say("also 2023 to 2027")).toMatchObject({ outcome: "not_searched", charge: "returned", missing: ["2023 to 2027"] });
+    // These years follow on the ones it has, but nobody asked for other authors.
+    expect(await chat.say("also 2021 to 2027")).toMatchObject({ outcome: "not_searched", charge: "returned" });
+    expect([service.spent(), chat.session().steps]).toEqual([[0, 2, 0], before]);
+    await chat.run({});
+    expect(lastSearch(service)).toEqual([["require", "exclude"], { authors: { names: ["Larsen"] } }, { from: 2010, to: 2020 }]);
+    expect(await chat.say("also 2021 to 2027")).toMatchObject({ outcome: "answered", charge: "counted" });
+    expect(lastSearch(service)).toEqual([["require", "exclude"], { authors: { names: ["Larsen"] } }, { from: 2010, to: 2027 }]);
+    expect(service.spent()).toEqual([2, 3, 1]);
+  });
+
   it("changes the years alone, and can be changed, undone and taken away", async () => {
-    const steps = [SLEEP, { ...topic(1, "surgery"), edit: { version: 1, base_revision: 1, operations: [{ op: "add_concept", concept: { role: "exclude", alternatives: [{ text: "surgery", match: "words", relation: "literal" }] } }, { op: "add_limit", limit: { kind: "authors", names: ["Larsen"] } }], unsupported: [], questions: [] } } as unknown as AskStep];
     const service = await serviceAt("2027-01-02T10:00:00.000Z", years(2023, 2027), years(2022, 2026), { remove_limits: ["years"] });
-    const chat = conversation(service, steps);
-    const rest = () => {
-      const { concepts, limits: { years: asked, ...limits } } = service.backend.searches.at(-1)!;
-      return [concepts.map(({ role }) => role), limits, asked];
-    };
+    const chat = conversation(service, FILTERED);
+    const rest = () => lastSearch(service);
     await chat.say("only the last five years");
     expect(rest()).toEqual([["require", "exclude"], { authors: { names: ["Larsen"] } }, { from: 2023, to: 2027 }]);
     const two = chat.session().steps.length;

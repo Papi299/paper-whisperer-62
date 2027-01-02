@@ -37,7 +37,7 @@ import { termKey, type ConceptRole, type LocalLimit, type LocalLimitKind, type O
 import type { SearchState } from "../_shared/librarySearch/state.ts";
 import { asComparable, SMALL_WORDS, unclearSigns, unspokenSigns } from "./signs.ts";
 import { animalIn, asksToLeaveOutAnimals } from "./wishes.ts";
-import { BEGINS_YEARS, COUNT, IS_OF_YEARS, IS_ONE_END, NEW, NOT_DENIED, OLD, OPENS, readYears, whole, type AskedYears, type Side, type Span } from "./years.ts";
+import { BEGINS_YEARS, COUNT, IS_OF_YEARS, IS_ONE_END, NEW, NOT_DENIED, OLD, OPENS, readYears, whole, type AskedYears, type Side, type Span, type YearEnd } from "./years.ts";
 
 /** The terms of a search with a sign that can be read in two ways. */
 export const unclearTerms = (state: SearchState): string[] => state.plan.concepts.flatMap(({ alternatives }) => alternatives.map(({ text }) => text).filter((text) => unclearSigns(text) !== null));
@@ -62,7 +62,7 @@ const OPENERS = /(?<=(?:^|[.,;:!?(\n]) ?)(?:no )?(?:(?:ok|okay|actually|sorry|ma
 
 /** They leave out what stands behind them. */
 const LEAVES_OUT =
-  "exclud(?:e|ing)|excl\\.?|(?:exclusion|exception) of|omit(?:ting)?|without|minus(?! ?\\d)|except(?: for)?|barring|(?:other|rather) than|instead of|(?:apart|aside) from|no(?! longer)|none|nothing|(?:any|every)thing but|all but|(?:but|and) not|not about|avoid|" +
+  "exclud(?:e|ing)|excl\\.?|(?:exclusion|exception) of|omit(?:ting)?|without|minus(?! ?(?!(?:19|20)\\d\\d(?!\\d))\\d)|except(?: for)?|barring|(?:other|rather) than|instead of|(?:apart|aside) from|no(?! longer)|none|nothing|(?:any|every)thing but|all but|(?:but|and) not|not about|avoid|" +
   "(?<=(?:papers?|articles?|stud(?:y|ies)|trials?|publications?|literature|(?:any|every)thing)(?: (?:that|which) (?:is|are|was|were))? )not(?= (?:on|in|with|using|involving|concerning|covering|of)(?![\\p{L}]))|" +
   // "That are not editorials" is a kind of paper, "that are not contagious" a quality, and "patients that are not smokers" are people.
   "(?<=(?<![\\p{L}\\p{Nd}])(?<!(?:patients|people|persons|participants|individuals|subjects|adults|children|men|women) )(?:that|which|they) (?:(?:are|were) |(?:should|must) (?=not be )))not(?= (?:be )?(?:[\\p{L}\\p{Nd}]+ ){0,2}\\p{L}{3,}(?<!ou|s|u|i)s(?= ?(?:$|[.,;:!?)\\n])))|" +
@@ -80,7 +80,7 @@ const NOT = "not|never|no longer|non|neither|nor|nicht|nie|pas|ni|\u05d5?(?:\u05
 const WANTED = "want|need|wish|show|see|include|have|list|give|bring|return|contain|mention|care about|(?:look|search)(?:ing)? for|interested in";
 /** They may also name a topic, or say what the library has: "D-dimer to exclude embolism", "how to avoid surgery", "removing the appendix", "there is nothing on it yet". In "ER minus" it may be a sign. */
 const MAY_LEAVE_OUT =
-  "(?<=(?:^|[^\\p{L}\\p{Nd}])(?:\\p{L}{1,3}|\\p{L}*\\p{Nd}[\\p{L}\\p{Nd}]*) )minus|" +
+  "(?<=(?:^|[^\\p{L}\\p{Nd}])(?!(?:19|20)\\d\\d )(?:\\p{L}{1,3}|\\p{L}*\\p{Nd}[\\p{L}\\p{Nd}]*) )minus|" +
   "(?:there (?:is|are|was|were)|(?:is|are|was|were) there|(?:i|we) (?:have|had|see|got))(?: (?!(?:but|and|or|yet|with) )\\p{L}+)? (?:no|nothing|none|not)|(?:i|we) (?:do|did|have|had|can|could) not (?:have|had|got|see|seen)|" +
   `(?<!(?<![\\p{L}\\p{Nd}])(?:want|wants|like|love|need|wish|prefer|sure|try|trying|remember|have|going)(?: you)? )to (?:exclude|omit|avoid|rule out|${TAKES_AWAY})|(?:that|which|who) (?:ha(?:ve|s|d) )?(?:excluded|omitted)|excludes|omits|` +
   "(?<!(?:^|[,.;:!?\\n]|(?<![\\p{L}\\p{Nd}])(?:and|but|please|should|must)) ?)avoid|avoid(?:s|ing)|(?:when|how|why|whether|if) not|rul(?:e|es|ed|ing) out|eliminat(?:e|es|ed|ing)|besides|(?:remov|delet|dropp|skipp|ignor|forgett|discard|cancel|lift)ing|(?:taking|filtering) out";
@@ -465,7 +465,7 @@ class Message {
       return { side: isTwice ? "unclear" : side, isGivenUp: mark === MARK.away && (side === "out" || object === null), isReplaced: false, isWhole };
     }
     if ((mark === MARK.isOut || mark === MARK.mayBeOut) && areSmall(part) && TELLS.test(before.slice(0, last))) return { side: "unclear", isGivenUp: false, isReplaced: false, isWhole };
-    const isGivenUp = (mark === MARK.notOnly && areSmall(part.split(AND).at(-1) ?? "")) || IS_WRONG.test(behind) || SWITCHED.test(before) || (/ from (?:the )?$/.test(` ${before}`) && /^(?: \p{L}+){0,2} to /u.test(behind));
+    const isGivenUp = (mark === MARK.notOnly && areSmall(part.split(AND).at(-1) ?? "")) || IS_WRONG.test(behind) || SWITCHED.test(before) || (/ from (?:the )?$/.test(` ${before}`) && /^(?: (?!up )\p{L}+){0,2} to /u.test(behind));
     return { side: this.sideBefore(end, part, behind), isGivenUp, isReplaced: REPLACED.test(before), isWhole };
   }
 
@@ -635,23 +635,41 @@ class Message {
     if (mark === MARK.permits && own.trim() === "" && own !== clause) return as("in");
     if (mark !== MARK.out && mark !== MARK.away && !isOutBehind) return as(side);
     const names = (text: string) => whole(ANY_DESIGN).test(text) || this.withoutTerms(text) !== text;
-    if (own.trim() === "" && own !== clause) return as(names(clause) ? "in" : side);
+    // But "2018 excluded" and "no reviews or 2018" leave it out.
+    const isLeftOutToo = isOutBehind || (/^\d+s?$/.test(this.marked.slice(...at)) && /(?<!\p{L})(?:and|or|nor) $/u.test(clause));
+    if (own.trim() === "" && own !== clause) return as(names(clause) && !isLeftOutToo ? "in" : side);
     if (names(own) || !areSmall(own.replace(whole(`${LIMIT_WORDS.years}|${OLD}|${NEW}`), " "))) return isLastYear || isOutBehind ? as("out", [at[0] - own.length, at[0]]) : as(names(clause) ? "in" : side);
     // "Exclude older papers (since 2018)" says which ones stay.
     if (whole(OLD).test(own)) return as(isLastYear ? "out" : "in");
     if (whole(NEW).test(own)) return as(isLastYear ? "in" : "out");
     // "No reviews, papers since 2020" asks for those papers.
     const isJoined = own === clause || whole("(?:any|every)thing|all|those|ones|stuff").test(own) || (isLastYear && /(?:and|or|nor|plus)$/.test(clause.slice(0, clause.length - own.length)));
-    return as(isJoined ? "out" : "in");
+    return as(isJoined || isOutBehind ? "out" : "in");
   }
   /** The years it asks for. */
   years = (thisYear: number) => readYears(this.marked, (at, isLastYear) => this.sideOfYears(at, isLastYear), areSmall, (word) => this.capitals.has(word), thisYear);
   /** Whether it adds years or designs to those that are there: "also 2015 to 2018" does, and "2018 to 2022, and also reviews" adds the reviews. */
-  adds([start, end]: Span): boolean {
+  adds = (at: Span): boolean => addsIn(this.clauseAround(at)) && !whole("only|just").test(this.text.replace(whole(NOT_ONLY), " "));
+  /** The same for years. "2023, too", "only RCTs, and also 2023", "just add 2023" and "expand it to the last five years" add some, and "also only 2023" wants that year alone. "And 2023" adds one if it lies outside the others. */
+  addsYears(at: Span, isOutside: boolean): boolean {
+    const clause = this.clauseAround(at, true).replace(whole(`${NOT_ONLY}|(?:that|which|who) also`), " ").replace(/ (?:the|my) (?:years?|range|dates?|search|results?)(?!\p{L})/gu, "");
+    const isOneMore = isOutside && (new RegExp(`^ *(?:[&+]|(?:and|${ONE_MORE})(?!\\p{L}))`, "u").test(this.text) || whole(ONE_MORE).test(clause)) && !this.says("now|instead");
+    // "Also change it to 2024" is an order, and "also papers on climate change to 2024" has a topic.
+    const isSet = whole(SETS_YEARS).test(clause) || Array.from(clause.matchAll(whole(`${INSTEAD}|set(?: (?:it|this|that|them))? to`))).some(({ index }) => areSmall(clause.slice(0, index)));
+    return whole(`${STRETCHES}|stretch`).test(clause) || ((isOneMore || addsIn(clause)) && !isSet);
+  }
+  /** The part of a sentence that a place stands in. With `isWide` an "also" counts as well that only a comma keeps apart, and a line break stands for the place. */
+  private clauseAround([start, end]: Span, isWide = false): string {
     const words = this.marked.slice(start, end).replace(/[\ue000-\ue009]/gu, "").trim();
-    const [before, behind = ""] = this.text.split(words, 2);
-    const clause = `${before.split(/[,.;:!?\n]| (?:and|but) /).at(-1)} ${behind.split(/[,.;:!?\n]| (?:and|but) /)[0]}`;
-    return (whole(`${ADDS}|include|including`).test(clause) || /^ *plus /.test(clause)) && !this.says("only|just");
+    const [before, behind = [""]] = this.text.split(words, 2).map((text) => text.split(/[,.;:!?\n]| (?:and|but) /));
+    const adding = whole(`${ADDS}|include|including|plus|${ONE_MORE}`);
+    // "Since 2015, also trials" adds the trials.
+    const onlyAdds = (part = "") => {
+      const rest = part.replace(adding, " ").replace(whole(`years?|${OLD}|${NEW}`), " ");
+      return isWide && part.search(adding) >= 0 && areSmall(rest) && !whole(OTHER_LIMITS).test(rest);
+    };
+    const ahead = before.slice(0, -1).filter((part) => part.trim() !== "").at(-1);
+    return `${onlyAdds(ahead) ? ahead : ""}${before.at(-1)}${isWide ? "\n" : " "}${behind[0]}${onlyAdds(behind[1]) ? behind[1] : ""}`;
   }
   /** The words that want nothing else beside what stands here, or null: "only RCTs", "Smith only". "Only three RCTs" counts them, and "just add RCTs" keeps the others. */
   private onlyAt([start, end]: Span): string | null {
@@ -726,10 +744,10 @@ class Message {
   }
   /** What these years are said of if that is only a part of the papers. */
   partOf = ({ of }: AskedYears): string | null => of && this.marked.slice(...of);
-  /** The words for a wish for years, with the one that turns it round: "nothing before 2018". */
+  /** The words for a wish for years, with the one that turns it round: "nothing before 2018", "2018 should be excluded". */
   wordsFor({ at: [start, end], isLeftOut }: AskedYears): string {
     const words = this.marked.slice(start, end);
-    const turned = isLeftOut ? new RegExp(`(?:${TURNS})(?:(?! (?:${TURNS})) [^ ]+){0,4}? ${escaped(words)}`, "u").exec(this.text)?.[0] : undefined;
+    const turned = isLeftOut ? new RegExp(`(?:${TURNS})(?:(?! (?:${TURNS})) [^ ]+){0,4}? ${escaped(words)}|${escaped(words)}(?: [^ ,]+){0,3}? (?:${IS_OUT}|${MAY_BE_OUT})(?!\\p{L})`, "u").exec(this.text)?.[0] : undefined;
     return this.quoted(turned ?? words);
   }
 
@@ -789,6 +807,12 @@ const INSTEAD =
   "make (?:it|that|this)(?! (?:only|just|in|for|with|since|about)(?![\\p{L}\\p{Nd}]))";
 /** What is added takes no place. */
 const ADDS = "also|as well|add|both|too(?= ?(?:$|[.,;:!?)\\n]|(?:please|and|but)(?!\\p{L})))";
+/** What else a search can be limited to. */
+const OTHER_LIMITS = Object.entries(LIMIT_WORDS).filter(([kind]) => kind !== "years").map(([, words]) => words).join("|");
+const ONE_MORE = "additionally|in addition|furthermore|moreover|on top of (?:that|this|these|those)";
+const addsIn = (clause: string) => whole(`${ADDS}|include|including`).test(clause) || /^ *plus /.test(clause);
+/** These years are all that is wanted: "only include 2015 to 2018", "also limit it to them", "and change it to them". "Just add 2023" wants the others too. */
+const SETS_YEARS = `(?:only|solely)(?!.* (?:also|add(?! on ))(?!\\p{L}))|just(?![^]* (?:${ADDS})(?!\\p{L}))|(?:limit|restrict|narrow)(?:ed)?(?: (?:it|this|that|them|down))* to`;
 const WIDENS = "also|too|as well|or|plus|add|include|including|both|more|synonyms?|similar|related|other (?:names?|words?|terms?|forms?)|spellings?|variants?";
 /** The same, but "extend it to 2025" widens the years only. */
 const STRETCHES = "wid(?:er|en)|broad(?:er|en)|expand|extend";
@@ -873,6 +897,8 @@ const wasLeftOut = (before: SearchState, design: StudyDesign) => termsOf(before.
 
 const yearsIn = ({ plan }: SearchState) => plan.limits.find((limit) => limit.kind === "years") ?? { from: null, to: null };
 const ENDS = ["from", "to"] as const;
+type End = (typeof ENDS)[number];
+const OTHER_END = { from: "to", to: "from" } as const;
 /** Whether all papers of a search are what a text names: "semaglutide trials" needs the topic and the design. Only then can years that are said of them hold for the whole search. */
 function hasOnly(said: Message, state: SearchState, what: string): boolean {
   const [designs, named] = [designLimit(state), designsIn(what).flatMap(({ designs }) => designs)];
@@ -886,43 +912,104 @@ function hasOnly(said: Message, state: SearchState, what: string): boolean {
  * message does not ask for. An end that is not spoken of stays as it was. It goes only when
  * the years are replaced, or when it does not go with the other end: "since 2020" ends a
  * limit to 2015-2018.
+ *
+ * A limit is one range without a gap. So years are added only if they overlap the ones that
+ * were there or follow on them, and years are left out only at an end: "2015 to 2020, except
+ * 2020" can be 2015-2019. All else stays unfulfilled, and the user decides.
  */
 function compareYears(said: Message, before: SearchState, after: SearchState, thisYear: number): { readonly unfulfilled: readonly AskedYears[]; readonly isInvented: boolean } {
   const years = said.years(thisYear);
   const [old, now, limit] = [yearsIn(before), yearsIn(after), limitIn(before, "years")];
-  // "Also 2015 to 2018" and "2023 as well" add them to the years that were there. "Also nothing before 2015" does not.
-  const isOneEnd = ({ at }: AskedYears) => IS_ONE_END.test(said.marked.slice(...at));
-  const isAdded = (some: AskedYears) => limit !== undefined && !some.isLeftOut && !isOneEnd(some) && (some.isAdded || said.adds(some.at));
-  // "2015 to 2020 instead of 2010 to 2020" and "not stop at 2019" give up what was there. "Nothing from the last five years" leaves them out, which one limit can do.
+  const isYear = (year: YearEnd[number] | undefined): year is number => typeof year === "number";
+  const textOf = ({ at }: AskedYears) => said.marked.slice(...at);
+  const isOneEnd = (some: AskedYears) => IS_ONE_END.test(textOf(some));
+  const isOneYear = ({ said: { from, to } }: AskedYears) => isYear(from[0]) && from[0] === to[0];
+
+  // "Also 2015 to 2018" and "2023 as well" add them to the years that were there, and "and 2015 to 2018" does if they are not among them. "Also nothing before 2015" does not.
+  const isMore = ({ from: [start], to: [end] }: AskedYears) =>
+    isYear(start) && isYear(end) ? start < (old.from ?? start) || end > (old.to ?? end) : (isYear(start) && start > (old.to ?? start)) || (isYear(end) && end < (old.from ?? end));
+  // "Also papers starting in 2023" are more papers. "Also stop at 2019" and "also go back to 2005" move one end.
+  const movesOneEnd = (some: AskedYears) => {
+    const [, isBack, isSince, isUntil] = /^(?:((?:as far )?back)|(starting|beginning)|(ending|stopping))(?!\p{L})/u.exec(textOf(some)) ?? [];
+    return isBack ? some.from.some((year) => isYear(year) && year < (old.from ?? year)) : isOneEnd(some) && !isSince && !(isUntil && isMore(some));
+  };
+  const added = new Set([...years.asked, ...years.bare].filter((some) => limit !== undefined && !some.isLeftOut && !movesOneEnd(some) && (some.isAdded || said.addsYears(some.at, isMore(some)))));
+
+  // What was there is given up in "2015 to 2020 instead of 2010 to 2020", "not stop at 2019" and "start in 2005, not 2008". "Nothing from the last five years" leaves them out, which one limit can do, and "except 2020" a year that was there.
+  const turned = new Map(years.asked.filter(({ isLeftOut }) => isLeftOut).map((some) => [some, /^(?:not|instead of|rather than)(?= )/i.exec(said.wordsFor(some))?.[0].toLowerCase()]));
+  const isReplaced = (some: AskedYears) => ![undefined, "not"].includes(turned.get(some));
+  const isNamed = (end: End) => [...years.asked, ...years.bare].some((some) => !some.isLeftOut && !added.has(some) && (isOneYear(some) || some.from.includes("same") || some.to.includes("same")) && some[end].includes(now[end]));
   const isGivenUp = (some: AskedYears) => {
     const ends = ENDS.filter((end) => !some.said[end].includes("same"));
-    const isReplaced = ends.length > 1 && (some.from.length === 0 || /^(?:instead of|rather than) /i.test(said.wordsFor(some)));
-    return some.isLeftOut && (isReplaced || isOneEnd(some)) && ends.every((end) => some.said[end].includes(old[end])) && ends.some((end) => !some.said[end].includes(now[end]));
+    const wasThere = (end: End) => some.said[end].includes(old[end]);
+    if (isOneYear(some)) return isReplaced(some) || (turned.get(some) === "not" && ends.some((end) => wasThere(end) && now[end] !== old[end] && isNamed(end)));
+    return (isOneEnd(some) || isReplaced(some) || (turned.get(some) === "not" && ends.length > 1)) && ends.every(wasThere) && ends.some((end) => !some.said[end].includes(now[end]));
   };
-  const asked = [...years.asked.filter((some) => !isGivenUp(some)), ...years.bare.filter(isAdded)];
-  const wider = (end: (typeof ENDS)[number], year: number | null) => (year === null || old[end] === null ? null : Math[end === "from" ? "min" : "max"](year, old[end]));
-  const isOneOf = (some: AskedYears, end: (typeof ENDS)[number]) => some[end].some((year) => now[end] === (isAdded(some) ? wider(end, year === "same" ? null : year) : year));
+
+  // "2015 to 2022, save 2018" and "2015 to 2018, 2020 too": nobody can tell what a year is for that stands alone beside the others. "Larsen 2018" is a paper, and "we changed the dose in 2018" a story.
+  const isLoose = ({ at, from: [year] }: AskedYears) => {
+    const isNoEnd = isYear(year) && (now.from !== null || now.to !== null) && ![now.from, now.to, old.from, old.to].includes(year);
+    if (!isNoEnd || !years.vague.some(([start]) => start === at[0])) return false;
+    const own = said.marked.slice(0, at[0]).split(/[,\ue000-\ue009]/u).at(-1)!.split(" ").filter((word) => !/\d/.test(word) && !areSmall(word));
+    return own.length < 2 && !own.some((word) => /^\p{Lu}/u.test(said.quoted(word)));
+  };
+  const asked = [...years.asked.filter((some) => !some.isLeftOut || !isGivenUp(some)), ...years.bare.filter((some) => added.has(some) || isLoose(some))];
+
+  // "Except 2020" leaves the years on one side of it, and ends 2015-2020 in 2019. Of years that are counted from now, nobody can tell whether they are fewer then or others.
+  const isGap = (some: AskedYears) => some.isLeftOut && some.from.length === 0 && !isReplaced(some);
+  const isOutside = ({ said: { from, to } }: AskedYears) => {
+    const [start, end] = [from[0], to.at(-1)];
+    return (isYear(start) && now.to !== null && now.to < start) || (isYear(end) && now.from !== null && now.from > end);
+  };
+  const gaps = asked.filter((some) => some.isExact && isGap(some));
+  const cutsOff = ({ said: { from: [start], to: [stop] } }: AskedYears, end: End, year: YearEnd[number]) => isYear(year) && isYear(start) && isYear(stop) && start <= year && year <= stop && now[end] === (end === "from" ? stop + 1 : start - 1);
+  const isInDigits = (some: AskedYears) => /\d{4}/.test(textOf(some));
+  const isOnlyYear = ({ at: [start, end] }: AskedYears) => !/\d{4}/.test(said.marked.slice(0, start) + said.marked.slice(end));
+
+  // To leave out years that are not there brings no others: "nothing from the last five years" and "no papers until 2005" keep 2010–2020. But "nothing after 2022" and "nothing older than 20 years" say where it has to end and to begin.
+  const isElsewhere = (some: AskedYears, end: End, year: YearEnd[number]) => {
+    if (!some.isLeftOut || asked.length > 1 || !isYear(year) || old[end] === null || textOf(some).includes(String(year))) return false;
+    return end === "to" ? year > old[end] : year < old[end] && isInDigits(some);
+  };
+
+  const wider = (end: End, year: number | null) => (year === null || old[end] === null ? null : Math[end === "from" ? "min" : "max"](year, old[end]));
+  const isOneOf = (some: AskedYears, end: End) =>
+    some[end].some((year) => {
+      if (!added.has(some)) return now[end] === (isElsewhere(some, end, year) ? old[end] : year) || (!some.isLeftOut && gaps.some((gap) => cutsOff(gap, end, year)) && isInDigits(some));
+      if (year !== "same") return now[end] === wider(end, year);
+      // Beside "since 2010", "also until 2022" may bring more papers, or the end that is missing.
+      const other = OTHER_END[end];
+      if (old[other] === null && some[other].some((one) => isYear(one) && (end === "from" ? one > (old.from ?? one) : one < (old.to ?? one)))) return false;
+      // "Also since 2005" and "also since 2015" bring all the years behind 2010–2020. "Also until 2025" and "also until today" only move the end, and nothing shows what "also before 2025" does with the first year.
+      if (end === "to" || now.to === old.to || old.from === null) return now[end] === null;
+      return now.from === old.from && (some.to.includes(null) || textOf(some).includes(String(now.to)));
+    });
   // "Make it 2015" changes the only end there is, and nothing shows which of two it means.
-  const isOnlyEnd = (end: (typeof ENDS)[number]) => old[end] !== null && (old.from === null || old.to === null);
+  const isOnlyEnd = (end: End) => old[end] !== null && (old.from === null || old.to === null);
   const isGone = now.from === null && now.to === null;
   // "Drop the upper limit" leaves the first year as it is, and so does "end in 2020 instead".
   const opened = ENDS.filter((end) => said.says(OPENS[end]));
   const isOfOneEnd = asked.some(isOneEnd);
   const isKept = limit !== undefined && isToStay(said, limit, THE_YEARS);
   const goesWithTheOther = { from: now.to === null || old.from === null || old.from <= now.to, to: now.from === null || old.to === null || old.to >= now.from };
-  const isExplained = (end: (typeof ENDS)[number]) =>
+  const isExplained = (end: End) =>
     now[end] === old[end] ||
+    (now[OTHER_END[end]] === old[OTHER_END[end]] && gaps.some((gap) => cutsOff(gap, end, old[end]) && isOnlyYear(gap))) ||
     asked.some((years) => isOneOf(years, end)) ||
     (now[end] === null && opened.includes(end)) ||
     (!isKept && now[end] === null ? !goesWithTheOther[end] || said.says(STARTS_OVER) || (!isOfOneEnd && said.saysOf(LIMIT_WORDS.years, `${INSTEAD}|make (?:it|that|this)`, AGES)) || (isGone && opened.length !== 1 && limit !== undefined && isLimitAsked(said, limit, undefined)) : isOnlyEnd(end) && said.isAboutYears && years.bare.some((some) => some[end].includes(now[end])));
-  // "Also since last year" is not done while the years end before it.
-  const isReached = ({ from, to }: AskedYears) => from.every((year) => typeof year !== "number" || year <= (now.to ?? year)) && to.every((year) => typeof year !== "number" || year >= (now.from ?? year));
+  const isInvented = !ENDS.every(isExplained);
+
+  // "Also 2023 to 2027" has a gap to 2010–2020, and a limit that reaches from the one to the other brings years for which nobody asked. "Extend it to 2024" asks for them.
+  const isJoined = (some: AskedYears) => (some.isAdded && isOneYear(some)) || (some.from.every((year) => !isYear(year) || year <= (old.to ?? year) + 1) && some.to.every((year) => !isYear(year) || year >= (old.from ?? year) - 1));
   // "No trials before 2018" can be done in a search for trials, and in no other.
-  const isSaidOfAll = (some: AskedYears) => hasOnly(said, after, said.partOf(some)!);
-  return {
-    unfulfilled: asked.filter((some) => !ENDS.every((end) => some[end].includes("same") || isOneOf(some, end)) || (some.of !== null && !isSaidOfAll(some)) || (isAdded(some) && !isReached(some))),
-    isInvented: !ENDS.every(isExplained),
+  const isSaidOfAll = (some: AskedYears) => some.of === null || hasOnly(said, after, said.partOf(some)!);
+  const isMet = (some: AskedYears) => {
+    if (isGap(some)) return !isInvented && isOutside(some);
+    if (added.has(some)) return isJoined(some) && ENDS.every((end) => isOneOf(some, end));
+    return ENDS.every((end) => some[end].includes("same") || isOneOf(some, end));
   };
+  return { unfulfilled: asked.filter((some) => !isMet(some) || !isSaidOfAll(some)), isInvented };
 }
 
 /** "Over 65" are adults, "under 12" are children, and "under 40" can be both. */
@@ -1175,6 +1262,8 @@ export function unfulfilled(message: string, before: SearchState, after: SearchS
     ENDS.some((end) => yearsIn(after)[end] === null && said.find(OPENS[end]).some((order) => order.includes(part))) ||
     (Object.keys(LIMIT_WORDS) as LimitKind[]).some((kind) => {
       if (!whole(LIMIT_WORDS[kind]).test(part) || (taken.includes(part) && unchanged.some((old) => old.kind === kind && namesOf(old).length > 0))) return false;
+      // "Exclude the covid years" is not done by any other years.
+      if (kind === "years" && whole("years?").test(part) && !areSmall(part.replace(whole(`${LIMIT_WORDS.years}|${OLD}|${NEW}|upper|lower|top|bottom|fixed|start|end`), " ").replace(/\d+s?/g, " "))) return false;
       const isLifted = changed.some((old) => old.kind === kind) && (taken.includes(part) || !["study_design", "indexed_age"].includes(kind));
       return (limitIn(after, kind) !== undefined || isLifted) && !(kind === "study_design" && designsIn(part).some((named) => named.designs.some(isFound)));
     });

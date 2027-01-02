@@ -1354,8 +1354,8 @@ describe("a sentence about the search as it stands", () => {
   ])("is over where something else begins: %s", expectBoth);
 
   it.each<Told>([
-    ["also include last year", dated, [years(2010, 2026)], [years(2026, 2026), years(2026, null)]],
-    ["last year's papers too please", dated, [years(2010, 2026)], [years(2026, 2026)]],
+    ["also include last year", [sleep, years(2010, 2025)], [years(2010, 2026)], [years(2026, 2026), years(2026, null)]],
+    ["last year's papers too please", [sleep, years(2010, 2025)], [years(2010, 2026)], [years(2026, 2026)]],
     ["only last year", dated, [years(2026, 2026)], [years(2010, 2026), years(2026, null)]],
     ["the last year should be 2018", dated, [years(2010, 2018)], [years(2018, 2018), years(2018, null)]],
     ["until last year", dated, [years(2010, 2026)], [years(2026, 2026), years(2010, null), years(2010, 2025)]],
@@ -1371,15 +1371,15 @@ describe("a sentence about the search as it stands", () => {
     // To leave them out is not to give up the limit to them.
     ["now exclude papers from the last five years", [sleep, years(2023, 2027)], [years(null, 2022)], [gone("years"), years(2018, 2022)]],
     ["papers since 2015, but nothing from the last five years", [sleep, years(2023, 2027)], [years(2015, 2022)], [years(2015, 2027), years(2015, null), gone("years")]],
-    ["remove the last decade", [sleep, years(2018, 2027)], [years(null, 2017)], [gone("years")]],
+    ["remove the last ten years", [sleep, years(2018, 2027)], [years(null, 2017)], [gone("years")]],
     ["exclude papers from this year", [sleep, years(2027, 2027)], [years(null, 2026)], [gone("years")]],
     ["no papers from this year and last", [sleep, years(2026, 2027)], [years(null, 2025)], [gone("years")]],
     ["the last ten years instead of the last five years", [sleep, years(2023, 2027)], [years(2018, 2027)], [years(2018, 2022), gone("years")]],
     ["the last ten years rather than this year", [sleep, years(2027, 2027)], [years(2018, 2027)], [years(2018, 2026), gone("years")]],
     // What is added has to be there.
-    ["also papers since last year", dated, [years(2010, null)], [years(2010, 2020), years(2026, null)]],
-    ["adults, also papers since last year", dated, [{ ...add(R("adults")), ...years(2010, null) }], [add(R("adults"))]],
-    ["also papers before 2005", dated, [years(null, 2020)], [years(2010, 2020), years(null, 2004)]],
+    ["also papers since last year", [sleep, years(2010, 2025)], [years(2010, null)], [years(2010, 2025), years(2026, null)]],
+    ["adults, also papers since last year", [sleep, years(2010, 2025)], [{ ...add(R("adults")), ...years(2010, null) }], [add(R("adults"))]],
+    ["also papers before 2005", [sleep, years(2005, 2020)], [years(null, 2020)], [years(2005, 2020), years(null, 2004)]],
     ["last year and earlier too", [sleep, years(2027, 2027)], [years(null, 2027)], [years(2027, 2027), years(null, 2026)]],
     ["start in 2012, not in 2010", dated, [years(2012, 2020)], [years(2012, null), years(2010, 2012)]],
     ["exclude 2012 to 2014", dated, [], [years(2012, 2014), years(2010, 2012), gone("years")]],
