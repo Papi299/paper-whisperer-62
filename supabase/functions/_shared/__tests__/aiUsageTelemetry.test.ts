@@ -232,6 +232,23 @@ describe("the event row", () => {
     ).toMatchObject({ reasoning_source: "provider_default_fallback", resolved_reasoning_level: null });
   });
 
+  it("records an Ask PaperLume call, whose model came with the request", () => {
+    expect(
+      row({
+        operation: "ask",
+        selection: { provider: "google", providerModel: "gemini-4-hydrogen", source: "request" },
+        reasoning: { policy: { reasoning: { kind: "level", level: "high" }, maxOutputTokens: 65536 }, source: "manual" },
+      }),
+    ).toMatchObject({
+      operation: "ask",
+      model_selection_source: "request",
+      provider_model: "gemini-4-hydrogen",
+      reasoning_source: "manual",
+      resolved_reasoning_level: "high",
+      input_tokens: 1200,
+    });
+  });
+
   it("records usage but no amount for a model with no verified price", () => {
     expect(
       row({ selection: { provider: "google", providerModel: "gemini-flash-latest", source: "system_default" } }),

@@ -171,6 +171,45 @@ export type Database = {
         }
         Relationships: []
       }
+      assistant_requests: {
+        Row: {
+          attempt_id: string
+          claimed_at: string
+          expires_at: string
+          fingerprint: string
+          lease_until: string
+          request_id: string
+          settled_at: string | null
+          status: string
+          unit_returned: boolean
+          user_id: string
+        }
+        Insert: {
+          attempt_id: string
+          claimed_at: string
+          expires_at: string
+          fingerprint: string
+          lease_until: string
+          request_id: string
+          settled_at?: string | null
+          status?: string
+          unit_returned?: boolean
+          user_id: string
+        }
+        Update: {
+          attempt_id?: string
+          claimed_at?: string
+          expires_at?: string
+          fingerprint?: string
+          lease_until?: string
+          request_id?: string
+          settled_at?: string | null
+          status?: string
+          unit_returned?: boolean
+          user_id?: string
+        }
+        Relationships: []
+      }
       attachment_cleanup_queue: {
         Row: {
           created_at: string
@@ -1625,6 +1664,18 @@ export type Database = {
       bulk_update_keywords: { Args: { updates: Json }; Returns: undefined }
       bulk_update_study_types: { Args: { updates: Json }; Returns: undefined }
       can_use_assistant_pilot: { Args: never; Returns: boolean }
+      claim_assistant_request: {
+        Args: {
+          p_attempt_id: string
+          p_fingerprint: string
+          p_request_id: string
+        }
+        Returns: {
+          outcome: string
+          retry_after_seconds: number
+          unit_returned: boolean
+        }[]
+      }
       clear_current_user_ai_model: {
         Args: never
         Returns: {
@@ -1932,6 +1983,33 @@ export type Database = {
       set_paper_tags: {
         Args: { p_paper_id: string; p_tag_ids: string[] }
         Returns: undefined
+      }
+      settle_assistant_request: {
+        Args: {
+          p_attempt_id: string
+          p_fingerprint: string
+          p_outcome: string
+          p_request_id: string
+          p_user_id: string
+        }
+        Returns: {
+          outcome: string
+          owned: boolean
+          unit_returned: boolean
+        }[]
+      }
+      start_assistant_request: {
+        Args: { p_attempt_id: string; p_request_id: string }
+        Returns: {
+          outcome: string
+          period_type: string
+          plan: string
+          quota: number
+          reason: string
+          remaining: number
+          reset_at: string
+          used: number
+        }[]
       }
       unlink_author_mention_identity: {
         Args: { p_author_index: number; p_paper_id: string }

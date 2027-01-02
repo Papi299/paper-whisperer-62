@@ -1,22 +1,23 @@
 {
   /*
-   * Static TypeScript check of the Suggest Paper Organization test family:
-   * `npm run typecheck:suggest-tests`, run by the required `validate` job right
-   * after `npm run typecheck`.
+   * Static TypeScript check of two Edge Function test families, Suggest Paper
+   * Organization and Ask PaperLume: `npm run typecheck:suggest-tests`, run by
+   * the required `validate` job right after `npm run typecheck`. It is named
+   * after the first of them.
    *
    * Vitest runs these suites but only transpiles them, so it reports no type
    * error, and none of the three projects behind `npm run typecheck` reaches
-   * this directory. This project checks it in the environment the suites run
-   * in: Node and Vitest.
+   * these directories. This project checks them in the environment the suites
+   * run in: Node and Vitest.
    *
-   * The roots are every `.ts` file under the function's `__tests__/`
-   * directory, so a new suite or fixture there is checked without editing this
-   * file. TypeScript follows their imports, so the function's own modules and
-   * the `_shared/` modules they import are checked too, under these options.
+   * The roots are every `.ts` file under the `__tests__/` directories below, so
+   * a new suite or fixture there is checked without editing this file.
+   * TypeScript follows their imports, so the functions' own modules and the
+   * `_shared/` modules they import are checked too, under these options.
    *
    * This is not a Deno check and not a check of every Edge Function. The
-   * deployed entrypoint `index.ts` (remote `https://esm.sh/...` imports, the
-   * `Deno` global) is imported by no suite and is not in the program; Deno
+   * deployed entrypoints `index.ts` (remote `https://esm.sh/...` imports, the
+   * `Deno` global) are imported by no suite and are not in the program; Deno
    * still checks the deployed code at `supabase functions deploy`. No other
    * function's test directory is a root.
    */
@@ -63,5 +64,9 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["supabase/functions/suggest-paper-organization/__tests__/**/*.ts"]
+  "include": [
+    "supabase/functions/suggest-paper-organization/__tests__/**/*.ts",
+    "supabase/functions/ask-paperlume/__tests__/**/*.ts",
+    "supabase/functions/_shared/askPaperLume/__tests__/**/*.ts"
+  ]
 }

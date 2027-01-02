@@ -11102,6 +11102,180 @@ async function runLibrarySearchUpgradeLane(atSearch) {
   log(`${tag} OK: upgraded from ${G1_VERSION} and replayed from nothing, the catalog is the same.`);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66) — the paid requests of the
+// assistant, added to a database in use
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Suite 042 tests the three functions on a clean replay. This lane takes the path a
+// database in use takes. It stops at 20261228162447, the newest migration before
+// this one, stores accounts, papers, an enrolled tester, used quota and usage
+// events there, and pushes the new file through the real CLI. It proves that
+//   - the push lists and applies that file alone;
+//   - it adds one empty table and three functions and replaces two constraints, and
+//     changes nothing else that LS_STATE_SQL reads, the stored events included;
+//   - the tester can then claim and start a request and the server can end it, on
+//     the quota that was already in use, and an ordinary account can do none of it;
+//   - both constraints accept the new value beside the old ones, and nothing else;
+//   - the catalog is the one a clean replay to the same version leaves.
+const AR_MIGRATION = "supabase/migrations/20261231193500_add_assistant_requests.sql";
+const AR_VERSION = AR_MIGRATION.split("/").pop().split("_")[0];
+const AR_UID = (n) => `a55c6600-0000-4000-8000-00000000000${n}`;
+const AR_REQUEST = (n) => `a55c6600-0000-4000-8000-0000000000b${n}`;
+const AR_ATTEMPT = (n) => `a55c6600-0000-4000-8000-0000000000c${n}`;
+
+/** The state lines the migration may add, by kind and object. */
+const AR_ADDED = [
+  ...["attempt_id", "claimed_at", "expires_at", "fingerprint", "lease_until", "request_id", "settled_at", "status", "unit_returned", "user_id"]
+    .map((name) => `col|assistant_requests.${name}`),
+  ...["fingerprint", "pkey", "returned_only_unanswered", "settled", "status", "times", "user_id_fkey"]
+    .map((name) => `con|assistant_requests_${name}`),
+  "fn|claim_assistant_request(uuid,uuid,text)", "fn|settle_assistant_request(uuid,uuid,uuid,text,text)", "fn|start_assistant_request(uuid,uuid)",
+  ...["expires_at", "one_pending", "pkey"].flatMap((name) => [`idx|assistant_requests_${name}`, `rel|assistant_requests_${name}`]),
+  "rel|assistant_requests", "rows|assistant_requests",
+];
+
+/** The two constraints it may replace, before and after. Nothing else may leave or change. */
+const AR_REPLACED = [
+  ["ai_provider_usage_events_operation",
+    "CHECK ((operation = ANY (ARRAY['analyze'::text, 'suggest'::text])))",
+    "CHECK ((operation = ANY (ARRAY['analyze'::text, 'suggest'::text, 'ask'::text])))"],
+  ["ai_provider_usage_events_selection_source",
+    "CHECK ((model_selection_source = ANY (ARRAY['system_default'::text, 'user_preference'::text])))",
+    "CHECK ((model_selection_source = ANY (ARRAY['system_default'::text, 'user_preference'::text, 'request'::text])))"],
+];
+
+/** One usage event of account `n`, as the server writes it. */
+const arEvent = (n, operation, source) =>
+  "INSERT INTO public.ai_provider_usage_events (occurred_at, user_id, telemetry_version, operation, provider, provider_model, " +
+  "model_selection_source, reasoning_source, provider_outcome, provider_attempts, operation_outcome, usage_status, input_tokens, " +
+  "cached_input_tokens, output_tokens, reasoning_output_tokens, provider_total_tokens, has_unmodeled_usage, cost_status) " +
+  `VALUES ('2026-12-30T12:00:00Z','${AR_UID(n)}',1,'${operation}','google','gemini-flash-latest','${source}',` +
+  "'provider_default_fallback','completed',1,'succeeded','reported',1200,0,190,40,1390,false,'unpriced');";
+
+/** One statement as the server's role, without a token. */
+const arServer = (container, sql) => dockerPsql(container, `BEGIN;\nSET LOCAL ROLE service_role;\n${sql}\nCOMMIT;\n`);
+
+/** What account `n` has used, and its requests: `4 1:unanswered:true 2:answered:false`. */
+const arState = (container, n) => dbScalar(container,
+  `SELECT concat_ws(' ', (SELECT sum(used) FROM public.usage_counters WHERE user_id = '${AR_UID(n)}'), ` +
+  "(SELECT string_agg(right(request_id::text, 1) || ':' || status || ':' || unit_returned, ' ' ORDER BY request_id) " +
+  `FROM public.assistant_requests WHERE user_id = '${AR_UID(n)}'));`);
+
+/** `atRequests`: the push tree that ends at this migration, so a later one never joins the push. */
+async function runAssistantRequestsUpgradeLane(atRequests) {
+  const tag = "assistant requests lane";
+  log("running assistant requests upgrade lane (PAPERLUME-AI-RESEARCH-ASSISTANT-001C)…");
+  const must = async (what, call) => {
+    const r = await call;
+    if (r.code !== 0) throw new Error(`${tag}: ${what} failed: ${r.err.trim() || "(no stderr)"}`);
+    return r;
+  };
+
+  // ── 1. The checkpoint before it, in use ───────────────────────────────────
+  // Three accounts with a paper each. The tester is enrolled and has used three of
+  // the fifteen units of the Free plan, the ordinary account five.
+  const code = await runInherit("supabase", ["db", "reset", "--local", "--no-seed", "--version", LS_VERSION]);
+  if (code !== 0) throw new Error(`${tag}: \`supabase db reset --version ${LS_VERSION}\` failed.`);
+  const container = await resolveLocalDbContainer();
+  const [owner, tester, ordinary] = [1, 2, 3];
+  await must("seeding", dockerPsql(container, [
+    ...[owner, tester, ordinary].flatMap((n) => [
+      `INSERT INTO auth.users (id, email) VALUES ('${AR_UID(n)}','ar-${n}@paperlume.test');`,
+      `INSERT INTO public.papers (user_id, title, year) VALUES ('${AR_UID(n)}','Semaglutide and appetite',2024);`,
+    ]),
+    `INSERT INTO public.internal_user_access (user_id, role, ai_quota_exempt) VALUES ('${AR_UID(owner)}','owner',true);`,
+    `INSERT INTO public.assistant_pilot_members (user_id) VALUES ('${AR_UID(tester)}');`,
+    `UPDATE public.usage_counters SET used = CASE user_id WHEN '${AR_UID(tester)}' THEN 3 ELSE 5 END WHERE user_id IN ('${AR_UID(tester)}','${AR_UID(ordinary)}');`,
+    arEvent(tester, "analyze", "system_default"),
+    arEvent(ordinary, "suggest", "user_preference"),
+  ].join("\n")));
+  const before = await aclDump(container, LS_STATE_SQL);
+  if (!before.some((line) => line.startsWith("rows|ai_provider_usage_events|2:"))) throw new Error(`${tag}: the two usage events were not stored.`);
+
+  // ── 2. The push: that file alone, and nothing else changed ────────────────
+  const file = AR_MIGRATION.split("/").pop();
+  const pending = gpDryRunList(await runCapture("supabase", [...GP_DRY_RUN, "--workdir", atRequests]), tag, "a dry-run from the checkpoint");
+  if (!gpSame(pending, [file])) throw new Error(`${tag}: from ${LS_VERSION} a dry-run lists ${JSON.stringify(pending)}, expected ${file} alone.`);
+  const pushed = await runCapture("supabase", ["db", "push", "--local", "--workdir", atRequests, "--yes"]);
+  if (pushed.code !== 0) throw new Error(`${tag}: \`db push\` failed on the populated database:\n${c6Tail(pushed)}`);
+  const ledger = await dbScalar(container, "SELECT max(version) || '|' || count(*) FROM supabase_migrations.schema_migrations;");
+  const recorded = gpRepositoryMigrations().filter((f) => f.slice(0, 14) <= AR_VERSION).length;
+  if (ledger !== `${AR_VERSION}|${recorded}`) throw new Error(`${tag}: after the push the ledger is ${ledger}, expected ${AR_VERSION}|${recorded}.`);
+  const after = await aclDump(container, LS_STATE_SQL);
+  const gone = before.filter((line) => !after.includes(line));
+  const came = after.filter((line) => !before.includes(line));
+  const constraints = (side) => AR_REPLACED.map((entry) => `con|${entry[0]}|ai_provider_usage_events|${entry[side]}`).sort();
+  const widened = came.filter((line) => constraints(2).includes(line));
+  const added = came.filter((line) => !constraints(2).includes(line));
+  const addedObjects = added.map((line) => line.split("|").slice(0, 2).join("|")).sort();
+  if (!gpSame(gone, constraints(1)) || !gpSame(widened, constraints(2)) || !gpSame(addedObjects, [...AR_ADDED].sort())) {
+    throw new Error(`${tag}: the push changed something else than it may.\n  gone:  ${gone.join(" ; ") || "none"}\n  added: ${came.join(" ; ") || "none"}`);
+  }
+  if (!added.some((line) => line.startsWith("rows|assistant_requests|0:"))) throw new Error(`${tag}: the migration stored a request.`);
+  log(`${tag}: from ${LS_VERSION} \`db push\` listed and applied ${file} alone — one empty table and three functions added, two constraints widened; ` +
+    `the other ${before.length - gone.length} lines of state (rows, the stored usage events included, relations, columns, constraints, indexes, triggers, ` +
+    "types and functions in public, every policy, publication and default grant, and the accounts) unchanged.");
+
+  // ── 3. A request, paid from the quota that was already in use ─────────────
+  const claim = (request, attempt, letter = "a") =>
+    `SELECT outcome FROM public.claim_assistant_request('${AR_REQUEST(request)}', '${AR_ATTEMPT(attempt)}', '${letter.repeat(64)}')`;
+  const start = (request, attempt) =>
+    `SELECT concat_ws(':', outcome, used, quota, remaining) FROM public.start_assistant_request('${AR_REQUEST(request)}', '${AR_ATTEMPT(attempt)}')`;
+  const settle = (n, request, attempt, outcome) =>
+    "SELECT 'SETTLED=' || concat_ws(':', outcome, CASE WHEN owned THEN 'own' ELSE 'theirs' END, CASE WHEN unit_returned THEN 'back' END) FROM " +
+    `public.settle_assistant_request('${AR_UID(n)}', '${AR_REQUEST(request)}', '${AR_ATTEMPT(attempt)}', '${"a".repeat(64)}', '${outcome}')`;
+  const expect = (what, got, want) => {
+    if (got !== want) throw new Error(`${tag}: ${what}: got "${got}", expected "${want}".`);
+  };
+  const settled = async (...args) => plOutcome((await must("a settlement", arServer(container, `${settle(...args)};`))).out, "SETTLED");
+
+  expect("the tester's claims", await solCalls(container, AR_UID(tester), [claim(1, 1), claim(1, 2), claim(1, 2, "b"), claim(2, 3)]),
+    "claimed,in_progress,conflict,busy");
+  expect("a reservation", await arState(container, tester), "3 1:reserved:false");
+  expect("the starts", await solCalls(container, AR_UID(tester), [start(1, 2), start(1, 1), start(1, 1)]), "not_reserved,started:4:15:11,not_reserved");
+  expect("the settlement of another attempt", await settled(tester, 1, 2, "unanswered"), "in_progress:theirs");
+  expect("the first settlement", await settled(tester, 1, 1, "unanswered"), "unanswered:own:back");
+  expect("the same settlement again", await settled(tester, 1, 1, "unanswered"), "unanswered:own:back");
+  expect("the tester after the settlement", await arState(container, tester), "3 1:unanswered:true");
+  expect("the tester's next request", await solCalls(container, AR_UID(tester), [claim(1, 2), claim(2, 3), start(2, 3)]), "unanswered,claimed,started:4:15:11");
+  expect("the tester as its own server", await solCalls(container, AR_UID(tester), [settle(tester, 2, 3, "unanswered")]), "ERR:42501");
+  expect("the second settlement", await settled(tester, 2, 3, "answered"), "answered:own");
+  expect("the settlement of a claim that is still on its way", await settled(tester, 3, 4, "unanswered"), "cancelled:own");
+  expect("that claim", await solCalls(container, AR_UID(tester), [claim(3, 4), start(3, 4)]), "cancelled,not_reserved");
+  expect("the tester at the end", await arState(container, tester), "4 1:unanswered:true 2:answered:false 3:cancelled:false");
+  expect("an ordinary account's claim, start and settlement", await solCalls(container, AR_UID(ordinary), [claim(4, 5), start(2, 3), settle(tester, 2, 3, "unanswered")]),
+    "ERR:42501,ERR:42501,ERR:42501");
+  expect("the ordinary account at the end", await arState(container, ordinary), "5");
+  log(`${tag}: the enrolled tester reserved and started two requests and the server ended them, one unit given back once; another attempt could neither ` +
+    "start nor end them, and a claim that came after its settlement was refused; an ordinary account was refused everything and lost nothing.");
+
+  // ── 4. The usage log accepts the new values, and only those ───────────────
+  for (const [operation, source] of [["ask", "request"], ["ask", "system_default"], ["suggest", "request"], ["analyze", "user_preference"]]) {
+    await must(`storing a usage event ${operation}/${source}`, arServer(container, arEvent(tester, operation, source)));
+  }
+  for (const [operation, source, name] of [["chat", "request", AR_REPLACED[0][0]], ["ask", "server", AR_REPLACED[1][0]]]) {
+    const r = await arServer(container, arEvent(tester, operation, source));
+    if (r.code === 0 || !r.err.includes(`violates check constraint "${name}"`)) {
+      throw new Error(`${tag}: a usage event ${operation}/${source} was not refused by ${name}: ${r.err.trim() || "it was stored"}`);
+    }
+  }
+  // Without what this lane stored since the push, the state is the one behind the push.
+  await must("the clean-up", dockerPsql(container, "DELETE FROM public.ai_provider_usage_events WHERE operation = 'ask' OR model_selection_source = 'request' " +
+    `OR (user_id = '${AR_UID(tester)}' AND model_selection_source = 'user_preference');\nDELETE FROM public.assistant_requests;`));
+  const left = (await aclDump(container, LS_STATE_SQL)).filter((line) => !after.includes(line)).map((line) => line.split("|").slice(0, 2).join("|"));
+  if (!gpSame(left, ["rows|usage_counters"])) throw new Error(`${tag}: the calls left something else behind than the tester's used unit: ${left.join(" ; ") || "nothing"}.`);
+  log(`${tag}: the usage log stored the new operation and source beside the old ones and refused others; the two events stored before the push are as they were.`);
+
+  // ── 5. The same catalog as a clean replay to this version ─────────────────
+  const upgraded = await captureCatalog(container);
+  const replay = await runInherit("supabase", ["db", "reset", "--local", "--no-seed", "--version", AR_VERSION]);
+  if (replay !== 0) throw new Error(`${tag}: \`supabase db reset --version ${AR_VERSION}\` failed.`);
+  const clean = await captureCatalog(await resolveLocalDbContainer());
+  if (clean !== upgraded) throw new Error(`${tag}: the upgraded catalog differs from a clean replay's.\n  upgraded: ${upgraded}\n  replayed: ${clean}`);
+  log(`${tag} OK: upgraded from ${LS_VERSION} and replayed from nothing, the catalog is the same.`);
+}
+
 
 /** Every grant in public and every default-privilege entry, as order-free canonical lines. */
 const SVC_CANONICAL_STATE_SQL = [
@@ -11227,6 +11401,24 @@ async function runServiceRoleParityLane() {
 }
 
 /**
+ * PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). The handler of the Edge Function
+ * `ask-paperlume` against this database, through the Data API and with real
+ * sessions. A written answer stands in for the model, and the script refuses every
+ * address but this computer's. Several processes at once stand for the instances of
+ * the hosted function. It deletes its accounts, which the residue check then proves.
+ */
+async function runAskServiceLane() {
+  log("running the Ask PaperLume service against this database (PAPERLUME-AI-RESEARCH-ASSISTANT-001C)…");
+  const { apiUrl, anonKey, serviceRoleKey } = await readLocalStatus();
+  // The keys go in memory only, and the script prints none.
+  const code = await runInherit(process.execPath, ["scripts/ask-paperlume/check-service.mjs"], {
+    ...process.env, ASK_LOCAL_API: apiUrl, ASK_LOCAL_PUBLISHABLE_KEY: anonKey, ASK_LOCAL_SECRET_KEY: serviceRoleKey,
+  });
+  if (code !== 0) throw new Error("the Ask PaperLume service does not work on this database: see the lines above.");
+  log("Ask PaperLume service verified.");
+}
+
+/**
  * Residue + catalog check on a fresh connection (Sections H): after the
  * transaction-isolated pgTAP suites, the negative control, the framework-free
  * file, and the concurrency probe (+ its cleanup), no test user, application row,
@@ -11266,9 +11458,12 @@ async function assertNoResidue(container, pgtapBefore, catalogBefore) {
     "(SELECT count(*) FROM public.evidence_field_anchors) + (SELECT count(*) FROM public.evidence_events)) || '|' || " +
     // PAPERLUME-AI-RESEARCH-ASSISTANT-001B: a row here opens the assistant pilot to an account.
     "(SELECT count(*) FROM public.assistant_pilot_members) || '|' || " +
+    // PAPERLUME-AI-RESEARCH-ASSISTANT-001C: every request a suite claims is rolled
+    // back with it, so a row here means that one escaped.
+    "(SELECT count(*) FROM public.assistant_requests) || '|' || " +
     "(SELECT count(*) FROM pg_locks WHERE locktype='advisory');")).split("|").map((s) => parseInt(s, 10));
   if (counts.some((c) => c !== 0)) {
-    throw new Error(`residue detected (users|papers|projects|tags|presets|attachments|entitlements|counters|storage|access|cleanup|tombstone|usage_events|evidence|pilot_members|advisory = ${counts.join("|")}).`);
+    throw new Error(`residue detected (users|papers|projects|tags|presets|attachments|entitlements|counters|storage|access|cleanup|tombstone|usage_events|evidence|pilot_members|assistant_requests|advisory = ${counts.join("|")}).`);
   }
   const pgtapAfter = await pgtapState(container);
   if (pgtapAfter !== pgtapBefore) {
@@ -11429,6 +11624,7 @@ async function cmdDbTests() {
     // a real VACUUM: the committed suite (positive control) and copies without
     // its LOCK (deadlock and lock-guard negative controls).
     await runSuite025LockOrderProbe(container);
+    await runAskServiceLane();
     await assertNoResidue(container, pgtapBefore, catalogBefore);
 
     // DATA-API-ACL-RECONCILIATION-001. Runs LAST because it resets the database
@@ -11480,6 +11676,12 @@ async function cmdDbTests() {
     // replays cleanly to the same version. It runs before the Phase-D lane for its
     // final reset.
     await withPushTree(LS_VERSION, "library search lane", runLibrarySearchUpgradeLane);
+
+    // PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). Resets once to the library
+    // search's checkpoint and pushes the assistant's paid requests onto a database
+    // in use, then replays cleanly to the same version. It runs before the Phase-D
+    // lane for its final reset.
+    await withPushTree(AR_VERSION, "assistant requests lane", runAssistantRequestsUpgradeLane);
 
     // AI-MODEL-CATALOG-REFRESH-001D (C59). Resets to the staged nine-row
     // baseline and replays forward nine times (once populated, seven refusal

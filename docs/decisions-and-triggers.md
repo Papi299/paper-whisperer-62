@@ -2553,7 +2553,7 @@ Both directions are reproduced in PR 2's DB lane, `runClaude56CutoverLane` in `s
 
 ### C65. Ask PaperLume starts as a search of the user's own library, for the owner and named testers; a model proposes and PaperLume executes (2026-12-28)
 
-**Status: the owner decided the first release and the pilot on 2026-12-28. The search underneath, built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001B`, has been in Production since 2026-12-31 and passed its two checks there. No tester is enrolled, no assistant service or interface exists, and nothing calls the search.** The contract is [ask-paperlume-search.md](ask-paperlume-search.md), and the rollout record [deployment.md](deployment.md) §6.28. The decision itself is unchanged: each further step needs its own authorization.
+**Status: the owner decided the first release and the pilot on 2026-12-28. The search underneath, built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001B`, has been in Production since 2026-12-31 and passed its two checks there. No tester is enrolled and nothing deployed calls the search. The conversation service is prepared (C66), and there is no interface yet.** The contract is [ask-paperlume-search.md](ask-paperlume-search.md), and the rollout record [deployment.md](deployment.md) §6.28. The decision itself is unchanged: each further step needs its own authorization.
 
 **Context.** The read-only assessment `001A` looked at how an assistant could help people find papers in their library. The dashboard's search box requires every word, knows no alternatives and returns at most 1,000 papers, so it cannot carry a conversation that adds synonyms, narrows a result and reports how many papers it rests on.
 
@@ -2579,7 +2579,7 @@ Both directions are reproduced in PR 2's DB lane, `runClaude56CutoverLane` in `s
 - One new table and two functions. Existing search, presets, AI preferences, catalog and quotas are unchanged.
 - Enrolling or revoking a tester is an operator step in SQL. No client can do it.
 - The two Gemini migration lanes now stop at their own version, so later migrations no longer break them.
-- The assistant service must check the pilot and the model right before it contacts a provider, and must protect against double sends and cost ([ask-paperlume-search.md](ask-paperlume-search.md) §15).
+- The assistant service must check the pilot and the model right before it contacts a provider, and must protect against double sends and cost ([ask-paperlume-search.md](ask-paperlume-search.md) §15). C66 records how it does.
 
 **Trigger to revisit:**
 
@@ -2587,3 +2587,45 @@ Both directions are reproduced in PR 2's DB lane, `runClaude56CutoverLane` in `s
 - any wish to open the feature beyond accounts approved by name, which is a launch decision and not a pilot step;
 - testers who miss papers because of spelling variants or synonyms that the proposer does not list;
 - a change to PubMed's publication types or age headings.
+
+### C66. The Ask PaperLume service stores no conversation, asks one model once per message, and lets the database decide about duplicates (2026-12-31)
+
+**Status: prepared by `PAPERLUME-AI-RESEARCH-ASSISTANT-001C` and corrected by `001C1` and `001C2` on 2027-01-01 before the merge. Not deployed, and its migration not applied. The frame is the owner's (C65 and the task of 001C). Two charging rules, marked below, wait for the owner.** The contract is [ask-paperlume-service.md](ask-paperlume-service.md), and the rollout [deployment.md](deployment.md) §6.29 and §7j.
+
+**Context.** C65 built a search that a model may only propose changes to. Between the two stands a service that has to say who may use it, what leaves PaperLume, what a message costs, and what happens when the same message arrives twice.
+
+**How it is built.**
+
+- **One Edge Function, `ask-paperlume`, with three requests.** `options` and `run` are free and reach no model. `ask` reaches one at most once, after everything that can be refused for nothing.
+- **The browser keeps the conversation, and the server works it out again.** Every request carries the accepted steps, and each passes the search's own rules again. Whether a proposal fits the user's words is checked once, when it is new, because earlier messages are not sent again. A stored conversation would have been a history of what people search for. A finished search handed in by a browser could not be trusted. A signed one would have needed a key and a format of its own, to save a replay that takes 20 to 50 ms for a conversation of 60 steps.
+- **The choice of model comes with the request, and nothing takes its place.** The user confirms a disclosure that names provider, model, level and outgoing data. If any of these change, the confirmation stops being valid. This differs from Analyze and Suggest, which fall back to the default (C41). Their preference is neither read nor changed.
+- **The database decides about duplicates.** Instances of the function share no memory. Each run is an attempt with an id of its own. `claim_assistant_request()` reserves a request for one attempt, for nothing. `start_assistant_request()` consumes the unit through `consume_ai_quota()`, and only its yes permits the model call. `settle_assistant_request()` ends the request of that attempt and of no other, and returns the unit at most once through `refund_ai_quota()`; like the refund it is executable by `service_role` alone (C47, C57). The new table `assistant_requests` holds ids, a keyed hash, a status and times for 24 hours, and no words.
+- **Reserving and starting are two steps.** In the first version the claim took the unit, and a request was ended by its account and id alone. A claim that arrived late could then charge for nothing, and a second delivery that did not hear the answer to its claim could end the work of the first. Now nothing is charged before the attempt has heard that it holds the request. The price is one more call to the database per message.
+- **An answer is not kept.** If a connection breaks, the answer is lost and its unit stays used. Keeping answers for a while would store searches and results.
+- **Rules that a model could break are checked by code.** A plus or minus behind a name must survive, and a sign that may be punctuation is asked about and never searched. A change must not turn round what the message asks for or leaves out, and must not touch a part of the search that the message does not speak of. What the message says outright has to be there: its years with both ends, its study designs, and each thing that it leaves out. A wish to leave out animal studies, where it is recognized, is never applied: it is reported as not applicable, or nothing is searched for another reason. These checks know forms and small words and no medicine. They compare the search before and after with the message. What goes against it, beyond it or only a part of the way, and what its words leave open, goes back to the user, who sees what the change would do and what it would not, and can run it all the same. That costs a click more. The service does not fill in what is missing, because nobody would have agreed to that. Topics are not compared: whether another name for one is right is a medical question. What the checks can still miss is listed in [ask-paperlume-service.md](ask-paperlume-service.md) §13.
+- **The browser believes no answer.** It reads each one in a single place against the request it is for, works out the search, the change and the notes itself, and takes only what agrees. Anything else leaves the last search as it was.
+- **One search may hold eight names such as HER2-.** That is the one kind of term known to exceed the 8 seconds of the role. The number rests on measurements ([ask-paperlume-service.md](ask-paperlume-service.md) §11).
+
+**Open, for the owner, before the pilot starts.**
+
+1. A message whose proposal is handed back without a search returns the unit, and running the proposal is free. That happens when the search failed, or when a sign, the direction, the scope or the completeness of the change is in doubt. Until decided otherwise.
+2. A function that dies after the message was sent keeps the unit, as today for Analyze and Suggest. Until decided otherwise.
+3. The Privacy Policy describes two AI features and needs a third ([privacy-data-flow-audit.md](privacy-data-flow-audit.md) §41).
+4. A tester who cannot choose a model always reaches Google, on the unpaid tier: Google may use messages to improve its products, and people may read them. Either the pilot runs on a paid tier, or the panel says so before the first message (§41.4 there).
+
+**Consequences.**
+
+- A later change to the rules that both sides work out needs a new `ASK_VERSION`, or an open page takes no answer any more ([ask-paperlume-service.md](ask-paperlume-service.md) §15).
+- `service_role` can execute a second function, and the usage log accepts a third operation (`ask`) and a third source of the model (`request`).
+- Two shared modules of Analyze and Suggest know the new operation. Their own values and behavior are unchanged.
+- The Automatic level of Suggest also serves Ask. A change to that column changes both.
+- `GEMINI_MODEL` has to name a model that the catalog lists as enabled. For Analyze and Suggest it does not, so a rollback of the default to a retired model would switch Ask off for everybody who cannot choose.
+
+**Trigger to revisit:**
+
+- answers get lost often enough to annoy: weigh a short-lived copy against its privacy cost;
+- the checks of direction, scope and completeness stop a real model often enough to annoy: look at which phrases they do not know before adding any;
+- a real model drops or swaps topics, which nobody notices: weigh a list of the topics that it read in the message, shown beside the result;
+- the limit of eight names is met in ordinary use, or a library grows beyond 10,000 papers: measure again;
+- Ask needs another Automatic level than Suggest: give the catalog a column;
+- a conversation has to survive a reload or move to another device: that is a history, and a new decision.

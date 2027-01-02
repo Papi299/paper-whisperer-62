@@ -1,6 +1,7 @@
 -- AI-MULTI-PROVIDER-001D suite 017: provider-usage telemetry.
 --
--- Owns the database half of migration 20260913120000:
+-- Owns the database half of migration 20260913120000 (and of 20261231193500, C66,
+-- which added a third operation and a third source of the model):
 --
 --   * who can reach `ai_provider_usage_events` — no browser role at all, and
 --     service_role INSERT alone — asserted as exact grants AND as real attempts,
@@ -138,7 +139,7 @@ CREATE FUNCTION pg_temp.event_sql(p_uid text, p_set text DEFAULT '') RETURNS tex
        'cached_input_usd_per_mtok','cache_write_input_usd_per_mtok','output_usd_per_mtok']) AS c));
 $hlp$;
 
-SELECT plan(61);
+SELECT plan(63);
 
 -- A note on how section 5 is written. PostgreSQL evaluates a table's CHECK
 -- constraints in NAME order and reports the first that fails, so each negative
@@ -413,7 +414,11 @@ SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-0000000000
 
 SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-000000000001',
   $s$operation = 'export'::text$s$)),
-  'ai_provider_usage_events_operation', 'only the two AI operations exist');
+  'ai_provider_usage_events_operation', 'only the three AI operations exist');
+
+SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-000000000001',
+  $s$model_selection_source = 'server'::text$s$)),
+  'ai_provider_usage_events_selection_source', 'only the three sources of the model exist');
 
 SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-000000000001',
   $s$telemetry_version = 2::smallint$s$)),
@@ -426,6 +431,10 @@ SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-00000000de
 SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-000000000002',
   $s$provider_outcome = 'timeout'::text; operation_outcome = 'failed'::text; usage_status = 'absent'::text; input_tokens = NULL::integer; cached_input_tokens = NULL::integer; output_tokens = NULL::integer; reasoning_output_tokens = NULL::integer; provider_total_tokens = NULL::integer; cost_status = 'usage_unavailable'::text; list_price_estimate_usd = NULL::numeric; price_record_id = NULL::text; input_usd_per_mtok = NULL::numeric; cached_input_usd_per_mtok = NULL::numeric; output_usd_per_mtok = NULL::numeric$s$)),
   'none', 'a timeout with unknown usage and no amount is accepted');
+
+SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-000000000002',
+  $s$operation = 'ask'::text; model_selection_source = 'request'::text$s$)),
+  'none', 'a request of the assistant, which names its own model, is accepted');
 
 SELECT is(pg_temp.violated(pg_temp.event_sql('e4000000-0000-0000-0000-000000000002',
   $s$provider = 'openai'::text; provider_model = 'gpt-5.6-terra'::text; reasoning_source = 'manual'::text; resolved_reasoning_level = 'xhigh'::text; provider_outcome = 'incomplete_response'::text; operation_outcome = 'failed'::text; usage_status = 'partial'::text; input_tokens = 300; cached_input_tokens = 0; output_tokens = 8192; reasoning_output_tokens = 8192; provider_total_tokens = 8492; cost_status = 'usage_incomplete'::text; list_price_estimate_usd = NULL::numeric; price_record_id = NULL::text; input_usd_per_mtok = NULL::numeric; cached_input_usd_per_mtok = NULL::numeric; output_usd_per_mtok = NULL::numeric$s$)),

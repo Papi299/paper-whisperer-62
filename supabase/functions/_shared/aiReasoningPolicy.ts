@@ -76,13 +76,17 @@ import type { AiModelSelection, AiModelSelectionClient } from "./aiModelSelectio
 import { geminiModelAcceptsLevel, usesGemini4Protocol } from "./geminiModel.ts";
 
 /**
- * The two generation operations PaperLume runs.
+ * The generation operations PaperLume runs.
  *
  * A closed union rather than a string, because every table in this module is
- * indexed by it: adding a third operation must force a decision about its
+ * indexed by it: adding another operation must force a decision about its
  * Automatic column and its output ceiling, not inherit one by accident.
+ *
+ * `ask` is Ask PaperLume (C66), and it uses only the tables. Its model and level
+ * come with the request, not from the saved preferences `resolveAiReasoningPolicy`
+ * reads, and nothing falls back (`ask-paperlume/routing.ts`).
  */
-export type AiOperation = "analyze" | "suggest";
+export type AiOperation = "analyze" | "suggest" | "ask";
 
 /**
  * PaperLume's per-operation hard output ceiling, in tokens — the default for
@@ -101,6 +105,8 @@ export type AiOperation = "analyze" | "suggest";
  * is 8192: it returns up to five existing Projects, fifteen existing Tags,
  * three new Projects and five new Tags, each with a reason of up to 400
  * characters, so its worst legitimate answer is several times Analyze's.
+ * Ask takes Suggest's 8192: its answer is one flat object, most of it empty, and
+ * the bounds on what the service accepts from it keep even a full one below that.
  *
  * These replace the provisional flat 4096 the two 001B adapters carried as
  * their own constants. The number belonged to the OPERATION all along: an
@@ -117,6 +123,7 @@ export type AiOperation = "analyze" | "suggest";
 export const AI_OPERATION_MAX_OUTPUT_TOKENS: Readonly<Record<AiOperation, number>> = Object.freeze({
   analyze: 4096,
   suggest: 8192,
+  ask: 8192,
 });
 
 /**
@@ -221,6 +228,16 @@ export const AI_GEMINI_4_OUTPUT_CEILINGS: Readonly<
     xhigh: 65_536,
     provider_default: 65_536,
   }),
+  // The same as the other two, for the same reasons (C66). There is no
+  // measurement for Ask yet: the first one needs an approved provider call.
+  ask: Object.freeze({
+    minimal: 32_768,
+    low: 32_768,
+    medium: 32_768,
+    high: 65_536,
+    xhigh: 65_536,
+    provider_default: 65_536,
+  }),
 });
 
 /** One reviewed exception to the per-operation ceiling. */
@@ -259,6 +276,7 @@ export const AI_OUTPUT_CEILING_EXCEPTIONS: Readonly<
     }),
   ]),
   suggest: Object.freeze([]),
+  ask: Object.freeze([]),
 });
 
 /**
@@ -309,6 +327,9 @@ export function resolveAiOutputCeiling(
 const AI_OPERATION_AUTOMATIC_COLUMN: Readonly<Record<AiOperation, string>> = Object.freeze({
   analyze: "auto_analyze_reasoning_level",
   suggest: "auto_suggest_reasoning_level",
+  // No column of its own: Ask, like Suggest, turns a text into a small structured
+  // answer, so it takes the same Automatic level (C66).
+  ask: "auto_suggest_reasoning_level",
 });
 
 /** Who decided the reasoning level on this request. */

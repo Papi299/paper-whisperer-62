@@ -87,3 +87,19 @@ verify_jwt = false
 # Supabase key.
 [functions.search-consensus]
 verify_jwt = false
+
+# ask-paperlume (PAPERLUME-AI-RESEARCH-ASSISTANT-001C) verifies auth inside the
+# function body (getUser()), exactly like the seven functions above. Gateway JWT
+# verification is disabled so the CORS preflight is answered before any auth
+# logic and a stale/refreshing token is handled by the in-code path rather than
+# being refused before the function runs. This does NOT make the function
+# anonymous: it requires the Authorization header, validates the bearer token
+# with an authoritative auth.getUser() network call, and then asks
+# can_use_assistant_pilot() AS THE CALLER on every request, before it reads the
+# body. Without a clear "yes" nothing else happens: no provider call, no quota.
+# No user id or role is accepted from the request body, and the library is
+# searched with the caller's own token only. The auto-provided elevated key is
+# used for two narrow writes, settle_assistant_request() and one content-free
+# telemetry row (C42), and to derive the key of the request fingerprint.
+[functions.ask-paperlume]
+verify_jwt = false

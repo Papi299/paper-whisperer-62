@@ -21,7 +21,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolveEffectiveAiModel, type AiModelSelectionClient } from "../aiModelSelection.ts";
-import { resolveAiReasoningPolicy, type AiOperation } from "../aiReasoningPolicy.ts";
+import { resolveAiReasoningPolicy } from "../aiReasoningPolicy.ts";
 import {
   generateWithRegisteredAiProvider,
   resolveSystemDefaultAiModel,
@@ -42,6 +42,8 @@ const NOW = new Date("2026-12-17T12:00:00Z");
 const SOL_62 = "openai/gpt-6.2-sol";
 const RECORD_62 = "openai/gpt-6.2-sol@2026-12-16";
 const OPERATIONS = ["analyze", "suggest"] as const;
+/** The operations this suite runs from end to end. Ask PaperLume has suites of its own. */
+type AiOperation = (typeof OPERATIONS)[number];
 const LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 const AUTOMATIC: Record<AiOperation, string> = { analyze: "low", suggest: "medium" };
 const CEILING: Record<AiOperation, number> = { analyze: 4096, suggest: 8192 };

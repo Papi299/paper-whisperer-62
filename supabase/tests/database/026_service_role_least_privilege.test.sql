@@ -5,9 +5,10 @@
 -- service_role privilege on application-owned objects in `public` that no
 -- server path uses, and removed its default privileges on future tables,
 -- sequences and functions. This suite owns the resulting invariant: the
--- secret key's database role can do exactly two things with PaperLume's own
--- objects — append an AI usage telemetry row and refund one unit of AI quota —
--- and nothing a later migration forgets to lock down.
+-- secret key's database role can do exactly three things with PaperLume's own
+-- objects — append an AI usage telemetry row, refund one unit of AI quota and,
+-- since C66, end a paid request of the assistant — and nothing a later migration
+-- forgets to lock down.
 --
 -- service_role has BYPASSRLS, so object grants are the only database control on
 -- what the secret key can do. That is why every assertion here is about
@@ -25,8 +26,9 @@
 --   C. real attempts on existing objects, one per privilege class the
 --      hardening removed — every one refused with 42501, and no row changed;
 --   D. positive controls, so the suite cannot pass by stripping everything:
---      the telemetry INSERT and the quota refund still work as service_role,
---      and the refund stays closed to anon, authenticated and PUBLIC;
+--      the telemetry INSERT, the quota refund and the end of a request still work
+--      as service_role, and the last two stay closed to anon, authenticated and
+--      PUBLIC;
 --   E. account deletion needs no API-role grant: the only AFTER triggers on
 --      the auth.users cascade path run as SECURITY DEFINER (the Auth Admin API
 --      deletes as supabase_auth_admin, and AFTER triggers run as the deleting
@@ -34,8 +36,12 @@
 --   F. the platform-owned surfaces delete-account uses are untouched.
 --
 -- The relation matrix for the client roles is owned by 015, the refund's
--- caller-scope contract by 003/004, and the telemetry table's full contract by
--- 017; this suite does not repeat them.
+-- caller-scope contract by 003/004, the telemetry table's full contract by 017
+-- and the assistant's requests by 042; this suite does not repeat them.
+--
+-- The service_role lane of scripts/e2e-local.mjs also runs this suite on the schema
+-- from before C57, where it has to fail assertion by assertion. So nothing outside
+-- an assertion may name an object that is younger than that.
 --
 -- Deterministic UUIDs; explicit fixtures; no TODO/SKIP; no remote calls; no
 -- Production data; no real credentials; no provider request. Everything rolls
@@ -78,6 +84,26 @@ BEGIN
   FROM public.refund_ai_quota(p_user);
   RESET ROLE;
   RETURN v;
+END;
+$hlp$;
+
+-- End a request the way the ask-paperlume function does since C66: as
+-- service_role, with no caller claims. The started request is planted here, and
+-- the user's counter is read back afterwards.
+CREATE FUNCTION pg_temp.settle_as_server(p_user uuid)
+RETURNS text LANGUAGE plpgsql AS $hlp$
+DECLARE v text;
+BEGIN
+  PERFORM set_config('request.jwt.claims', '', true);
+  EXECUTE $q$INSERT INTO public.assistant_requests (user_id, request_id, attempt_id, fingerprint, status, claimed_at, lease_until, expires_at)
+             VALUES ($1, '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'started', now(), now() + interval '180 seconds', now() + interval '24 hours')$q$ USING p_user;
+  SET LOCAL ROLE service_role;
+  EXECUTE $q$SELECT outcome || '|' || unit_returned::text
+               FROM public.settle_assistant_request($1, '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'unanswered')$q$ INTO v USING p_user;
+  RESET ROLE;
+  RETURN v || '|' || (SELECT used FROM public.usage_counters WHERE user_id = p_user AND feature = 'ai_analysis' AND period_type = 'lifetime');
+EXCEPTION WHEN undefined_table THEN
+  RETURN 'no such table';
 END;
 $hlp$;
 
@@ -134,8 +160,8 @@ UPDATE public.usage_counters SET used = 1
 -- The fixture state every refused statement in section C must leave alone.
 CREATE TEMP TABLE t026_before AS SELECT pg_temp.fixture_state() AS s;
 
--- 12 (A) + 5 (B) + 17 (C) + 5 (D) + 1 (E) + 2 (F) = 42
-SELECT plan(42);
+-- 13 (A) + 5 (B) + 18 (C) + 8 (D) + 1 (E) + 2 (F) = 47
+SELECT plan(47);
 
 -- ══ A. The whole surface, catalog-driven ═════════════════════════════════════
 SELECT is(
@@ -188,8 +214,8 @@ SELECT is(
   (SELECT coalesce(string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text COLLATE "C"), '')
      FROM pg_proc p
     WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege('service_role', p.oid, 'EXECUTE')),
-  'refund_ai_quota(uuid)',
-  'A5 the only public routine service_role can EXECUTE is refund_ai_quota(uuid)');
+  'refund_ai_quota(uuid), settle_assistant_request(uuid,uuid,uuid,text,text)',
+  'A5 the only public routines service_role can EXECUTE are refund_ai_quota(uuid) and settle_assistant_request(uuid,uuid,uuid,text,text)');
 
 SELECT is(
   (SELECT coalesce(p.proacl::text, '<default>') FROM pg_proc p WHERE p.oid = to_regprocedure('public.refund_ai_quota(uuid)')),
@@ -239,6 +265,11 @@ SELECT is(
     WHERE t.typnamespace = 'public'::regnamespace AND t.typacl IS NOT NULL AND a.grantee = 'service_role'::regrole),
   '',
   'A12 no public type carries an explicit service_role grant');
+
+SELECT is(
+  (SELECT coalesce(p.proacl::text, '<default>') FROM pg_proc p WHERE p.oid = to_regprocedure('public.settle_assistant_request(uuid,uuid,uuid,text,text)')),
+  '{postgres=X/postgres,service_role=X/postgres}',
+  'A13 settle_assistant_request(uuid,uuid,uuid,text,text) is executable by its owner and service_role, and stored exactly so');
 
 -- ══ B. The defaults, proved on objects created now ══════════════════════════
 -- What the next migration's objects actually inherit. Dropped by the ROLLBACK.
@@ -320,11 +351,16 @@ SELECT is(pg_temp.errcode_as('service_role', NULL, 'CREATE TABLE public.zz_026_s
   'C15 CREATE: service_role cannot create objects in public (so REFERENCES could not be used either)');
 SELECT is(pg_temp.errcode_as('service_role', NULL, pg_temp.telemetry_insert_sql(' RETURNING id')), '42501',
   'C16 SELECT via RETURNING: service_role cannot read back the telemetry row it inserts');
+SELECT is(
+  pg_temp.errcode_as('service_role', NULL, 'SELECT count(*) FROM public.assistant_requests') || ' '
+  || pg_temp.errcode_as('service_role', NULL, $q$UPDATE public.assistant_requests SET status = 'unanswered', settled_at = now()$q$),
+  '42501 42501',
+  'C17 SELECT, UPDATE: service_role can neither read nor change a request of the assistant directly (only the settlement ends one)');
 
 SELECT is(pg_temp.fixture_state(), (SELECT s FROM t026_before),
-  'C17 none of the refused statements changed a single fixture row');
+  'C18 none of the refused statements changed a single fixture row');
 
--- ══ D. Positive controls: the two server paths still work ═══════════════════
+-- ══ D. Positive controls: the three server paths still work ═════════════════
 SELECT is(pg_temp.errcode_as('service_role', NULL, pg_temp.telemetry_insert_sql()), '00000',
   'D1 telemetry: service_role can append a usage event (INSERT without RETURNING, as supabase-js sends it)');
 SELECT is(
@@ -344,6 +380,22 @@ SELECT is(
     WHERE p.oid = to_regprocedure('public.refund_ai_quota(uuid)') AND a.grantee = 0),
   0,
   'D5 refund: PUBLIC holds no EXECUTE');
+
+UPDATE public.usage_counters SET used = 1
+ WHERE user_id = '02600000-0000-0000-0000-000000000001' AND feature = 'ai_analysis' AND period_type = 'lifetime';
+SELECT is(pg_temp.settle_as_server('02600000-0000-0000-0000-000000000001'), 'unanswered|true|0',
+  'D6 request: service_role ends a request that brought no answer, and its unit goes back (used 1 -> 0)');
+SELECT is(
+  pg_temp.errcode_as('anon', NULL, $q$SELECT * FROM public.settle_assistant_request('02600000-0000-0000-0000-000000000001', '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'unanswered')$q$) || ' '
+  || pg_temp.errcode_as('authenticated', pg_temp.claims('02600000-0000-0000-0000-000000000001'),
+                        $q$SELECT * FROM public.settle_assistant_request('02600000-0000-0000-0000-000000000001', '02600000-0000-0000-0000-0000000000b1', '02600000-0000-0000-0000-0000000000b2', repeat('0a', 32), 'unanswered')$q$),
+  '42501 42501',
+  'D7 request: anon and authenticated (even for their own request) are refused at the ACL');
+SELECT is(
+  (SELECT count(*)::int FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f'::"char", p.proowner))) a
+    WHERE p.oid = to_regprocedure('public.settle_assistant_request(uuid,uuid,uuid,text,text)') AND a.grantee = 0),
+  0,
+  'D8 request: PUBLIC holds no EXECUTE');
 
 -- ══ E. Account deletion needs no API-role grant ═════════════════════════════
 -- Every AFTER trigger on a public table that the auth.users ON DELETE CASCADE /

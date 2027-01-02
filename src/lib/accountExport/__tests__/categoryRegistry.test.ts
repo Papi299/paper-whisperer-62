@@ -307,6 +307,11 @@ describe("account export category registry", () => {
         // content, and it is excluded on the same ground as `usage_counters`.
         // It cascades on account deletion — pinned by suite 008.
         "ai_provider_usage_events",
+        // PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). Whether a paid request of
+        // the assistant is running or how it ended: an operational record that
+        // expires after 24 hours, that no role can read and that holds no words
+        // of the user. It cascades on account deletion — pinned by suite 008.
+        "assistant_requests",
       ].sort(),
     );
 

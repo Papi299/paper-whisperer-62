@@ -22,7 +22,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolveEffectiveAiModel, type AiModelSelectionClient } from "../aiModelSelection.ts";
-import { resolveAiReasoningPolicy, type AiOperation } from "../aiReasoningPolicy.ts";
+import { resolveAiReasoningPolicy } from "../aiReasoningPolicy.ts";
 import {
   generateWithRegisteredAiProvider,
   resolveSystemDefaultAiModel,
@@ -42,6 +42,8 @@ const API_KEY = "SENTINEL-TEST-KEY";
 // After the 2026-12-23 records start, so a 5.6 event can be priced at all.
 const NOW = new Date("2026-12-24T12:00:00Z");
 const OPERATIONS = ["analyze", "suggest"] as const;
+/** The operations this suite runs from end to end. Ask PaperLume has suites of its own. */
+type AiOperation = (typeof OPERATIONS)[number];
 const LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 const AUTOMATIC: Record<AiOperation, string> = { analyze: "low", suggest: "medium" };
 // The output ceiling each request in this suite must carry: 4,096 for Analyze

@@ -1,8 +1,8 @@
 # Ask PaperLume: structured library search
 
-> **Status:** built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001B` (C65). The migration `20261228162447_add_structured_library_search.sql` was **applied** to Production on 2026-12-31. The search passed its two checks there, one call each and by years alone (2020 to 2024): the owner's total equals the dashboard's count for those years, and an account that is neither owner nor tester is refused ([deployment.md](deployment.md) §6.28). No tester is enrolled, and nothing in the app or in an Edge Function calls the search yet. Whether the pilot is ready stays open; §15 lists what is missing.
+> **Status:** built by `PAPERLUME-AI-RESEARCH-ASSISTANT-001B` (C65). The migration `20261228162447_add_structured_library_search.sql` was **applied** to Production on 2026-12-31. The search passed its two checks there, one call each and by years alone (2020 to 2024): the owner's total equals the dashboard's count for those years, and an account that is neither owner nor tester is refused ([deployment.md](deployment.md) §6.28). No tester is enrolled, and nothing that is deployed calls the search yet. The conversation service that will do so is prepared (C66, [ask-paperlume-service.md](ask-paperlume-service.md)). Whether the pilot is ready stays open (§15).
 
-Ask PaperLume will let people search their own library in conversation. This is its first part: one search that a later AI step and an editable interface will both use. A model will only *propose* a change to a search. PaperLume checks the proposal, the database runs the search, and the answer says what its numbers rest on.
+Ask PaperLume will let people search their own library in conversation. This is its first part: one search that the conversation service and an editable interface both use. A model will only *propose* a change to a search. PaperLume checks the proposal, the database runs the search, and the answer says what its numbers rest on.
 
 This document is for whoever builds on the search, runs the pilot or reviews either. The code is the authority on detail: `supabase/functions/_shared/librarySearch/`, the migration, and the pgTAP suites `040_assistant_pilot_access` and `041_structured_library_search`.
 
@@ -341,7 +341,7 @@ PostgreSQL plans a search by its statistics, which do not know an account's pape
 - **The target was 1.5 seconds at p95 for ordinary searches.** The first five rows stand for those, and all of them meet it. The four rows with forty terms take longer: at p95 they need 1.8 to 6.5 seconds.
 - **The last two rows were built to be slow.** Their forty terms begin with words that most papers contain and are never found, and they name 200 stored keywords. They build on two language-model runs that were asked only to find a slower permitted request. That does not prove that none is slower.
 - **In papers full of numbers, searches take a little longer.** With `--numbers`, every abstract also holds 15 to 30 values from a list of 22, such as "2–5 mg" and "p<0.05", so most papers hold each of them. A search for doses and comparisons (3 parts, 7 terms) then takes 660 ms at p95, and the ordinary searches of the table at most 687 ms. The slowest request found takes 5.2 seconds at p95. A second one, in which up to five terms of each part are numbers that most papers hold only inside other values, takes 6.5 seconds.
-- **A minus behind a name costs most where every paper writes that name with a hyphen.** This was tried with one abstract in all 10,000 papers that holds "ER-positive", "HER2-negative" and the like 13 times (medians of five calls). Twelve terms such as "ER- tumours" took 1.2 seconds, and forty with ER or PR 2.9, against 0.4 for the same forty without the sign. Where the name ends in a number it takes longer: twelve terms such as "HER2- tumours" took 4.8 seconds, and forty with HER2 or Ki67 12.3.
+- **A minus behind a name costs most where every paper writes that name with a hyphen.** This was tried with one abstract in all 10,000 papers that holds "ER-positive", "HER2-negative" and the like 13 times (medians of five calls). Twelve terms such as "ER- tumours" took 1.2 seconds, and forty with ER or PR 2.9, against 0.4 for the same forty without the sign. Where the name ends in a number it takes longer: twelve terms such as "HER2- tumours" took 4.8 seconds, and forty with HER2 or Ki67 12.3. The conversation service therefore allows eight such names in one search ([ask-paperlume-service.md](ask-paperlume-service.md) §11). The function itself has no such limit.
 - **The search sets no time limit.** What ends a long call is the role `authenticated`: its `statement_timeout` is 8 seconds in the local Supabase stack, and was 8 seconds in Production when that was last read, on 2026-12-31 ([deployment.md](deployment.md) §6.28). A call that reaches it ends with the error `57014`, never with part of an answer. No call of the table reached it, but the slowest one needed 7.25 seconds, and one in an earlier run 7.97. So a request like the last two rows can fail at that limit, above all on a busier computer or for a larger library. Forty terms such as "HER2- tumours" would fail there in a library like the one just described. The benchmark runs without the limit. Its times therefore show how long a search needs, and not that a hosted call would finish in time.
 - **Totals.** No call failed. Each total was counted a second time without the search, and agrees.
 - **Where the time goes.** In the recorded query plan of the selective search (333 ms), finding the 10,000 rows takes about 6 ms, preparing each paper's text 102 ms and comparing it 155 ms. In the plan of the broad search (791 ms), judging every paper takes about 216 ms, and counting the Projects, Tags and keywords of the 6,272 papers found about 530 ms.
@@ -386,28 +386,30 @@ A third lane upgrades a populated database from the Hydrogen-only state to this 
 
 ## 14. Rollout and rollback
 
-Nothing here is rolled out by merging. The order is: merge, apply the migration, check it as the owner; then the service and the interface of the following pull requests, each checked by the owner; and testers last. The first three steps are done (2026-12-31), and the service comes next. A row in the tester table admits its account to everything that asks `can_use_assistant_pilot()`, so nobody should be enrolled before the protections of §15 have been seen to work. Each step needs its own authorization ([deployment.md](deployment.md) §6.28).
+Nothing here is rolled out by merging. The order is: merge, apply the migration, check it as the owner; then the service and the interface of the following pull requests, each checked by the owner; and testers last. The first three steps are done (2026-12-31), and the service is prepared. A row in the tester table admits its account to everything that asks `can_use_assistant_pilot()`, so nobody should be enrolled before the protections of §15 have been seen to work. Each step needs its own authorization ([deployment.md](deployment.md) §6.28).
 
-To withdraw, go backwards: first whatever calls the search, then the tester rows, then a new migration that drops the two functions and the table. Nothing else refers to them, and no paper, preset or setting depends on them.
+To withdraw, go backwards: first whatever calls the search, then the tester rows, then a new migration that drops the two functions and the table. Before the migration of the service nothing else refers to them. After it, `claim_assistant_request()` and `start_assistant_request()` ask `can_use_assistant_pilot()`, so the three functions of the service and their table go first ([deployment.md](deployment.md) §6.29). No paper, preset or setting depends on any of them.
 
 **Pilot and launch are separate decisions.** C65 covers the owner and named internal testers who search their own libraries. A public release needs its own decision on eligibility, price, quota, privacy text and support, and this pilot decides none of them.
 
-## 15. What the next pull request must add
+## 15. What the service had to add
 
-The assistant service sits between a model and this search. Before it calls any provider it must:
+This section listed what was missing between a model and this search. The service of `PAPERLUME-AI-RESEARCH-ASSISTANT-001C` adds it. It is prepared and tested locally, and nothing of it has run with a real model or in Production. The sections below are those of [ask-paperlume-service.md](ask-paperlume-service.md).
 
-- ask `can_use_assistant_pilot()` with the caller's own token, and check separately that the caller may use the chosen model. A tester has no right to every model;
-- tell the user up front which provider receives what;
-- send only the user's message and `modelContext(state)`: no paper text, Project, Tag, stored keyword or id;
-- treat the model's reply as untrusted, and pass it through `applySearchEdit`;
-- keep the `SearchState` on the server, or rebuild it from edits it has checked. A state that a browser sends has no validator;
-- prevent a double send from costing twice, and cap the cost of one message;
-- count quota, and test consumption and refund on accounts that are not exempt.
+| Before it calls a provider, the service must | Answered in |
+|---|---|
+| ask `can_use_assistant_pilot()` with the caller's own token, and check separately that the caller may use the chosen model | §3, §5 |
+| tell the user up front which provider receives what | §4 |
+| send only the user's message and `modelContext(state)` | §4 |
+| treat the model's reply as untrusted, and pass it through `applySearchEdit` | §6 |
+| rebuild the `SearchState` from edits it has checked | §2 |
+| prevent a double send from costing twice, and cap the cost of one message | §9, §11 |
+| count quota, and test consumption and refund on accounts that are not exempt | §8 |
 
-Three points of the search itself are open as well, and count toward the readiness of the pilot:
+Three points of the search itself count toward the readiness of the pilot as well:
 
-- **A sign with a blank before it.** "ER + breast cancer" also finds "ER- breast cancer" (§12). As an exclusion it therefore removes too many papers, and a follow-up can add such a term too. It has to be clarified, rewritten or refused before it is searched.
-- **A name that ends in a separate dash.** An author or a journal such as "Smith A -" is refused (`unsearchable_term`), as a topic would be (§4), although a dash in a name is never a minus. The dash could be dropped, or the user told what to change.
-- **A search that is cut off.** Forty terms such as "HER2- tumours" took 12.3 seconds in a made-up library and without the role's limit (§11), while `authenticated` is stopped at 8. A cancelled search must be shown as cancelled, never as zero papers, and the search with all its limits must stay as it was.
+- **A sign with a blank before it.** "ER + breast cancer" also finds "ER- breast cancer" (§12). The service asks what is meant before it searches, searches no term of a model that can be read in two ways, and checks that no sign was lost (§6 there).
+- **A name that ends in a separate dash.** An author or a journal such as "Smith A -" is refused (`unsearchable_term`), as a topic would be (§4). The service offers the name without the dash, or quotes the name that cannot be searched (§6 there).
+- **A search that is cut off.** `authenticated` is stopped at 8 seconds. The service declines the one kind of search known to need longer and names the terms that are too many. It shows a cancelled search as cancelled and keeps the search as it was (§6, §7 and §11 there).
 
-None of this is decided or authorized here.
+These are protections of the service. Whoever calls `search_library_structured` directly has only the function's own rules and the 8 seconds.

@@ -97,8 +97,12 @@ import {
 } from "./aiProviderRegistry.ts";
 import { isAiReasoningLevel, type AiProviderModel, type AiReasoningLevel } from "./aiProvider.ts";
 
-/** Where the effective model came from. */
-export type AiModelSelectionSource = "system_default" | "user_preference";
+/**
+ * Where the effective model came from. `request` is a choice sent with the request
+ * itself, which only Ask PaperLume accepts (C66). `resolveEffectiveAiModel` below,
+ * which serves Analyze and Suggest, never returns it.
+ */
+export type AiModelSelectionSource = "system_default" | "user_preference" | "request";
 
 /**
  * Bounded, non-sensitive reason a saved preference was not honoured.

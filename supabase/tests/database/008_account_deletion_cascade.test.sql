@@ -279,7 +279,7 @@ CREATE FUNCTION pg_temp.gen2_table_sql() RETURNS text LANGUAGE sql IMMUTABLE AS 
             'c4000000-0000-0000-0000-0000000000a3');$q$
 $hlp$;
 
-SELECT plan(118);
+SELECT plan(122);
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- Part 1 — catalog contract
@@ -323,6 +323,10 @@ SELECT is(pg_temp.auth_fk_action('internal_user_access', 'user_id'), 'cascade',
 -- PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65). So does a pilot membership.
 SELECT is(pg_temp.auth_fk_action('assistant_pilot_members', 'user_id'), 'cascade',
   'assistant_pilot_members.user_id cascades from auth.users');
+-- PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). A paid request of the assistant is
+-- deleted after 24 hours anyway, but an account does not wait for that.
+SELECT is(pg_temp.auth_fk_action('assistant_requests', 'user_id'), 'cascade',
+  'assistant_requests.user_id cascades from auth.users');
 -- AI-MODEL-SELECTION-001A. A saved AI-model preference is a user setting, so it
 -- leaves with the account. Note it references ai_model_catalog on the other
 -- side, and that FK is deliberately NO ACTION — but only in the catalog
@@ -544,6 +548,12 @@ INSERT INTO public.assistant_pilot_members (user_id) VALUES
   ('c4000000-0000-0000-0000-0000000000d1'),
   ('c4000000-0000-0000-0000-0000000000d2');
 
+-- One started assistant request for each user, both with the same request id.
+INSERT INTO public.assistant_requests (user_id, request_id, attempt_id, fingerprint, status, claimed_at, lease_until, expires_at)
+SELECT u, 'c4000000-0000-0000-0000-0000000000f7', 'c4000000-0000-0000-0000-0000000000f8', repeat('0a', 32), 'started', now(), now() + interval '180 seconds', now() + interval '24 hours'
+  FROM unnest(ARRAY['c4000000-0000-0000-0000-0000000000d1',
+                    'c4000000-0000-0000-0000-0000000000d2']::uuid[]) AS u;
+
 -- A saved AI-model preference for each user. Both point at the SAME catalog row
 -- on purpose: the doomed user's preference must go while the neighbour's stays,
 -- and the shared catalog row must survive both.
@@ -607,6 +617,8 @@ SELECT is(pg_temp.rows_for('internal_user_access', 'c4000000-0000-0000-0000-0000
   'pre-delete: doomed internal access row exists');
 SELECT is(pg_temp.rows_for('assistant_pilot_members', 'c4000000-0000-0000-0000-0000000000d1'), 1,
   'pre-delete: doomed pilot membership exists');
+SELECT is(pg_temp.rows_for('assistant_requests', 'c4000000-0000-0000-0000-0000000000d1'), 1,
+  'pre-delete: doomed assistant request exists');
 SELECT is(pg_temp.rows_for('user_ai_preferences', 'c4000000-0000-0000-0000-0000000000d1'), 1,
   'pre-delete: doomed AI-model preference exists');
 SELECT is(pg_temp.rows_for('attachment_cleanup_queue', 'c4000000-0000-0000-0000-0000000000d1'), 1,
@@ -687,6 +699,8 @@ SELECT is(pg_temp.rows_for('internal_user_access', 'c4000000-0000-0000-0000-0000
   'cascade: internal owner/manager access removed (no exemption)');
 SELECT is(pg_temp.rows_for('assistant_pilot_members', 'c4000000-0000-0000-0000-0000000000d1'), 0,
   'cascade: pilot membership removed');
+SELECT is(pg_temp.rows_for('assistant_requests', 'c4000000-0000-0000-0000-0000000000d1'), 0,
+  'cascade: assistant request removed, although it was still pending');
 SELECT is(pg_temp.rows_for('user_ai_preferences', 'c4000000-0000-0000-0000-0000000000d1'), 0,
   'cascade: saved AI-model preference removed');
 SELECT is(pg_temp.rows_for('attachment_cleanup_queue', 'c4000000-0000-0000-0000-0000000000d1'), 0,
@@ -779,6 +793,8 @@ SELECT is(pg_temp.rows_for('ai_provider_usage_events', 'c4000000-0000-0000-0000-
   'blast radius: neighbour provider-usage telemetry intact');
 SELECT is(pg_temp.rows_for('assistant_pilot_members', 'c4000000-0000-0000-0000-0000000000d2'), 1,
   'blast radius: neighbour pilot membership intact');
+SELECT is(pg_temp.rows_for('assistant_requests', 'c4000000-0000-0000-0000-0000000000d2'), 1,
+  'blast radius: neighbour assistant request intact');
 -- The catalog is product metadata, not account data: deleting a user who had
 -- chosen a model must not retire the model for everyone else.
 SELECT is((SELECT count(*)::int FROM public.ai_model_catalog

@@ -63,6 +63,9 @@
 --     (EVIDENCE-RECORDS-001A3) added — the only write path to the evidence
 --     tables, which section C keeps SELECT-only. Section J also pins the two
 --     functions of the assistant pilot (C65); suite 040 owns their behaviour.
+--     Section L also pins the three functions that take, start and end a paid request of
+--     the assistant (C66), the only way to a table that section C keeps from
+--     every role; suite 042 owns their behaviour.
 
 BEGIN;
 
@@ -122,6 +125,10 @@ INSERT INTO acl_expected (relname, auth_privs, svc_privs) VALUES
   -- PAPERLUME-AI-RESEARCH-ASSISTANT-001B (C65). Pilot membership: a tester may
   -- read their own row, and only an operator writes one.
   ('assistant_pilot_members',     'SELECT',                            ''),
+  -- PAPERLUME-AI-RESEARCH-ASSISTANT-001C (C66). Paid requests of the assistant.
+  -- No role holds anything, service_role included: only two SECURITY DEFINER
+  -- functions read or write a row (section L).
+  ('assistant_requests',          '',                                  ''),
   -- AI-MULTI-PROVIDER-001D. Server-written telemetry: no browser role holds
   -- anything, and service_role holds INSERT alone — it can append an event but
   -- never read one back, rewrite, delete or truncate the record.
@@ -183,7 +190,7 @@ CREATE TEMP TABLE acl_relation_allowlist (relname text PRIMARY KEY, why text NOT
 -- deliberately — section K fails on it until it is.
 CREATE TEMP TABLE acl_invoker_public_exec_allowlist (sig text PRIMARY KEY, why text NOT NULL);
 
-SELECT plan(151);
+SELECT plan(156);
 
 -- ══ A. Inventory and classification guards ══════════════════════════════════
 SELECT is(
@@ -704,7 +711,7 @@ DROP FUNCTION zz_acl_probe_schema.zz_acl_probe_fn();
 DROP SCHEMA zz_acl_probe_schema;
 DROP FUNCTION public.zz_acl_probe_fn();
 
--- ══ L. The study-record functions (EVIDENCE-RECORDS-001A2, 001A3) ═══════════
+-- ══ L. The study-record functions (001A2, 001A3) and the paid requests (C66) ═
 -- The only write path to the eight evidence tables, whose SELECT-only matrix is
 -- section C. Seven client RPCs, SECURITY DEFINER and executable by
 -- authenticated alone, and five internal SECURITY INVOKER helpers executable by
@@ -712,6 +719,9 @@ DROP FUNCTION public.zz_acl_probe_fn();
 -- search_path, stored ACL, and which of the four grantees that matter can
 -- execute it — so a failure names the attribute that moved. Behaviour is owned
 -- by 031 and 033; the definer inventory by 003 and 021.
+-- The three functions of PAPERLUME-AI-RESEARCH-ASSISTANT-001C are pinned the same
+-- way: a signed-in user takes a request, and only the server ends one, because
+-- ending it can give a unit of the AI quota back.
 SELECT is(
   (SELECT pg_get_userbyid(p.proowner)
           || ' | ' || CASE WHEN p.prosecdef THEN 'SECURITY DEFINER' ELSE 'SECURITY INVOKER' END
@@ -750,7 +760,13 @@ FROM (VALUES
   ('public.evidence_state_reference_problems(text,integer,integer,integer)',
    'postgres | SECURITY INVOKER | search_path=pg_catalog, pg_temp | acl {postgres=X/postgres} | exec <nobody>'),
   ('public.evidence_value_digest(uuid,uuid)',
-   'postgres | SECURITY INVOKER | search_path=public, pg_temp | acl {postgres=X/postgres} | exec <nobody>')
+   'postgres | SECURITY INVOKER | search_path=public, pg_temp | acl {postgres=X/postgres} | exec <nobody>'),
+  ('public.claim_assistant_request(uuid,uuid,text)',
+   'postgres | SECURITY DEFINER | search_path=public, pg_temp | acl {postgres=X/postgres,authenticated=X/postgres} | exec authenticated'),
+  ('public.start_assistant_request(uuid,uuid)',
+   'postgres | SECURITY DEFINER | search_path=public, pg_temp | acl {postgres=X/postgres,authenticated=X/postgres} | exec authenticated'),
+  ('public.settle_assistant_request(uuid,uuid,uuid,text,text)',
+   'postgres | SECURITY DEFINER | search_path=public, pg_temp | acl {postgres=X/postgres,service_role=X/postgres} | exec service_role')
 ) AS e(sig, expected)
 ORDER BY e.sig;
 

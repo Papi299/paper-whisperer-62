@@ -2243,6 +2243,8 @@ Either would need the owner's approval of the exact wording, a new effective dat
 
 ## 40. Addendum — 2026-12-28 — Ask PaperLume: structured library search and the tester table (`PAPERLUME-AI-RESEARCH-ASSISTANT-001B`; prepared, not applied)
 
+> **Since then.** The migration was applied to Production on 2026-12-31, and the search passed two bounded checks there the same day ([deployment.md](deployment.md) §6.28). No tester is enrolled. The addendum that this section asks for, about the service that sends a message to a provider, is §41. The text below is kept as written on 2026-12-28.
+
 **Scope.** This pull request adds a search over the user's own library and a table of approved testers (C65). It adds no AI request, no provider and no new recipient, and nothing in the app calls the search yet. The later pull request that sends a conversation to a provider needs its own addendum before it ships.
 
 **New user-scoped table, for the §5 inventory: `assistant_pilot_members`** — `user_id`, `created_at`. A row says that the operator approved this account as an internal tester. It holds no reason, no address and no free text.
@@ -2263,4 +2265,58 @@ The published Privacy Policy is unchanged by this addendum.
 
 - ❌ That the later assistant sends no personal data to a provider — **not claimed**. The words a user types would go to the chosen provider, and the user must be told so first.
 - ❌ That search words never reach a log of the hosting platform — **not claimed**; it was not checked.
+- ❌ Legal review or approval of anything here — **not claimed**.
+
+## 41. Addendum — 2026-12-31 — Ask PaperLume: the conversation service (`PAPERLUME-AI-RESEARCH-ASSISTANT-001C`; prepared, not deployed)
+
+**Scope.** The Edge Function `ask-paperlume` sends a user's message to an AI provider, which proposes a change to a search of the user's own library (C66). It is the third AI feature beside Analyze and Suggest. **It is not deployed, its migration is not applied, nobody is enrolled, and no real provider was called.** The design is in [ask-paperlume-service.md](ask-paperlume-service.md).
+
+### 41.1 The new data flow
+
+| From | To | What | When |
+|---|---|---|---|
+| Browser | `ask-paperlume` | The message, the accepted steps of the conversation (search words and picked filters), the chosen model, the confirmation | every request |
+| `ask-paperlume` | **One AI provider:** Google, Anthropic or OpenAI | Fixed instructions; the message exactly as typed; the search so far (topics, years, study design, age, author and journal names, whether papers with or without a private note are wanted, wishes that could not be applied); which kinds of PaperLume filters are on | once per message, after the user has confirmed provider, model and data |
+| `ask-paperlume` | PaperLume's database | The search, with the user's own rights | every search |
+| Database | Browser | Counts, short card data of the user's own papers, notes about missing records | every search |
+
+**No new recipient.** The three providers already receive papers from Analyze and Suggest. **A new category does reach them:** what a user types in their own words. A message can name a patient, a colleague or an unpublished idea. Nothing filters that. The disclosure says before the first message that everything typed is sent, and asks users not to type personal, confidential or unpublished information.
+
+**An ordinary tester always reaches Google, on the unpaid tier.** Only accounts with the right to choose a model can pick another provider. PaperLume's Google key is on the unpaid tier (§39.2, last read on 2026-12-25). Google may use messages and answers to improve its products, human reviewers may read them, and developers are told not to submit sensitive, confidential or personal information. The unpaid tier may not serve users in the EEA, Switzerland or the UK. The Privacy Policy says all this for Analyze and Suggest, where papers are sent. Here it is the user's own words, and the disclosure does not mention the tier (§41.4).
+
+**Never sent to a provider:** papers and their text, results and numbers, the text of private notes, the picked Projects, Tags, keywords, study-type groups and papers, presets, earlier messages, account data. Earlier messages act only through what they changed in the search. Tests look for planted private values in the real request bodies of all three adapters.
+
+### 41.2 What PaperLume keeps
+
+**No conversation.** Messages, proposals and results are stored nowhere. The browser holds the conversation in memory.
+
+**New user-scoped table, for the §5 inventory: `assistant_requests`** — `user_id`, `request_id`, `attempt_id`, `fingerprint`, `status`, `unit_returned` and four times. It prevents that a message sent twice is paid for twice, and that one run of the service ends the work of another. It says when an account sent a message that was to reach a model and how it ended, and not what it was. The attempt id is a random number of the server for one run. The fingerprint is a hash with a key that is not in the database, so nobody can test a guess against it.
+
+- **Access:** no role, `service_role` included, can read or write the table. Three functions do.
+- **Retention:** a row expires after 24 hours. It is then deleted by the account's next message, or by any later paid message of any account, up to 100 rows at a time. There is no scheduled job, so the last rows of a pilot stay until somebody sends another message, the account is deleted, or an operator deletes them.
+- **Account deletion:** the rows go with the account (`ON DELETE CASCADE`, suite `008`).
+- **Account export:** excluded (`ACCOUNT_EXPORT_EXCLUDED_TABLES`), as an operational record without anything the user wrote.
+
+**Usage log.** One content-free row per provider call in `ai_provider_usage_events`, as for Analyze and Suggest (C42), with the operation `ask`. It names the account and the time. Its retention is that of the existing rows.
+
+**Function log.** Two or three lines per paid message with codes from closed lists: result, reason, charge, provider, model, attempts, whether the usage row was written, and the status of a provider that refused. No message, proposal, provider text, count or id.
+
+### 41.3 Access and withdrawal
+
+Access is checked with the user's own token on every request. For a message it is checked again when the request is reserved, and once more in the transaction that takes the unit. Revoking a tester therefore works from the next request, also in a conversation that is under way. A message already sent to a provider cannot be recalled. How long a provider keeps it depends on the provider's terms (§§36.3, 38 and 39.2).
+
+A confirmation belongs to one provider, model, level and list of data. If any of these change, the user is asked again. No other provider ever takes over.
+
+### 41.4 Before anybody uses it
+
+- The public Privacy Policy describes two AI features. It needs a description of this one: typed messages as a new category, the three possible recipients, and the 24-hour record. The wording is the owner's to approve, and nothing in `src/pages/Privacy.tsx` was changed.
+- **Google's unpaid tier: a decision of the owner.** Either the pilot runs on a paid tier, or the panel says before the first message to Google what §41.1 says, and no tester is in the EEA, Switzerland or the UK.
+- The words around the disclosure in the panel (001D).
+- A check of what the hosting platform itself logs about a request.
+
+### 41.5 What this addendum does NOT claim
+
+- ❌ That a message contains no personal data — **not claimed**. Users type what they like.
+- ❌ That a provider deletes a message at a certain time — **not claimed**; see the provider terms in §§36, 38 and 39.
+- ❌ That the service is deployed, or ready for the pilot — **not claimed**.
 - ❌ Legal review or approval of anything here — **not claimed**.

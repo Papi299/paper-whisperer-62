@@ -522,8 +522,11 @@ export const LABEL_PLUS = new RegExp(
     `(?=\\)?(?:${WORD}+\\^?\\(?[-+\u2295\u2296\u229d]\\)?)*(?![\\p{L}\\p{Nd}]))|((?![\\u05d0-\\u05ea])\\p{L}\\)?\\p{White_Space}+)\\+(?=[\\p{White_Space})${TERM_SIGNS.quote}]*$|[),/])`,
   "gu",
 );
-/** A term with these signs. The name of an author or a journal does not get them. */
-const markedTerm = (text: string) => plainTerm(text).replace(LABEL_MINUS, "$1\u229d").replace(LABEL_PLUS, "$1$2\u2295");
+/**
+ * A term with these signs. The name of an author or a journal does not get them. The conversation service reads what a user typed
+ * with it, so that a sign means the same to both.
+ */
+export const markedTerm = (text: string) => plainTerm(text).replace(LABEL_MINUS, "$1\u229d").replace(LABEL_PLUS, "$1$2\u2295");
 
 /**
  * Notations that cannot be compared: \u00bd, which Unicode's normal form writes with
